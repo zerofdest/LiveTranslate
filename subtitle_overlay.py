@@ -1377,9 +1377,6 @@ class SubtitleOverlay(QWidget):
     def set_source_language(self, lang: str):
         self._handle.set_source_language(lang)
 
-    def set_source_language_editable(self, editable: bool):
-        self._handle._source_lang.setEnabled(editable)
-
     def set_models(self, models: list, active_index: int = 0):
         self._handle.set_models(models, active_index)
 

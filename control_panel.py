@@ -239,8 +239,6 @@ class ControlPanel(QWidget):
             self._asr_lang.setCurrentIndex(idx)
         asr_layout.addWidget(QLabel(t("label_language_hint")), 1, 0)
         asr_layout.addWidget(self._asr_lang, 1, 1)
-        self._crispasr_language = QLabel(t("crispasr_language"))
-        asr_layout.addWidget(self._crispasr_language, 1, 1)
         self._asr_lang.currentIndexChanged.connect(self._auto_save)
 
         self._asr_device = QComboBox()
@@ -1168,8 +1166,6 @@ class ControlPanel(QWidget):
         self._sensevoice_pad_seconds.setVisible(show_funasr_pad)
         self._remote_group.setVisible(engine == "remote-whisper")
         self._crispasr_group.setVisible(is_crispasr)
-        self._crispasr_language.setVisible(is_crispasr)
-        self._asr_lang.setVisible(not is_crispasr)
         self._asr_device_label.setVisible(not is_crispasr)
         self._asr_device.setVisible(not is_crispasr)
         for widget in self._local_vad_widgets:

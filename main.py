@@ -1935,7 +1935,11 @@ class LiveTranslateApp:
                 generation, text, asr_ms = segment
                 with self._asr_lock:
                     if self._is_current_crispasr_session(generation):
-                        self._process_segment_text(text, "ja", asr_ms, crispasr=True)
+                        source_lang = (
+                            self._panel.get_settings().get("asr_language", "auto")
+                            if self._panel else self._config["asr"].get("language", "auto")
+                        )
+                        self._process_segment_text(text, source_lang, asr_ms, crispasr=True)
                 continue
             if self._asr_type == "crispasr":
                 continue
@@ -2494,17 +2498,12 @@ def main():
     asr_lang_menu.addMenu(asr_more_menu)
 
     def _sync_asr_language_controls():
-        crispasr = panel._asr_engine.currentData() == "crispasr"
-        code = "ja" if crispasr else panel._get_asr_lang_code()
+        code = panel._get_asr_lang_code()
         overlay.set_source_language(code)
-        overlay.set_source_language_editable(not crispasr)
-        asr_lang_menu.setEnabled(not crispasr)
         if code in _asr_lang_actions:
             _asr_lang_actions[code].setChecked(True)
 
     def _on_tray_asr_lang(code):
-        if panel._asr_engine.currentData() == "crispasr":
-            return
         live_trans._set_asr_language(code)
         settings = panel.get_settings()
         settings["asr_language"] = code
