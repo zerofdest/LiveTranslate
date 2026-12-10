@@ -143,16 +143,6 @@ class AudioCapture:
 
     def _open_stream(self):
         """Open stream for current default loopback device."""
-        if (self._device_name or "").startswith("__process__:"):
-            from process_audio import ProcessStream
-            self._close_mic_stream()
-            self._mic_device_name = None
-            self._mic_buf = np.array([], dtype=np.float32)
-            self._stream = ProcessStream(self._device_name.split(":", 1)[1])
-            self._native_channels = self._stream.channels
-            self._native_rate = self._stream.rate
-            self._current_device_name = self._device_name
-            return
         loopback_dev = self._find_loopback_device()
         self._native_channels = loopback_dev["maxInputChannels"]
         self._native_rate = int(loopback_dev["defaultSampleRate"])
@@ -234,8 +224,6 @@ class AudioCapture:
 
     def set_mic_device(self, device_name):
         """Change mic device at runtime. None = disabled."""
-        if (self._device_name or "").startswith("__process__:"):
-            device_name = None
         if device_name == self._mic_device_name:
             return
         log.info(f"Mic device changed: {self._mic_device_name} -> {device_name}")
@@ -374,8 +362,6 @@ class AudioCapture:
                         if not self._stream:
                             time.sleep(0.005)
                             continue
-                        if getattr(self._stream, "error", None):
-                            raise self._stream.error
                         if self._stream.get_read_available() >= native_chunk:
                             data = self._stream.read(
                                 native_chunk, exception_on_overflow=False
@@ -386,10 +372,6 @@ class AudioCapture:
                         )
                 except Exception as e:
                     if self._restart_event.is_set():
-                        continue
-                    if (self._device_name or "").startswith("__process__:"):
-                        log.error(f"Browser capture stopped without fallback: {e}")
-                        self._close_stream()
                         continue
                     log.warning(f"Read error (device may have changed): {e}")
                     try:

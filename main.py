@@ -64,7 +64,7 @@ from PyQt6.QtGui import (
     QFont,
     QFontDatabase,
 )
-from PyQt6.QtCore import QTimer, Qt
+from PyQt6.QtCore import QTimer, Qt, QTranslator, QLibraryInfo
 
 from subtitle_overlay import SubtitleOverlay
 from subtitle_window import SubtitleWindow
@@ -80,7 +80,7 @@ from dialogs import (
     ModelDownloadDialog,
     _ModelLoadDialog,
 )
-from i18n import t, set_lang, LANGUAGES, COMMON_LANG_CODES
+from i18n import t, set_lang, get_lang, LANGUAGES, COMMON_LANG_CODES, UI_LANGUAGES
 
 _NO_PENDING = object()
 
@@ -2020,6 +2020,13 @@ def main():
         "qt.text.font.db=false;qt.qpa.fonts.warning=false"
     )
     app = QApplication(sys.argv)
+    # Load the matching Qt catalog for standard dialogs and controls.
+    qt_catalog = {"ja": "qtbase_ja", "zh_TW": "qtbase_zh_TW"}.get(get_lang())
+    qt_translator = QTranslator(app)
+    if qt_catalog and qt_translator.load(
+        qt_catalog, QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
+    ):
+        app.installTranslator(qt_translator)
     app.setQuitOnLastWindowClosed(False)
     # Pin a guaranteed TrueType UI font to avoid DirectWrite failures on the
     # legacy "MS Sans Serif" bitmap font Windows may resolve as the default
@@ -2345,6 +2352,30 @@ def main():
     panel_action.triggered.connect(on_toggle_panel)
     menu.addAction(panel_action)
     menu.addAction(log_action)
+
+    # UI language selection shares the control panel setting.
+    ui_lang_menu = QMenu(t("tray_menu_ui_lang"))
+    ui_lang_group = QActionGroup(ui_lang_menu)
+    ui_lang_group.setExclusive(True)
+    ui_lang_actions = {}
+    for code, name in UI_LANGUAGES:
+        action = QAction(name, ui_lang_group, checkable=True)
+        ui_lang_actions[code] = action
+        ui_lang_menu.addAction(action)
+        action.triggered.connect(
+            lambda checked=False, lang=code: panel._ui_lang_combo.setCurrentIndex(
+                panel._ui_lang_combo.findData(lang)
+            )
+        )
+
+    def _sync_ui_language_menu():
+        action = ui_lang_actions.get(panel._ui_lang_combo.currentData())
+        if action is not None:
+            action.setChecked(True)
+
+    panel._ui_lang_combo.currentIndexChanged.connect(_sync_ui_language_menu)
+    _sync_ui_language_menu()
+    menu.addMenu(ui_lang_menu)
     menu.addSeparator()
 
     # --- Overlay submenu (click-through, topmost, auto-scroll, taskbar) ---

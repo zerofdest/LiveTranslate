@@ -6,13 +6,28 @@ _strings: dict = {}
 _lang = "en"
 _dir = Path(__file__).parent / "i18n"
 
+# UI languages are independent of ASR and translation languages.
+UI_LANGUAGES = (
+    ("en", "English"),
+    ("zh", "简体中文"),
+    ("zh_TW", "繁體中文"),
+    ("ja", "日本語"),
+)
+
 
 def _detect_system_lang() -> str:
-    """Return 'zh' if system locale is Chinese, else 'en'."""
+    """Return the supported system UI language, or English."""
     try:
-        lang_code = locale.getdefaultlocale()[0] or ""
-        if lang_code.startswith("zh"):
+        lang_code = (locale.getdefaultlocale()[0] or "").lower()
+        language, *variants = lang_code.replace("-", "_").split("_")
+        if language == "zh":
+            if "hant" in variants or (
+                "hans" not in variants and {"tw", "hk", "mo"}.intersection(variants)
+            ):
+                return "zh_TW"
             return "zh"
+        if language == "ja":
+            return "ja"
     except Exception:
         pass
     return "en"
@@ -20,11 +35,11 @@ def _detect_system_lang() -> str:
 
 def set_lang(lang: str):
     global _lang, _strings
-    _lang = lang
+    if lang not in dict(UI_LANGUAGES) or not (_dir / f"{lang}.yaml").is_file():
+        lang = "en"
     f = _dir / f"{lang}.yaml"
-    if not f.exists():
-        f = _dir / "en.yaml"
     _strings = yaml.safe_load(f.read_text("utf-8")) or {}
+    _lang = lang
 
 
 def get_lang() -> str:

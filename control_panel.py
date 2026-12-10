@@ -52,7 +52,7 @@ from model_manager import (
     normalize_funasr_model_key,
     resolve_custom_whisper_model,
 )
-from i18n import t, LANGUAGES
+from i18n import t, LANGUAGES, UI_LANGUAGES, get_lang
 from subtitle_settings import SubtitleSettingsWidget
 
 log = logging.getLogger("LiveTranslate.Panel")
@@ -219,8 +219,8 @@ class ControlPanel(QWidget):
         for key, label in (
             ("whisper", f"[{t('asr_accurate')}] Whisper (faster-whisper)"),
             ("funasr", f"[{t('asr_fast')}] FunASR"),
-            ("anime-whisper", "Anime-Whisper (ja, anime/galgame)"),
-            ("remote-whisper", "Remote Whisper (remote GPU server)"),
+            ("anime-whisper", t("engine_anime_whisper")),
+            ("remote-whisper", t("engine_remote_whisper")),
             ("crispasr", "CrispASR"),
         ):
             self._asr_engine.addItem(label, key)
@@ -325,16 +325,11 @@ class ControlPanel(QWidget):
                 self._audio_device.addItem(name)
         except Exception:
             pass
-        self._audio_device.addItem(t("capture_chrome"), "__process__:chrome.exe")
-        self._audio_device.addItem(t("capture_sogou"), "__process__:SogouExplorer.exe")
-        self._audio_device.setToolTip(t("capture_browser_hint"))
         saved_audio = s.get("audio_device")
         if saved_audio == "__disabled__":
             self._audio_device.setCurrentIndex(0)
         elif saved_audio:
-            idx = self._audio_device.findData(saved_audio)
-            if idx < 0:
-                idx = self._audio_device.findText(saved_audio)
+            idx = self._audio_device.findText(saved_audio)
             if idx >= 0:
                 self._audio_device.setCurrentIndex(idx)
         else:
@@ -342,7 +337,6 @@ class ControlPanel(QWidget):
         asr_layout.addWidget(QLabel(t("label_audio")), 6, 0)
         asr_layout.addWidget(self._audio_device, 6, 1)
         self._audio_device.currentIndexChanged.connect(self._auto_save)
-        self._audio_device.currentIndexChanged.connect(lambda: self._sync_browser_mic())
 
         self._mic_device = QComboBox()
         self._mic_device.addItem(t("mic_disabled"))
@@ -365,7 +359,6 @@ class ControlPanel(QWidget):
         asr_layout.addWidget(QLabel(t("label_mic")), 7, 0)
         asr_layout.addWidget(self._mic_device, 7, 1)
         self._mic_device.currentIndexChanged.connect(self._auto_save)
-        self._sync_browser_mic()
 
         self._hub_combo = QComboBox()
         self._hub_combo.addItems([t("hub_modelscope"), t("hub_huggingface")])
@@ -376,11 +369,13 @@ class ControlPanel(QWidget):
         self._hub_combo.currentIndexChanged.connect(self._auto_save)
 
         self._ui_lang_combo = QComboBox()
-        self._ui_lang_combo.addItems(["English", "中文"])
-        from i18n import get_lang
-
+        for code, name in UI_LANGUAGES:
+            self._ui_lang_combo.addItem(name, code)
         saved_lang = s.get("ui_lang", get_lang())
-        self._ui_lang_combo.setCurrentIndex(0 if saved_lang == "en" else 1)
+        index = self._ui_lang_combo.findData(saved_lang)
+        if index < 0:
+            index = self._ui_lang_combo.findData(get_lang())
+        self._ui_lang_combo.setCurrentIndex(max(0, index))
         asr_layout.addWidget(QLabel(t("label_ui_lang")), 9, 0)
         asr_layout.addWidget(self._ui_lang_combo, 9, 1)
         self._ui_lang_combo.currentIndexChanged.connect(self._on_ui_lang_changed)
@@ -409,7 +404,7 @@ class ControlPanel(QWidget):
         self._update_whisper_size_label()
 
         # Remote ASR server URL — only visible when engine is Remote Whisper
-        self._remote_group = QGroupBox("Remote ASR Server")
+        self._remote_group = QGroupBox(t("group_remote_asr_server"))
         remote_layout = QHBoxLayout(self._remote_group)
         remote_layout.addWidget(QLabel("URL"))
         self._remote_url_edit = QLineEdit(
@@ -1426,28 +1421,14 @@ class ControlPanel(QWidget):
         self._current_settings["interim_interval"] = round(self._interim_interval_spin.value(), 2)
 
     def _on_ui_lang_changed(self, index):
-        lang = "en" if index == 0 else "zh"
+        lang = self._ui_lang_combo.itemData(index)
+        if lang not in dict(UI_LANGUAGES):
+            return
         self._current_settings["ui_lang"] = lang
         _save_settings(self._current_settings)
-        from i18n import set_lang
-
-        set_lang(lang)
-        from PyQt6.QtWidgets import QMessageBox
-
-        QMessageBox.information(
-            self,
-            "LiveTranslate",
-            "Language changed. Please restart the application.\n"
-            "语言已更改，请重启应用程序。",
-        )
-
-    def _sync_browser_mic(self):
-        browser = (self._audio_device.currentData() or "").startswith("__process__:")
-        self._mic_device.setEnabled(not browser)
-        if browser:
-            blocked = self._mic_device.blockSignals(True)
-            self._mic_device.setCurrentIndex(0)
-            self._mic_device.blockSignals(blocked)
+        # Keep the active locale until restart to avoid mixed-language widgets.
+        if lang != get_lang():
+            QMessageBox.information(self, "LiveTranslate", t("ui_lang_restart"))
 
     def _on_engine_selected(self):
         old_engine = self._current_settings.get("asr_engine", "funasr")
@@ -1534,10 +1515,9 @@ class ControlPanel(QWidget):
         elif audio_idx == 1:
             self._current_settings["audio_device"] = None
         else:
-            self._current_settings["audio_device"] = (self._audio_device.currentData()
-                                                       or self._audio_device.currentText())
+            self._current_settings["audio_device"] = self._audio_device.currentText()
         mic_idx = self._mic_device.currentIndex()
-        if mic_idx == 0 or (self._current_settings.get("audio_device") or "").startswith("__process__:"):
+        if mic_idx == 0:
             self._current_settings["mic_device"] = None
         elif mic_idx == 1:
             self._current_settings["mic_device"] = "__default__"

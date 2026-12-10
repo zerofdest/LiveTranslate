@@ -10,6 +10,7 @@ Usage:
 
 import ctypes
 import time
+import math
 from pathlib import Path
 
 import json
@@ -60,6 +61,11 @@ DEFAULT_SUBTITLE_WIN_SETTINGS = {
     "auto_hide_timeout": 5,
     "auto_hide_animation": "fade",
     "auto_hide_duration": 300,
+    "translation_length_threshold_1": 5,
+    "translation_length_threshold_2": 30,
+    "min_display_ms_short": 500,
+    "min_display_ms_medium": 2000,
+    "min_display_ms_long": 4500,
     "click_through": False,
     "lines": [
         {
@@ -106,6 +112,8 @@ def _merge_settings(base, override):
             result["lines"] = v
         else:
             result[k] = v
+    # Discard the obsolete single-duration setting; it is not migrated.
+    result.pop("min_display_ms", None)
     return result
 
 
@@ -531,7 +539,6 @@ class SubtitleWindow(QWidget):
         self._pending_segment_timers = []
         # Minimum display time: queue rapid updates instead of replacing instantly
         self._last_insert_time = 0.0
-        self._min_display_ms = 1500  # minimum ms before a sentence can be replaced
         self._height_anim = None
 
         self._setup_ui()
@@ -891,6 +898,30 @@ class SubtitleWindow(QWidget):
             translations = {"": translations}
         self.update_text_signal.emit(original, json.dumps(translations, ensure_ascii=False))
 
+    def _translation_length(self, translations: dict) -> int:
+        """Count the longest displayed translation without text normalization."""
+        lengths = []
+        for cfg in self._settings.get("lines", []):
+            if not cfg.get("enabled", True) or cfg.get("type") != "translation":
+                continue
+            lang = cfg.get("lang", "")
+            if lang and lang in translations:
+                text = translations[lang]
+            elif translations.get(""):
+                text = translations[""]
+            else:
+                text = next((v for v in translations.values() if v), "")
+            lengths.append(len(text or ""))
+        return max(lengths, default=0)
+
+    def _get_min_display_ms(self, translations: dict) -> int:
+        length = self._translation_length(translations)
+        if length < self._settings["translation_length_threshold_1"]:
+            return self._settings["min_display_ms_short"]
+        if length < self._settings["translation_length_threshold_2"]:
+            return self._settings["min_display_ms_medium"]
+        return self._settings["min_display_ms_long"]
+
     @pyqtSlot(str, str)
     def _on_update_text(self, original: str, translations_json: str):
         translations = json.loads(translations_json)
@@ -899,13 +930,17 @@ class SubtitleWindow(QWidget):
         # Respect minimum display time: delay if previous sentence was inserted recently
         now_ms = time.monotonic() * 1000
         elapsed = now_ms - self._last_insert_time
-        base_delay = max(0, int(self._min_display_ms - elapsed)) if self._last_insert_time > 0 else 0
+        base_delay = 0
+        if self._last_insert_time > 0 and self._sentences:
+            min_display_ms = self._get_min_display_ms(self._sentences[-1][1])
+            base_delay = max(0, math.ceil(min_display_ms - elapsed))
 
         if base_delay == 0:
             self._insert_sentence(original, translations)
         else:
             timer = QTimer(self)
             timer.setSingleShot(True)
+            timer.setTimerType(Qt.TimerType.PreciseTimer)
             timer.setInterval(base_delay)
             timer.timeout.connect(lambda o=original, t=translations: self._insert_sentence(o, t))
             timer.start()
@@ -990,6 +1025,7 @@ class SubtitleWindow(QWidget):
         return langs
 
     def clear(self):
+        self._last_insert_time = 0.0
         self._sentences.clear()
         self._preview_key = self._preview_sentence = None
         self._cancel_pending_segments()

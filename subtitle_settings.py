@@ -30,7 +30,7 @@ from PyQt6.QtWidgets import (
 
 from dialogs import available_screen_height, make_scroll_area
 from i18n import t, LANGUAGES
-from subtitle_window import DEFAULT_SUBTITLE_WIN_SETTINGS
+from subtitle_window import DEFAULT_SUBTITLE_WIN_SETTINGS, _merge_settings
 
 _PROJECT_DIR = Path(__file__).parent
 
@@ -315,7 +315,7 @@ class SubtitleSettingsWidget(QWidget):
 
     def __init__(self, current_settings=None, parent=None):
         super().__init__(parent)
-        self._settings = {**DEFAULT_SUBTITLE_WIN_SETTINGS, **(current_settings or {})}
+        self._settings = _merge_settings(DEFAULT_SUBTITLE_WIN_SETTINGS, current_settings)
         self._debounce_timer = QTimer(self)
         self._debounce_timer.setSingleShot(True)
         self._debounce_timer.setInterval(200)
@@ -323,7 +323,7 @@ class SubtitleSettingsWidget(QWidget):
         self._build_ui()
 
     def update_settings(self, settings: dict):
-        self._settings = {**DEFAULT_SUBTITLE_WIN_SETTINGS, **(settings or {})}
+        self._settings = _merge_settings(DEFAULT_SUBTITLE_WIN_SETTINGS, settings)
         self._spacing_spin.setValue(self._settings.get("line_spacing", 8))
         self._width_spin.setValue(self._settings.get("window_width", 1000))
         self._bg_color_btn.set_color(self._settings.get("bg_color", "#000000"))
@@ -335,7 +335,30 @@ class SubtitleSettingsWidget(QWidget):
         if idx >= 0:
             self._hide_anim_combo.setCurrentIndex(idx)
         self._hide_duration_spin.setValue(self._settings.get("auto_hide_duration", 300))
+        self._load_display_timing_settings()
         self._refresh_lines_list()
+
+    def _load_display_timing_settings(self):
+        # Temporarily remove cross-field constraints when loading or resetting.
+        first = self._timing_spins["translation_length_threshold_1"]
+        second = self._timing_spins["translation_length_threshold_2"]
+        for spin in self._timing_spins.values():
+            spin.blockSignals(True)
+        first.setRange(1, 9999)
+        second.setRange(2, 10000)
+        for key, spin in self._timing_spins.items():
+            spin.setValue(self._settings[key])
+        second.setMinimum(first.value() + 1)
+        first.setMaximum(second.value() - 1)
+        for spin in self._timing_spins.values():
+            spin.blockSignals(False)
+
+    def _on_length_threshold_change(self, *_):
+        first = self._timing_spins["translation_length_threshold_1"]
+        second = self._timing_spins["translation_length_threshold_2"]
+        second.setMinimum(first.value() + 1)
+        first.setMaximum(second.value() - 1)
+        self._on_change()
 
     def _build_ui(self):
         layout = QVBoxLayout(self)
@@ -441,6 +464,29 @@ class SubtitleSettingsWidget(QWidget):
         self._hide_duration_spin.valueChanged.connect(self._on_change)
         g.addWidget(self._hide_duration_spin, r, 1)
         r += 1
+
+        self._timing_spins = {}
+        for key, low, high, step, suffix in (
+            ("translation_length_threshold_1", 1, 9999, 1, ""),
+            ("translation_length_threshold_2", 2, 10000, 1, ""),
+            ("min_display_ms_short", 0, 10000, 100, " ms"),
+            ("min_display_ms_medium", 0, 10000, 100, " ms"),
+            ("min_display_ms_long", 0, 10000, 100, " ms"),
+        ):
+            g.addWidget(QLabel(t("subwin_" + key)), r, 0)
+            spin = QSpinBox()
+            spin.setRange(low, high)
+            spin.setSingleStep(step)
+            spin.setSuffix(suffix)
+            self._timing_spins[key] = spin
+            g.addWidget(spin, r, 1)
+            r += 1
+        self._load_display_timing_settings()
+        for key, spin in self._timing_spins.items():
+            if key.startswith("translation_length_threshold_"):
+                spin.valueChanged.connect(self._on_length_threshold_change)
+            else:
+                spin.valueChanged.connect(self._on_change)
 
         g.addWidget(QLabel(t("subwin_click_through")), r, 0)
         self._click_through_check = QCheckBox(t("subwin_click_through_hint"))
@@ -621,6 +667,7 @@ class SubtitleSettingsWidget(QWidget):
             "auto_hide_timeout": self._auto_hide_spin.value(),
             "auto_hide_animation": self._hide_anim_combo.currentData() or "fade",
             "auto_hide_duration": self._hide_duration_spin.value(),
+            **{key: spin.value() for key, spin in self._timing_spins.items()},
             "click_through": self._click_through_check.isChecked(),
             "lines": self._settings.get("lines", DEFAULT_SUBTITLE_WIN_SETTINGS["lines"]),
         }

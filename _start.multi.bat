@@ -7,9 +7,9 @@ if /i "%~1"=="--livetranslate-tab" goto livetranslate
 
 rem Launch both Python services, then LiveTranslate, in three tabs of one window.
 wt.exe -w new ^
+    new-tab -d "%~dp0." --title "LiveTranslate" --suppressApplicationTitle cmd.exe /k call "%~f0" --livetranslate-tab ; ^
     new-tab -d "I:\_models\scripts" --title "plamo-3-translate-2b" --suppressApplicationTitle cmd.exe /k py -3.12 "I:\_models\scripts\plamo_bridge.py" ; ^
-    new-tab -d "I:\Subtitle Edit\CrispASR" --title "Fluid Speech Pro" --suppressApplicationTitle "I:\Subtitle Edit\CrispASR\crispasr.exe" --server --backend parakeet -m "I:\Subtitle Edit\CrispASR\models\fluid-speech-pro-q8_0.gguf" --vad --vad-model "I:\Subtitle Edit\CrispASR\models\firered-vad.gguf" -vt 0.6 -vsd 300 --port 8080 --ws-port 8081 ; ^
-    new-tab -d "%~dp0." --title "LiveTranslate" --suppressApplicationTitle cmd.exe /k call "%~f0" --livetranslate-tab
+    new-tab -d "I:\Subtitle Edit\CrispASR" --title "Cohere Transcribe 2.0" --suppressApplicationTitle "I:\Subtitle Edit\CrispASR\crispasr.exe" --server --backend cohere_v2 -m "I:\Subtitle Edit\CrispASR\models\cohere-transcribe-2-q8_0.gguf" -l auto --transcript-mode clean --vad --vad-model "I:\Subtitle Edit\CrispASR\models\firered-vad.gguf" -vt 0.6 -vsd 300 --port 8080 --ws-port 8081 
 exit /b %errorlevel%
 
 :livetranslate
