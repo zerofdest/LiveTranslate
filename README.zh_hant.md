@@ -11,7 +11,7 @@
 ![ASR](https://img.shields.io/badge/ASR-CrispASR-orange)
 ![License](https://img.shields.io/badge/License-MIT-green)
 
-本分支基於 [TheDeathDragon/LiveTranslate](https://github.com/TheDeathDragon/LiveTranslate)，新增輕量化 CrispASR 用戶端，並將原有 ASR 引擎保留為可選安裝模式。
+本分支基於 [TheDeathDragon/LiveTranslate](https://github.com/TheDeathDragon/LiveTranslate) [shiwandehongbai/LiveTranslate](https://github.com/shiwandehongbai/LiveTranslate)，新增輕量化 CrispASR 用戶端，並將原有 ASR 引擎保留為可選安裝模式。
 
 現已可藉由CrispASR直接接入最新最熱的[cohere-transcribe-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)與[cohere-transcribe-2.0-nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)
 ## 為什麼使用 CrispASR？

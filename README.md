@@ -11,7 +11,7 @@ Capture audio from live streams, videos, games, or voice chats, send it to an in
 ![ASR](https://img.shields.io/badge/ASR-CrispASR-orange)
 ![License](https://img.shields.io/badge/License-MIT-green)
 
-Based on [TheDeathDragon/LiveTranslate](https://github.com/TheDeathDragon/LiveTranslate), this branch adds a lightweight CrispASR client while retaining the original ASR engines as an optional installation mode.
+Based on [TheDeathDragon/LiveTranslate](https://github.com/TheDeathDragon/LiveTranslate) [shiwandehongbai/LiveTranslate](https://github.com/shiwandehongbai/LiveTranslate), this branch adds a lightweight CrispASR client while retaining the original ASR engines as an optional installation mode.
 
 CrispASR now provides direct integration with the latest [cohere-transcribe-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) and [cohere-transcribe-2.0-nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) models.
 

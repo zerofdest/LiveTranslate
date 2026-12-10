@@ -11,7 +11,7 @@
 ![ASR](https://img.shields.io/badge/ASR-CrispASR-orange)
 ![License](https://img.shields.io/badge/License-MIT-green)
 
-本ブランチは [TheDeathDragon/LiveTranslate](https://github.com/TheDeathDragon/LiveTranslate) をベースに、軽量な CrispASR クライアントを追加したものです。従来の ASR エンジンもオプションのインストールモードとして引き続き利用できます。
+本ブランチは [TheDeathDragon/LiveTranslate](https://github.com/TheDeathDragon/LiveTranslate) [shiwandehongbai/LiveTranslate](https://github.com/shiwandehongbai/LiveTranslate)をベースに、軽量な CrispASR クライアントを追加したものです。従来の ASR エンジンもオプションのインストールモードとして引き続き利用できます。
 
 CrispASR を介して、最新の [cohere-transcribe-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) および [cohere-transcribe-2.0-nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) にも直接対応しています。
 
