@@ -58,7 +58,7 @@ DEFAULT_SUBTITLE_WIN_SETTINGS = {
     "bg_opacity": 76,
     "bg_image": "",
     "border_radius": 8,
-    "auto_hide_timeout": 5,
+    "auto_hide_timeout": 0,
     "auto_hide_animation": "fade",
     "auto_hide_duration": 300,
     "translation_length_threshold_1": 5,
