@@ -97,11 +97,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Mode cris
 
 [CrispASR Releases](https://github.com/CrispStrobe/CrispASR/releases/latest) から適切な実行ファイルと対応する GGUF モデル（FireRedVAD を含む）をダウンロードしてください。変換済みモデルの多くは [CrispStrobe の Hugging Face ページ](https://huggingface.co/cstr) から入手できます。
 
-| ASR モデル | パラメーター数 | 備考 |
-| --- | ---: | --- |
-| [Haas-ja-v1.0](https://huggingface.co/cstr/Haas-ja-v1.0-GGUF) | 0.6B | 低遅延の日本語認識に最もおすすめ（30–200 ms、通常は 100 ms 未満） |
-| [Cohere Transcribe 2.0 Nano](https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF) | 0.5B | 日本語以外の低遅延・多言語認識に最もおすすめ |
-| [Cohere Transcribe 2](https://huggingface.co/cstr/cohere-transcribe-2.0-GGUF) | 2B | 中～高遅延の多言語認識で精度を重視する場合に最もおすすめ（100–400 ms、主に 100–200 ms。長い発話では遅延が不安定） |
+| ASRモデル | パラメータ数 | 備考 | 遅延 |
+| --- | ---: | --- | --- |
+| [Haas-ja-v1.0](https://huggingface.co/cstr/Haas-ja-v1.0-GGUF) | 0.6B | 低遅延の日本語特化型モデル。日本語認識精度はNanoを上回るが、Cohere 2Bには及ばない | 30–200ms、通常は100ms未満 |
+| [Cohere Transcribe 2.0 Nano](https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF) | 0.5B | 低遅延の多言語ASRモデル。日本語以外の言語では最高クラスの認識精度を誇る | |
+| [Cohere Transcribe 2](https://huggingface.co/cstr/cohere-transcribe-2.0-GGUF) | 2B | 現時点で中～高遅延の多言語ASRモデルの中で最高の認識精度を誇る。多言語配信において、同一文内に2つの言語が混在する場合でもシームレスに言語を切り替えられる | 100–400ms、主に100ms台～200ms台。長文では遅延が不安定 |
 
 量子化は Q8 を優先してください。
 

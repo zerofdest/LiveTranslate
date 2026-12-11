@@ -92,11 +92,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Mode cris
 
 从 [CrispASR Releases](https://github.com/CrispStrobe/CrispASR/releases/latest) 下载适用的执行档及相应 GGUF 模型（包括 FireRedVAD）。许多已转换的模型可在 [CrispStrobe 的 Hugging Face 页面](https://huggingface.co/cstr) 取得。
 
-| ASR 模型 | 参数量 | note | 
-| --- | ---: | --- |
-| [Haas-ja-v1.0](https://huggingface.co/cstr/Haas-ja-v1.0-GGUF) | 0.6B | 低延迟日语最强(30-200ms,一般都100ms-) |
+| ASR 模型 | 参数量 | note | delay |
+| --- | ---: | --- |--- |
+| [Haas-ja-v1.0](https://huggingface.co/cstr/Haas-ja-v1.0-GGUF) | 0.6B | 低延迟单日语识别，日语强于nano弱于Cohere2B | 30-200ms,一般都100ms-|
 | [Cohere Transcribe 2.0 Nano](https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF) | 0.5B | 低延迟日语之外多语言最强 |
-| [Cohere Transcribe 2](https://huggingface.co/cstr/cohere-transcribe-2.0-GGUF) | 2B | 目前中高延迟多语言最高准确率(100ms-400ms,主要在100ms与200ms，长句延迟不稳定) |
+| [Cohere Transcribe 2](https://huggingface.co/cstr/cohere-transcribe-2.0-GGUF) | 2B | 目前中高延迟多语言最高准确率。多语言实况下无缝切换，哪怕同一句出现两种语言 | 100ms-400ms,主要在100ms+与200ms+，长句延迟不稳定 |
 
 Q8 量化优先。
 
