@@ -78,16 +78,25 @@ New-Item -ItemType Directory -Force -Path $env:TMP | Out-Null
 # ── Step 1: Find Python ──
 Write-Step "Detecting Python..."
 
+$SupportedPythonVersions = @("3.14", "3.13", "3.12", "3.11")
+$SupportedPythonRange = "$($SupportedPythonVersions[-1])-$($SupportedPythonVersions[0])"
+
+function Test-SupportedPythonVersion {
+    param([string]$Version)
+    return $Version -match '^Python (\d+\.\d+)\.' -and $Matches[1] -in $SupportedPythonVersions
+}
+
 function Find-Python {
-    # 3.13+ rejected: no ctranslate2 cp313 wheels (#15), strict SSL breaks torch.hub (#20)
-    foreach ($v in @("3.12", "3.11", "3.10")) {
+    foreach ($v in $SupportedPythonVersions) {
         try {
             $exe = & py "-$v" -c "import sys; print(sys.executable)" 2>&1
             if ($LASTEXITCODE -eq 0 -and $exe -and (Test-Path $exe.Trim())) {
                 $exe = $exe.Trim()
                 $ver = & $exe --version 2>&1
-                Write-Ok "Found $ver ($exe)"
-                return $exe
+                if ($LASTEXITCODE -eq 0 -and (Test-SupportedPythonVersion $ver)) {
+                    Write-Ok "Found $ver ($exe)"
+                    return $exe
+                }
             }
         } catch {}
     }
@@ -95,17 +104,12 @@ function Find-Python {
     foreach ($cmd in @("python", "python3", "py")) {
         try {
             $ver = & $cmd --version 2>&1
-            if ($ver -match "Python (\d+)\.(\d+)") {
-                $major = [int]$Matches[1]
-                $minor = [int]$Matches[2]
-                if ($major -eq 3 -and $minor -ge 10 -and $minor -le 12) {
-                    Write-Ok "Found $ver ($cmd)"
-                    return $cmd
-                } elseif ($major -eq 3 -and $minor -ge 13) {
-                    Write-Warn "$ver is too new (faster-whisper/SSL require 3.10-3.12)"
-                } else {
-                    Write-Warn "$ver is too old (need 3.10-3.12)"
-                }
+            if ($LASTEXITCODE -eq 0 -and (Test-SupportedPythonVersion $ver)) {
+                Write-Ok "Found $ver ($cmd)"
+                return $cmd
+            }
+            if ($ver -match '^Python \d+\.\d+\.') {
+                Write-Warn "$ver is outside the supported range ($SupportedPythonRange)"
             }
         } catch {}
     }
@@ -117,7 +121,7 @@ $PythonCmd = $null
 if (Test-Path $ExistingPython) {
     try {
         $ver = & $ExistingPython --version 2>&1
-        if ($LASTEXITCODE -eq 0 -and $ver -match "Python 3\.(10|11|12)\.") {
+        if ($LASTEXITCODE -eq 0 -and (Test-SupportedPythonVersion $ver)) {
             $PythonCmd = $ExistingPython
         }
     } catch {}
@@ -125,7 +129,7 @@ if (Test-Path $ExistingPython) {
 if (-not $PythonCmd) { $PythonCmd = Find-Python }
 
 if (-not $PythonCmd) {
-    Write-Warn "No supported Python (3.10-3.12) found"
+    Write-Warn "No supported Python ($SupportedPythonRange) found"
 
     # Try to install via winget
     $hasWinget = $false
@@ -157,12 +161,12 @@ if (-not $PythonCmd) {
                 exit 1
             }
         } else {
-            Write-Err "Python 3.10-3.12 is required. Please install from https://www.python.org/downloads/"
+            Write-Err "Python $SupportedPythonRange is required. Please install from https://www.python.org/downloads/"
             if (-not $NoPause) { Read-Host "Press Enter to exit" }
             exit 1
         }
     } else {
-        Write-Err "Python 3.10-3.12 not found and winget is not available."
+        Write-Err "Python $SupportedPythonRange not found and winget is not available."
         Write-Host "  Please install Python from https://www.python.org/downloads/" -ForegroundColor Yellow
         Write-Host "  Make sure to check 'Add Python to PATH' during installation." -ForegroundColor Yellow
         if (-not $NoPause) { Read-Host "Press Enter to exit" }
@@ -173,17 +177,14 @@ if (-not $PythonCmd) {
 # ── Step 2: Create venv ──
 Write-Step "Creating virtual environment..."
 
-# Validate existing venv: even if python.exe is present, the venv could be
-# half-built, created with a different Python, or corrupted (see issue #18).
-# If it's broken, recreate it; otherwise reuse it.
+# Reuse an existing venv only when it runs a supported Python version.
 function Test-VenvHealthy {
     param([string]$VenvPythonExe)
     if (-not (Test-Path $VenvPythonExe)) { return $false }
     try {
         $ver = & $VenvPythonExe --version 2>&1
         if ($LASTEXITCODE -ne 0) { return $false }
-        if ($ver -notmatch "Python \d+\.\d+") { return $false }
-        return $true
+        return (Test-SupportedPythonVersion $ver)
     } catch {
         return $false
     }
@@ -194,7 +195,7 @@ if (Test-Path ".venv") {
     if (Test-VenvHealthy $VenvPython) {
         Write-Ok "Existing venv is healthy, reusing"
     } else {
-        Write-Warn "Existing venv is broken or incomplete, recreating..."
+        Write-Warn "Existing venv is broken, incomplete, or uses an unsupported Python. Recreating..."
         Remove-Item -Recurse -Force .venv -ErrorAction SilentlyContinue
         & $PythonCmd -m venv .venv
         if ($LASTEXITCODE -ne 0) {

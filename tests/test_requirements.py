@@ -6,10 +6,10 @@ import pytest
 INSTALL_ENTRYPOINTS = ("install.ps1", "update.bat", "build_release.ps1")
 
 
-def _requirement_lines() -> set[str]:
+def _requirement_lines(path: str = "requirements.txt") -> set[str]:
     return {
         line.split("#", 1)[0].strip().lower()
-        for line in Path("requirements.txt").read_text(encoding="utf-8").splitlines()
+        for line in Path(path).read_text(encoding="utf-8").splitlines()
         if line.split("#", 1)[0].strip()
     }
 
@@ -26,10 +26,11 @@ def test_funasr_uses_published_dependency_metadata():
     assert "editdistance-s>=1.0.0" not in requirements
 
 
-def test_numpy_numba_versions_support_python_312_resolution():
+def test_numpy_numba_versions_support_python_313_and_314_resolution():
     requirements = _requirement_lines()
 
-    assert "numpy>=1.24.0,<2.3" in requirements
+    assert "numpy>=2.3.4,<2.6" in requirements
+    assert "numpy>=2.3.4,<2.6" in _requirement_lines("requirements-crispasr.txt")
     assert "numba>=0.59.0" in requirements
 
 

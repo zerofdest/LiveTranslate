@@ -1,8 +1,11 @@
 # LiveTranslate - Portable release builder
 # Produces a self-contained zip that runs without a system Python install.
-# First launch uses a bundled uv to fetch Python 3.12 + GPU-aware dependencies.
+# First launch uses bundled uv to fetch the selected Python and GPU-aware dependencies.
 
-param([string]$Version = "")
+param(
+    [string]$Version = "",
+    [ValidateSet("3.11", "3.12", "3.13", "3.14")][string]$PythonVersion = "3.12"
+)
 
 $ErrorActionPreference = "Stop"
 $ProjectDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -146,8 +149,9 @@ function Enable-SystemProxy {
 }
 Enable-SystemProxy
 
-Write-Host "Creating virtual environment with Python 3.12..." -ForegroundColor Cyan
-& $Uv venv --python 3.12 --managed-python --allow-existing --seed .venv
+$PythonVersion = "__PYTHON_VERSION__"
+Write-Host "Creating virtual environment with Python $PythonVersion..." -ForegroundColor Cyan
+& $Uv venv --python $PythonVersion --managed-python --allow-existing --seed .venv
 if ($LASTEXITCODE -ne 0) { Write-Host "Failed to create venv" -ForegroundColor Red; exit 1 }
 $Py = ".venv\Scripts\python.exe"
 
@@ -187,6 +191,7 @@ Remove-Item -Recurse -Force $env:UV_CACHE_DIR, $env:TMP -ErrorAction SilentlyCon
 
 Write-Host "Setup complete." -ForegroundColor Green
 '@
+$Bootstrap = $Bootstrap.Replace("__PYTHON_VERSION__", $PythonVersion)
 Set-Content -Path (Join-Path $Stage "bootstrap.ps1") -Value $Bootstrap -Encoding ASCII
 Write-Ok "Launcher written"
 

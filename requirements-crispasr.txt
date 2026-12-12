@@ -1,5 +1,5 @@
 # CrispASR client dependencies (no local ASR or VAD inference)
-numpy>=1.24.0,<2.3
+numpy>=2.3.4,<2.6
 PyYAML>=6.0
 httpx>=0.28.0
 websockets>=15.0

@@ -7,7 +7,7 @@ A real-time speech recognition and subtitle translation tool for Windows, powere
 Capture audio from live streams, videos, games, or voice chats, send it to an independently running ASR service, and display translations in an always-on-top subtitle window. No player modifications or virtual audio cables are required. Both speech recognition and translation can run locally.
 
 ![Windows](https://img.shields.io/badge/Platform-Windows-0078d4)
-![Python](https://img.shields.io/badge/Python-3.10--3.12-blue)
+![Python](https://img.shields.io/badge/Python-3.11--3.14-blue)
 ![ASR](https://img.shields.io/badge/ASR-CrispASR-orange)
 ![License](https://img.shields.io/badge/License-MIT-green)
 
@@ -63,7 +63,7 @@ Audio is continuously captured and transmitted over WebSocket as Base64-encoded,
 | Component | Requirement |
 | --- | --- |
 | Operating system | Windows 10/11 |
-| Python | 3.10–3.12; the installer can offer Python 3.12 installation via winget |
+| Python | 3.11–3.14; the installer can offer Python 3.12 installation via winget |
 | ASR service | A CrispASR version supporting Realtime WebSocket, Server VAD, and a compatible commit-only ASR backend |
 | Models | Compatible ASR GGUF and FireRedVAD models |
 | Translation | Local or remote OpenAI-compatible API |
@@ -97,11 +97,11 @@ Use `install.bat` or the installer above rather than running `pip install` alone
 
 Download the appropriate executable and GGUF models (including FireRedVAD) from [CrispASR Releases](https://github.com/CrispStrobe/CrispASR/releases/latest). Many converted models are available on [CrispStrobe's Hugging Face page](https://huggingface.co/cstr).
 
-| ASR Model | Parameters | Notes | Latency |
-| --- | ---: | --- | --- |
-| [Haas-ja-v1.0](https://huggingface.co/cstr/Haas-ja-v1.0-GGUF) | 0.6B | Low-latency, Japanese-only ASR model. Outperforms Nano in Japanese recognition accuracy but falls short of Cohere 2B | 30–200ms, typically under 100ms |
-| [Cohere Transcribe 2.0 Nano](https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF) | 0.5B | Low-latency multilingual ASR model with best-in-class recognition accuracy for languages other than Japanese | |
-| [Cohere Transcribe 2](https://huggingface.co/cstr/cohere-transcribe-2.0-GGUF) | 2B | Currently offers the highest recognition accuracy among medium-to-high-latency multilingual ASR models. Supports seamless language switching in multilingual livestreams, even when two languages are mixed within a single sentence | 100–400ms, typically in the 100–299ms range. Latency varies for longer sentences |
+| ASR model | Parameters | Notes |
+| --- | ---: | --- |
+| [Haas-ja-v1.0](https://huggingface.co/cstr/Haas-ja-v1.0-GGUF) | 0.6B | Top recommendation for low-latency Japanese recognition (30–200 ms, usually under 100 ms) |
+| [Cohere Transcribe 2.0 Nano](https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF) | 0.5B | Top recommendation for low-latency multilingual recognition outside Japanese |
+| [Cohere Transcribe 2](https://huggingface.co/cstr/cohere-transcribe-2.0-GGUF) | 2B | Top recommendation for multilingual accuracy at moderate to high latency (100–400 ms, primarily around 100–200 ms; latency varies for longer utterances) |
 
 Prefer Q8 quantization.
 
