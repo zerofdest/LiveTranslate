@@ -11,7 +11,7 @@
 ![ASR](https://img.shields.io/badge/ASR-CrispASR-orange)
 ![License](https://img.shields.io/badge/License-MIT-green)
 
-本分支基于 [TheDeathDragon/LiveTranslate](https://github.com/TheDeathDragon/LiveTranslate) [shiwandehongbai/LiveTranslate](https://github.com/shiwandehongbai/LiveTranslate)，新增轻量化 CrispASR 用户端，并将原有 ASR 引擎保留为可选安装模式。
+本分支基于 [TheDeathDragon/LiveTranslate](https://github.com/TheDeathDragon/LiveTranslate) [shiwandehongbai/LiveTranslate](https://github.com/shiwandehongbai/LiveTranslate)，新增轻量化 CrispASR 用户端。
 
 现已可借由CrispASR直接接入最新最热的[cohere-transcribe-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)与[cohere-transcribe-2.0-nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)
 ## 为什么使用 CrispASR？
@@ -68,12 +68,7 @@ LiveTranslate ──── OpenAI 相容翻译 API
 
 ### 1. 安装 LiveTranslate
 
-取得本分支的源代码并开启项目目录，执行 `install.bat`，选择 `2`：
-
-```text
-[1] Normal (all ASR engines)
-[2] CrispASR (client dependencies only)
-```
+取得本分支的源代码并开启项目目录，执行 `install.bat`。
 
 安装程序会侦测 Python、建立或重用 `.venv`、安装轻量用户端依赖并写入安装完成标记。CrispASR 模式会跳过 GPU 侦测与 PyTorch 安装，但不会代为安装 CrispASR 或模型。
 
@@ -200,7 +195,7 @@ CrispASR 负责语音起止侦测及静音断句。CrispASR 模式不使用本�
 
 ## 原有 ASR 引擎
 
-选择安装模式 `1` 即可使用原有 ASR 引擎。在设定中切换 CrispASR 与一般模式时，程序会提示安装对应依赖并重新启动。既有虚拟环境会被重用，因此切换至 CrispASR 不会自动移除已安装的 PyTorch 套件。若需要最精简的用户端环境，请使用全新的项目虚拟环境。
+已安装原有 ASR 引擎的用户可以在设定中切换至 CrispASR。程序会重用现有虚拟环境并保留已安装的软件包。
 
 本地 VAD、增量辨识及可选的即时字幕预览仍可在支援的原有引擎中使用，但不适用于 CrispASR。另一套基于 HTTP 的 Remote Whisper 接入方式见 [Remote ASR](REMOTE_ASR.md)。
 
@@ -208,7 +203,7 @@ CrispASR 负责语音起止侦测及静音断句。CrispASR 模式不使用本�
 
 | 问题 | 排查方式 |
 | --- | --- |
-| 找不到虚拟环境或安装未完成 | 执行 `install.bat` 并选择所需模式。 |
+| 找不到虚拟环境或安装未完成 | 执行 `install.bat`。 |
 | CrispASR 持续显示断线 | 启动服务器，确认主机、Realtime 连接埠及 `/v1/realtime` 路径。 |
 | Server VAD 未启用或侦测失败 | 启用 `--vad`，确认 FireRedVAD 模型路径及服务器日志。 |
 | Partial transcription 被拒绝 | 选择相容的 commit-only 后端或服务器设定。 |

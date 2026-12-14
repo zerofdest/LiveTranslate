@@ -1,4 +1,4 @@
-"""Installation profiles and safe, out-of-process engine transitions."""
+"""CrispASR startup selection and out-of-process installation."""
 import json
 import os
 from pathlib import Path
@@ -8,25 +8,17 @@ import sys
 ROOT = Path(__file__).resolve().parent
 READY = ROOT / ".venv" / ".livetranslate-ready"
 SETTINGS = ROOT / "user_settings.json"
-ENGINES = {"whisper", "funasr", "anime-whisper", "remote-whisper", "crispasr"}
 
 
-def engine_mode(engine):
-    return "crispasr" if engine == "crispasr" else "normal"
-
-
-def installed_mode():
+def is_crispasr_install():
     try:
-        if READY.read_text(encoding="ascii").strip() == "crispasr":
-            return "crispasr"
+        return READY.read_text(encoding="ascii").strip() == "crispasr"
     except (OSError, UnicodeError):
-        pass
-    # Timestamp markers from earlier releases represent a normal installation.
-    return "normal"
+        return False
 
 
 def startup_engine():
-    if installed_mode() == "crispasr":
+    if is_crispasr_install():
         return "crispasr"
     try:
         saved = json.loads(SETTINGS.read_text(encoding="utf-8"))
@@ -39,15 +31,13 @@ def startup_engine():
         return (yaml.safe_load(stream).get("asr") or {}).get("asr_engine", "funasr")
 
 
-def launch_mode_switch(engine):
-    if engine not in ENGINES:
-        raise ValueError("Unknown ASR engine")
+def launch_crispasr_install():
     if os.name != "nt":
         raise OSError("The dependency installer is supported on Windows only.")
     # Use a separate console and wait for the entire GUI process to exit before
     # installing; Windows cannot replace DLLs loaded by the running application.
     return subprocess.Popen(
-        [sys.executable, str(Path(__file__).resolve()), str(os.getpid()), engine],
+        [sys.executable, str(Path(__file__).resolve()), str(os.getpid())],
         cwd=ROOT, creationflags=subprocess.CREATE_NEW_CONSOLE,
     )
 
@@ -73,21 +63,18 @@ def wait_for_parent(pid):
         kernel.CloseHandle(handle)
 
 
-def install_and_switch(engine):
-    if engine not in ENGINES:
-        raise ValueError("Unknown ASR engine")
-    mode = engine_mode(engine)
+def install_crispasr_and_restart():
     # Read settings before installation; never change the engine on failure.
     settings = json.loads(SETTINGS.read_text(encoding="utf-8")) if SETTINGS.exists() else {}
     if not isinstance(settings, dict):
         raise ValueError("Invalid user settings")
     result = subprocess.run([
         "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-        str(ROOT / "install.ps1"), "-Mode", mode, "-NoPause",
+        str(ROOT / "install.ps1"), "-Mode", "crispasr", "-NoPause",
     ], cwd=ROOT)
-    if result.returncode != 0 or not READY.is_file() or installed_mode() != mode:
+    if result.returncode != 0 or not is_crispasr_install():
         raise RuntimeError("Installation failed. The previous engine setting was kept. Run install.bat to repair the environment.")
-    settings["asr_engine"] = engine
+    settings["asr_engine"] = "crispasr"
     temporary = SETTINGS.with_suffix(".tmp")
     temporary.write_text(json.dumps(settings, indent=2, ensure_ascii=False), encoding="utf-8")
     temporary.replace(SETTINGS)
@@ -98,7 +85,7 @@ def install_and_switch(engine):
 if __name__ == "__main__":
     try:
         wait_for_parent(int(sys.argv[1]))
-        sys.exit(install_and_switch(sys.argv[2]))
+        sys.exit(install_crispasr_and_restart())
     except Exception as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
         input("Press Enter to exit...")

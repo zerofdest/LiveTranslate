@@ -2,7 +2,7 @@
 # Usage: Double-click install.bat (or run: powershell -ExecutionPolicy Bypass -File install.ps1)
 
 param(
-    [ValidateSet("normal", "crispasr")][string]$Mode,
+    [ValidateSet("crispasr")][string]$Mode = "crispasr",
     [switch]$NoPause
 )
 
@@ -55,19 +55,11 @@ Write-Host "========================================" -ForegroundColor Magenta
 Write-Host "   LiveTranslate Installer" -ForegroundColor Magenta
 Write-Host "========================================" -ForegroundColor Magenta
 
-if (-not $Mode) {
-    Write-Host "  [1] Normal (all ASR engines)" -ForegroundColor White
-    Write-Host "  [2] CrispASR (client dependencies only)" -ForegroundColor White
-    do {
-        $choice = Read-Host "  Select installation mode [1]"
-    } while ($choice -notin @("", "1", "2"))
-    $Mode = if ($choice -eq "2") { "crispasr" } else { "normal" }
-}
-Write-Host "  Installation mode: $Mode"
+Write-Host "  Installation mode: CrispASR (client dependencies only)"
 
 Enable-SystemProxy
 
-# Keep pip's download cache (several GB with CUDA torch) and temp files in
+# Keep pip's download cache and temp files in
 # the project folder instead of the system drive; both are removed once the
 # install finishes.
 $env:PIP_CACHE_DIR = Join-Path $ProjectDir ".pip-cache"
@@ -245,80 +237,9 @@ if ($LASTEXITCODE -ne 0) {
     Write-Ok "pip upgraded"
 }
 
-if ($Mode -eq "normal") {
-# ── Step 3: Detect GPU ──
-Write-Step "Detecting GPU..."
-
-$HasNvidia = $false
-$CudaVer = "cu126"
-try {
-    $gpu = & nvidia-smi --query-gpu=name,driver_version --format=csv,noheader 2>$null
-    if ($LASTEXITCODE -eq 0 -and $gpu) {
-        $HasNvidia = $true
-        Write-Ok "NVIDIA GPU detected: $($gpu.Trim())"
-
-        # Detect compute capability to choose CUDA version
-        # Blackwell (sm_120, compute_cap >= 12.0) requires cu128
-        $cc = & nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>$null
-        if ($LASTEXITCODE -eq 0 -and $cc) {
-            $ccVal = [double]($cc.Trim())
-            if ($ccVal -ge 12.0) {
-                $CudaVer = "cu128"
-                Write-Ok "Blackwell+ architecture (sm_$($cc.Trim() -replace '\.','')) detected, using CUDA 12.8"
-            } else {
-                Write-Ok "Compute capability $($cc.Trim()), using CUDA 12.6"
-            }
-        }
-    }
-} catch {}
-
-if (-not $HasNvidia) {
-    Write-Warn "No NVIDIA GPU detected, will install CPU-only PyTorch"
-}
-
-# Let user choose
-Write-Host ""
-if ($HasNvidia) {
-    $cudaLabel = if ($CudaVer -eq "cu128") { "CUDA 12.8" } else { "CUDA 12.6" }
-    Write-Host "  [1] $cudaLabel (recommended for your NVIDIA GPU)" -ForegroundColor White
-    Write-Host "  [2] CPU only" -ForegroundColor White
-    $choice = Read-Host "  Select PyTorch version [1]"
-    if ($choice -eq "2") { $HasNvidia = $false }
-} else {
-    Write-Host "  [1] CPU only" -ForegroundColor White
-    Write-Host "  [2] CUDA (if you have NVIDIA GPU)" -ForegroundColor White
-    $choice = Read-Host "  Select PyTorch version [1]"
-    if ($choice -eq "2") { $HasNvidia = $true }
-}
-
-# ── Step 4: Install PyTorch ──
-Write-Step "Installing PyTorch (this may take a few minutes)..."
-
-if ($HasNvidia) {
-    Write-Host "  Using index: $CudaVer" -ForegroundColor Gray
-    & $Pip install torch torchaudio --index-url https://download.pytorch.org/whl/$CudaVer
-} else {
-    & $Pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
-}
-
-if ($LASTEXITCODE -ne 0) {
-    Write-Err "PyTorch installation failed"
-    if (-not $NoPause) { Read-Host "Press Enter to exit" }
-    exit 1
-}
-Write-Ok "PyTorch installed"
-} else {
-    Write-Step "Skipping GPU detection and PyTorch (CrispASR mode)"
-}
-
-# ── Step 5: Install mode-specific dependencies ──
-if ($Mode -eq "crispasr") {
-    Write-Step "Installing dependencies from requirements-crispasr.txt..."
-    & $Pip install -r requirements-crispasr.txt
-} else {
-    Write-Step "Installing dependencies from requirements.txt..."
-    & $Pip install -r requirements.txt
-}
+# ── Step 3: Install CrispASR client dependencies ──
+Write-Step "Installing dependencies from requirements-crispasr.txt..."
+& $Pip install -r requirements-crispasr.txt
 if ($LASTEXITCODE -ne 0) {
     Write-Err "Failed to install dependencies"
     if (-not $NoPause) { Read-Host "Press Enter to exit" }
@@ -341,10 +262,6 @@ Write-Host "  To start LiveTranslate:" -ForegroundColor White
 Write-Host "    Double-click start.bat" -ForegroundColor Yellow
 Write-Host "    or run: .venv\Scripts\python.exe main.py" -ForegroundColor Yellow
 Write-Host ""
-if ($Mode -eq "normal") {
-    Write-Host "  First launch may download ASR models (~1GB)." -ForegroundColor White
-} else {
-    Write-Host "  CrispASR uses an external ASR server; no local ASR models are downloaded." -ForegroundColor White
-}
+Write-Host "  CrispASR uses an external ASR server; no local ASR models are downloaded." -ForegroundColor White
 Write-Host ""
 if (-not $NoPause) { Read-Host "Press Enter to exit" }

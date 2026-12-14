@@ -346,7 +346,6 @@ label_preview_translation: "翻譯暫定字幕"
 preview_translation_hint: "此選項僅套用至目前的模型。語音持續時更新譯文會增加 API 請求，雲端服務可能因此額外收費。"
 
 dependency_mode_title: "切換安裝模式"
-dependency_mode_normal: "切換到此引擎需要一般模式的相依套件（包括 PyTorch）。LiveTranslate 會關閉並執行安裝程式。安裝完成後，將以所選引擎重新啟動。要繼續嗎？"
 dependency_mode_crispasr: "切換到 CrispASR 時，LiveTranslate 會關閉並安裝精簡模式的相依套件，保留已安裝的套件。安裝完成後會重新啟動。要繼續嗎？"
 
 tray_menu_ui_lang: "介面語言 / UI Language / 表示言語"

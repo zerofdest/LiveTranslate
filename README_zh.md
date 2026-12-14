@@ -41,15 +41,15 @@ Windows 实时音频翻译工具。捕获系统音频（WASAPI loopback）和可
 ## 系统要求
 
 - **操作系统**：Windows 10/11
-- **Python**：3.10–3.12（绿色版免装）
-- **GPU**（推荐）：NVIDIA 显卡 + CUDA 12.6（RTX 50 系列等 Blackwell 架构需要 CUDA 12.8）
+- **Python**：3.11–3.14（绿色版免装）
+- **ASR 服务**：需要可连接的 CrispASR 服务及兼容模型
 - **网络**：需要访问翻译 API
 
 ## 快速开始
 
 ### 绿色版（免装 Python，推荐新手）
 
-从 [Releases](https://github.com/TheDeathDragon/LiveTranslate/releases) 下载 `LiveTranslate-portable-*.zip`，解压后双击 **`start.bat`** 即可。首次运行会自动下载便携版 Python 3.12 并按显卡安装依赖，无需预装任何 Python。
+从 [Releases](https://github.com/TheDeathDragon/LiveTranslate/releases) 下载 `LiveTranslate-portable-*.zip`，解压后双击 **`start.bat`** 即可。本分支的绿色版首次运行时会自动下载便携版 Python 3.12 并安装 CrispASR 客户端依赖，无需预装任何 Python。
 
 ### 从源码安装
 
@@ -59,41 +59,27 @@ cd LiveTranslate
 ```
 
 双击 **`install.bat`** 一键安装——脚本会自动：
-1. 检测 Python 3.10–3.12（未安装则通过 winget 自动安装）
+1. 检测 Python 3.11–3.14（未安装则通过 winget 自动安装）
 2. 创建虚拟环境
-3. 检测 NVIDIA 显卡，选择 CUDA / CPU 版 PyTorch
-4. 安装全部依赖
+3. 安装 CrispASR 客户端依赖（`requirements-crispasr.txt`）
 
 安装完成后双击 **`start.bat`** 启动。
 
 更新时双击 **`update.bat`**——自动拉取最新代码并更新依赖（未安装 Git 会通过 winget 自动安装）。
 
 <details>
-<summary>手动安装</summary>
+<summary>使用 PowerShell 安装</summary>
 
-```bash
-python -m venv .venv
-.venv\Scripts\activate
-
-# PyTorch（三选一）
-pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu126  # CUDA
-pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128  # CUDA（RTX 50 系列）
-pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu    # 仅 CPU
-
-# 依赖
-pip install -r requirements.txt
-
-# 启动
-.venv\Scripts\python.exe main.py
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Mode crispasr
 ```
 
 </details>
 
 ## 首次使用
 
-1. 弹出设置向导——选择下载源（ModelScope 适合国内，HuggingFace 适合海外）和缓存路径
-2. 自动下载 Silero VAD + SenseVoice 模型（约 1GB）
-3. 下载完成后进入主界面
+1. 按 [CrispASR 快速开始](README.zh.md#快速开始) 启动 CrispASR 服务。
+2. 运行 `start.bat` 并按提示配置翻译 API。
 
 ## 配置翻译 API
 

@@ -11,7 +11,7 @@ Capture audio from live streams, videos, games, or voice chats, send it to an in
 ![ASR](https://img.shields.io/badge/ASR-CrispASR-orange)
 ![License](https://img.shields.io/badge/License-MIT-green)
 
-Based on [TheDeathDragon/LiveTranslate](https://github.com/TheDeathDragon/LiveTranslate) [shiwandehongbai/LiveTranslate](https://github.com/shiwandehongbai/LiveTranslate), this branch adds a lightweight CrispASR client while retaining the original ASR engines as an optional installation mode.
+Based on [TheDeathDragon/LiveTranslate](https://github.com/TheDeathDragon/LiveTranslate) [shiwandehongbai/LiveTranslate](https://github.com/shiwandehongbai/LiveTranslate), this branch adds a lightweight CrispASR client.
 
 CrispASR now provides direct integration with the latest [cohere-transcribe-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) and [cohere-transcribe-2.0-nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) models.
 
@@ -73,12 +73,7 @@ Audio is continuously captured and transmitted over WebSocket as Base64-encoded,
 
 ### 1. Install LiveTranslate
 
-Obtain the source code for this branch, open the project directory, run `install.bat`, and select `2`:
-
-```text
-[1] Normal (all ASR engines)
-[2] CrispASR (client dependencies only)
-```
+Obtain the source code for this branch, open the project directory, and run `install.bat`.
 
 The installer detects Python, creates or reuses `.venv`, installs the lightweight client dependencies, and writes an installation completion marker. CrispASR mode skips GPU detection and PyTorch installation, but does not install CrispASR or its models for you.
 
@@ -206,7 +201,7 @@ The minimum display duration only limits subtitle switching; it does not block A
 
 ## Original ASR Engines
 
-Select installation mode `1` to use the original ASR engines. When switching between CrispASR and Normal mode in settings, the application prompts you to install the corresponding dependencies and restart. Existing virtual environments are reused, so switching to CrispASR does not automatically remove previously installed PyTorch packages. For the smallest possible client environment, use a fresh project virtual environment.
+Existing installations with the original ASR engines can switch to CrispASR from Settings. LiveTranslate reuses the virtual environment and keeps any installed packages.
 
 Local VAD, incremental recognition, and optional live subtitle previews remain available for supported original engines, but not for CrispASR. For the separate HTTP-based Remote Whisper integration, see [Remote ASR](REMOTE_ASR.md).
 
@@ -214,7 +209,7 @@ Local VAD, incremental recognition, and optional live subtitle previews remain a
 
 | Issue | Solution |
 | --- | --- |
-| Virtual environment missing or installation incomplete | Run `install.bat` and select the desired mode. |
+| Virtual environment missing or installation incomplete | Run `install.bat`. |
 | CrispASR remains disconnected | Start the server and verify the host, Realtime port, and `/v1/realtime` path. |
 | Server VAD disabled or detection fails | Enable `--vad` and check the FireRedVAD model path and server logs. |
 | Partial transcription rejected | Select a compatible commit-only backend or server configuration. |

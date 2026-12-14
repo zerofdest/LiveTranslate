@@ -318,7 +318,6 @@ live_preview_hint: "文の完了を待たずに現在の発話を表示・更新
 label_preview_translation: "暫定字幕を翻訳"
 preview_translation_hint: "モデルごとに有効化します。発話中も翻訳を更新するため、追加リクエストが発生し、クラウドサービスでは料金がかかる場合があります。"
 dependency_mode_title: "インストールモードの変更"
-dependency_mode_normal: "このエンジンへの切り替えには通常の依存パッケージ（PyTorch を含む）が必要です。LiveTranslate を終了してインストーラーを実行し、インストールが成功した後に選択したエンジンで再起動します。続行しますか？"
 dependency_mode_crispasr: "CrispASR に切り替えると、軽量版の依存パッケージ用インストーラーを実行します。インストール済みのパッケージは保持されます。LiveTranslate を終了し、インストールが成功した後に再起動します。続行しますか？"
 
 tray_menu_ui_lang: "表示言語 / Language / 界面语言"

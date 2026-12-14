@@ -1,6 +1,6 @@
 # LiveTranslate - Portable release builder
 # Produces a self-contained zip that runs without a system Python install.
-# First launch uses bundled uv to fetch the selected Python and GPU-aware dependencies.
+# First launch uses bundled uv to fetch the selected Python and CrispASR client dependencies.
 
 param(
     [string]$Version = "",
@@ -95,16 +95,11 @@ $Uv = Join-Path $Root "tools\uv.exe"
 $Ready = Join-Path $Root ".venv\.livetranslate-ready"
 $env:UV_LINK_MODE = "copy"
 
-Write-Host "  [1] Normal (all ASR engines)"
-Write-Host "  [2] CrispASR (client dependencies only)"
-do {
-    $choice = Read-Host "  Select installation mode [1]"
-} while ($choice -notin @("", "1", "2"))
-$Mode = if ($choice -eq "2") { "crispasr" } else { "normal" }
+Write-Host "  Installation mode: CrispASR (client dependencies only)"
 
 # Keep every download inside the app folder instead of the system drive:
-# managed Python would default to %APPDATA%\uv, the wheel cache (several GB
-# with CUDA torch) to %LOCALAPPDATA%\uv, temp files to %TEMP% on C:.
+# managed Python would default to %APPDATA%\uv, the wheel cache to
+# %LOCALAPPDATA%\uv, and temp files to %TEMP% on C:.
 $env:UV_PYTHON_INSTALL_DIR = Join-Path $Root "tools\python"
 $env:UV_CACHE_DIR = Join-Path $Root ".uv-cache"
 $env:TMP = Join-Path $Root ".tmp"
@@ -155,35 +150,14 @@ Write-Host "Creating virtual environment with Python $PythonVersion..." -Foregro
 if ($LASTEXITCODE -ne 0) { Write-Host "Failed to create venv" -ForegroundColor Red; exit 1 }
 $Py = ".venv\Scripts\python.exe"
 
-if ($Mode -eq "normal") {
-# Blackwell (sm_120+) needs cu128; older NVIDIA uses cu126; no GPU falls back to CPU
-$Index = "https://download.pytorch.org/whl/cpu"
-try {
-    $cc = & nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>$null
-    if ($LASTEXITCODE -eq 0 -and $cc) {
-        $cap = [double]($cc.Trim() -split "`n")[0]
-        if ($cap -ge 12.0) { $Index = "https://download.pytorch.org/whl/cu128" }
-        else { $Index = "https://download.pytorch.org/whl/cu126" }
-        Write-Host "NVIDIA GPU detected (compute $cap), using $Index" -ForegroundColor Green
-    }
-} catch {}
-if ($Index -like "*cpu*") { Write-Host "No NVIDIA GPU detected, installing CPU-only PyTorch" -ForegroundColor Yellow }
-
-Write-Host "Installing PyTorch (this may take a while)..." -ForegroundColor Cyan
-& $Uv pip install --python $Py torch torchaudio --index-url $Index
-if ($LASTEXITCODE -ne 0) { Write-Host "PyTorch install failed" -ForegroundColor Red; exit 1 }
-
-    & $Uv pip install --python $Py -r requirements.txt
-} else {
-    Write-Host "Skipping GPU detection and PyTorch (CrispASR mode)" -ForegroundColor Cyan
-    & $Uv pip install --python $Py -r requirements-crispasr.txt
-}
+Write-Host "Installing dependencies from requirements-crispasr.txt..." -ForegroundColor Cyan
+& $Uv pip install --python $Py -r requirements-crispasr.txt
 if ($LASTEXITCODE -ne 0) { Write-Host "Dependency install failed" -ForegroundColor Red; exit 1 }
 
 & $Uv pip check --python $Py
 if ($LASTEXITCODE -ne 0) { Write-Host "Installed dependencies are inconsistent" -ForegroundColor Red; exit 1 }
 
-Set-Content -LiteralPath $Ready -Value $Mode -Encoding ascii
+Set-Content -LiteralPath $Ready -Value "crispasr" -Encoding ascii
 
 # The wheel cache and temp files are only needed during setup; drop them so
 # the app folder does not keep a second copy of every downloaded wheel.

@@ -30,7 +30,6 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from dependency_mode import engine_mode
 from benchmark import run_benchmark
 from dialogs import (
     ModelEditDialog,
@@ -88,7 +87,7 @@ class ControlPanel(QWidget):
     """Settings and monitoring panel."""
 
     settings_changed = pyqtSignal(dict)
-    dependency_mode_change_requested = pyqtSignal(str)
+    crispasr_install_requested = pyqtSignal()
     model_changed = pyqtSignal(dict)
     models_list_changed = pyqtSignal(list, int)
     subtitle_settings_changed = pyqtSignal(dict)
@@ -216,6 +215,7 @@ class ControlPanel(QWidget):
 
         self._asr_engine = QComboBox()
         self._asr_engine.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        crispasr_only = s.get("asr_engine") == "crispasr"
         for key, label in (
             ("whisper", f"[{t('asr_accurate')}] Whisper (faster-whisper)"),
             ("funasr", f"[{t('asr_fast')}] FunASR"),
@@ -223,7 +223,9 @@ class ControlPanel(QWidget):
             ("remote-whisper", t("engine_remote_whisper")),
             ("crispasr", "CrispASR"),
         ):
-            self._asr_engine.addItem(label, key)
+            if not crispasr_only or key == "crispasr":
+                self._asr_engine.addItem(label, key)
+        self._asr_engine.setEnabled(not crispasr_only)
         self._asr_engine.setCurrentIndex(max(0, self._asr_engine.findData(s.get("asr_engine"))))
         asr_layout.addWidget(QLabel(t("label_engine")), 0, 0)
         asr_layout.addWidget(self._asr_engine, 0, 1)
@@ -1432,8 +1434,7 @@ class ControlPanel(QWidget):
 
     def _on_engine_selected(self):
         old_engine = self._current_settings.get("asr_engine", "funasr")
-        new_engine = self._asr_engine.currentData()
-        if engine_mode(old_engine) == engine_mode(new_engine):
+        if self._asr_engine.currentData() != "crispasr":
             self._auto_save()
             return
 
@@ -1446,16 +1447,15 @@ class ControlPanel(QWidget):
         if self._save_timer.isActive():
             self._save_timer.stop()
             self._do_auto_save()
-        mode = engine_mode(new_engine)
         answer = QMessageBox.question(
             self, t("dependency_mode_title"),
-            t("dependency_mode_" + mode),
+            t("dependency_mode_crispasr"),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
         if answer == QMessageBox.StandardButton.Yes:
             _save_settings(self._current_settings)
-            self.dependency_mode_change_requested.emit(new_engine)
+            self.crispasr_install_requested.emit()
 
     def _auto_save(self):
         self._save_timer.start()

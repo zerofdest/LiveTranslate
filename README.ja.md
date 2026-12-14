@@ -11,7 +11,7 @@
 ![ASR](https://img.shields.io/badge/ASR-CrispASR-orange)
 ![License](https://img.shields.io/badge/License-MIT-green)
 
-本ブランチは [TheDeathDragon/LiveTranslate](https://github.com/TheDeathDragon/LiveTranslate) [shiwandehongbai/LiveTranslate](https://github.com/shiwandehongbai/LiveTranslate)をベースに、軽量な CrispASR クライアントを追加したものです。従来の ASR エンジンもオプションのインストールモードとして引き続き利用できます。
+本ブランチは [TheDeathDragon/LiveTranslate](https://github.com/TheDeathDragon/LiveTranslate) [shiwandehongbai/LiveTranslate](https://github.com/shiwandehongbai/LiveTranslate)をベースに、軽量な CrispASR クライアントを追加したものです。
 
 CrispASR を介して、最新の [cohere-transcribe-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) および [cohere-transcribe-2.0-nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) にも直接対応しています。
 
@@ -73,12 +73,7 @@ LiveTranslate ──── OpenAI 互換翻訳 API
 
 ### 1. LiveTranslate のインストール
 
-本ブランチのソースコードを取得し、プロジェクトディレクトリで `install.bat` を実行して `2` を選択します。
-
-```text
-[1] Normal (all ASR engines)
-[2] CrispASR (client dependencies only)
-```
+本ブランチのソースコードを取得し、プロジェクトディレクトリで `install.bat` を実行します。
 
 インストーラーは Python を検出し、`.venv` を作成または再利用して、軽量クライアントの依存パッケージをインストールし、インストール完了マーカーを記録します。CrispASR モードでは GPU の検出と PyTorch のインストールを省略します。ただし、CrispASR 本体とモデルは別途インストールする必要があります。
 
@@ -206,7 +201,7 @@ CrispASR が発話の開始・終了の検出と無音区間に基づく分割�
 
 ## 従来の ASR エンジン
 
-インストールモード `1` を選択すると従来の ASR エンジンを使用できます。設定で CrispASR モードと Normal モードを切り替えると、対応する依存パッケージのインストールと再起動が案内されます。既存の仮想環境は再利用されるため、CrispASR に切り替えてもインストール済みの PyTorch パッケージは自動削除されません。最小構成のクライアント環境が必要な場合は、新しいプロジェクト仮想環境を使用してください。
+従来の ASR エンジンを使用している既存の環境では、設定から CrispASR に切り替えられます。仮想環境は再利用され、インストール済みのパッケージは保持されます。
 
 ローカル VAD、逐次認識、オプションのリアルタイム字幕プレビューは、対応する従来のエンジンでは引き続き利用できますが、CrispASR には適用されません。HTTP ベースの別方式の Remote Whisper 連携については [Remote ASR](REMOTE_ASR.md) を参照してください。
 
@@ -214,7 +209,7 @@ CrispASR が発話の開始・終了の検出と無音区間に基づく分割�
 
 | 問題 | 対処方法 |
 | --- | --- |
-| 仮想環境が見つからない、またはインストールが未完了 | `install.bat` を実行し、使用するモードを選択してください。 |
+| 仮想環境が見つからない、またはインストールが未完了 | `install.bat` を実行してください。 |
 | CrispASR が切断済みのまま | サーバーを起動し、ホスト、Realtime ポート、`/v1/realtime` のパスを確認してください。 |
 | Server VAD が無効、または検出に失敗する | `--vad` を有効化し、FireRedVAD モデルのパスとサーバーログを確認してください。 |
 | Partial transcription が拒否される | 対応する commit-only バックエンドまたはサーバー設定を選択してください。 |

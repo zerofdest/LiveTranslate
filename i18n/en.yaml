@@ -347,7 +347,6 @@ label_preview_translation: "Translate provisional subtitles"
 preview_translation_hint: "Opt-in for this model. Revises translations while speaking and makes additional requests; cloud providers may charge for them."
 
 dependency_mode_title: "Change installation mode"
-dependency_mode_normal: "Switching to this engine requires the normal dependencies (including PyTorch). LiveTranslate will close, run the installer, and restart with the selected engine after installation succeeds. Continue?"
 dependency_mode_crispasr: "Switching to CrispASR will run the lightweight dependency installer. Previously installed packages are kept. LiveTranslate will close and restart after installation succeeds. Continue?"
 
 tray_menu_ui_lang: "UI Language / 言語 / 界面语言"
