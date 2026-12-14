@@ -27,38 +27,37 @@ def test_crispasr_install_overrides_old_local_engine(environment):
     assert modes.startup_engine() == "crispasr"
 
 
-def test_normal_and_legacy_marker_respect_saved_engine(environment):
+def test_legacy_markers_respect_saved_engine(environment):
     ready, settings = environment
     for marker in ("normal", "2026-12-01T12:00:00"):
         ready.write_text(marker)
-        assert modes.installed_mode() == "normal"
+        assert not modes.is_crispasr_install()
         assert modes.startup_engine() == "funasr"
     settings.write_text('{"asr_engine": "crispasr"}')
     assert modes.startup_engine() == "crispasr"
 
 
-@pytest.mark.parametrize("old,target", [("funasr", "crispasr"), ("crispasr", "whisper"), ("crispasr", "remote-whisper")])
-def test_install_success_commits_engine_after_installer(environment, monkeypatch, old, target):
+def test_install_success_commits_crispasr_after_installer(environment, monkeypatch):
     ready, settings = environment
-    ready.write_text(modes.engine_mode(old))
-    settings.write_text(json.dumps({"asr_engine": old, "models": [{"name": "keep"}]}))
+    ready.write_text("normal")
+    settings.write_text(json.dumps({"asr_engine": "funasr", "models": [{"name": "keep"}]}))
     calls = []
 
     def run(args, **kwargs):
         calls.append("install")
-        assert json.loads(settings.read_text())["asr_engine"] == old
-        assert args[args.index("-Mode") + 1] == modes.engine_mode(target)
-        ready.write_text(modes.engine_mode(target))
+        assert json.loads(settings.read_text())["asr_engine"] == "funasr"
+        assert args[args.index("-Mode") + 1] == "crispasr"
+        ready.write_text("crispasr")
         return SimpleNamespace(returncode=0)
 
     def launch(args, **kwargs):
         calls.append("launch")
-        assert json.loads(settings.read_text()) == {"asr_engine": target, "models": [{"name": "keep"}]}
+        assert json.loads(settings.read_text()) == {"asr_engine": "crispasr", "models": [{"name": "keep"}]}
         return 0
 
     monkeypatch.setattr(modes.subprocess, "run", run)
     monkeypatch.setattr(modes.subprocess, "call", launch)
-    assert modes.install_and_switch(target) == 0
+    assert modes.install_crispasr_and_restart() == 0
     assert calls == ["install", "launch"]
 
 
@@ -71,7 +70,7 @@ def test_install_failure_does_not_commit_or_restart(environment, monkeypatch, re
     monkeypatch.setattr(modes.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=returncode))
     monkeypatch.setattr(modes.subprocess, "call", lambda *a, **k: pytest.fail("Unexpected restart"))
     with pytest.raises(RuntimeError):
-        modes.install_and_switch("crispasr")
+        modes.install_crispasr_and_restart()
     assert json.loads(settings.read_text())["asr_engine"] == "funasr"
 
 
@@ -99,9 +98,8 @@ def test_vad_state_can_be_constructed_without_torch(monkeypatch):
 
 @pytest.mark.parametrize("old,new,accept,expected", [
     ("funasr", "whisper", True, ["autosave"]),
-    ("crispasr", "funasr", False, ["confirm"]),
-    ("crispasr", "funasr", True, ["confirm", "save", "funasr"]),
-    ("whisper", "crispasr", True, ["confirm", "save", "crispasr"]),
+    ("whisper", "crispasr", False, ["confirm"]),
+    ("whisper", "crispasr", True, ["confirm", "save", "install"]),
 ])
 def test_engine_selection_confirmation_without_qt(old, new, accept, expected):
     # Exercise the real slot without a Windows-only Qt/audio environment.
@@ -125,14 +123,14 @@ def test_engine_selection_confirmation_without_qt(old, new, accept, expected):
         events.append("confirm")
         return 1 if accept else 2
     message_box = SimpleNamespace(StandardButton=SimpleNamespace(Yes=1, No=2), question=question)
-    scope = {"engine_mode": modes.engine_mode, "QMessageBox": message_box, "t": lambda x: x,
+    scope = {"QMessageBox": message_box, "t": lambda x: x,
              "_save_settings": lambda settings: events.append("save")}
     exec(compile(ast.Module(body=[method], type_ignores=[]), "control_panel.py", "exec"), scope)
     panel = SimpleNamespace(_current_settings={"asr_engine": old}, _asr_engine=combo,
                             _save_timer=SimpleNamespace(isActive=lambda: False),
                             _auto_save=lambda: events.append("autosave"),
-                            dependency_mode_change_requested=SimpleNamespace(emit=events.append))
+                            crispasr_install_requested=SimpleNamespace(emit=lambda: events.append("install")))
     scope["_on_engine_selected"](panel)
     assert events == expected
     assert panel._current_settings["asr_engine"] == old
-    assert combo.current == (new if modes.engine_mode(old) == modes.engine_mode(new) else old)
+    assert combo.current == (old if new == "crispasr" else new)

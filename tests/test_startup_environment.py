@@ -15,15 +15,13 @@ def test_source_launcher_rejects_an_incomplete_environment():
     assert "setup is incomplete" in launcher
 
 
-def test_install_and_update_only_mark_verified_environments_ready():
+def test_install_only_marks_verified_environments_ready():
     installer = _read("install.ps1")
-    updater = _read("update.bat")
 
     assert READY_MARKER in installer
     assert installer.rindex("set-content -literalpath $readymarker") > installer.rindex(
         "pip check"
     )
-    assert updater.rindex(f'> "{READY_MARKER}" echo') > updater.rindex("pip check")
 
 
 def test_portable_launcher_repairs_interrupted_bootstraps():

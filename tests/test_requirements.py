@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 
-INSTALL_ENTRYPOINTS = ("install.ps1", "update.bat", "build_release.ps1")
+INSTALL_ENTRYPOINTS = ("install.ps1", "build_release.ps1")
 
 
 def _requirement_lines(path: str = "requirements.txt") -> set[str]:
@@ -35,20 +35,15 @@ def test_numpy_numba_versions_support_python_313_and_314_resolution():
 
 
 @pytest.mark.parametrize("path", INSTALL_ENTRYPOINTS)
-def test_install_entrypoint_resolves_funasr_dependencies(path: str):
+def test_install_entrypoint_installs_only_crispasr_client_dependencies(path: str):
     installer = Path(path).read_text(encoding="utf-8").lower()
 
-    assert "-r requirements.txt" in installer
+    assert "-r requirements-crispasr.txt" in installer
+    assert "-r requirements.txt" not in installer
+    assert "select installation mode" not in installer
+    assert "nvidia-smi" not in installer
+    assert "download.pytorch.org" not in installer
     assert "--no-deps" not in installer
-
-
-def test_update_stops_when_dependency_installation_fails():
-    updater = Path("update.bat").read_text(encoding="utf-8").lower()
-    dependency_block = updater.split("install -r requirements.txt", 1)[1].split(
-        "-m pip check", 1
-    )[0]
-
-    assert "exit /b 1" in dependency_block
 
 
 @pytest.mark.parametrize("path", INSTALL_ENTRYPOINTS)
