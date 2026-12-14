@@ -10,8 +10,9 @@ if not exist ".venv\Scripts\python.exe" (
     exit /b 1
 )
 
-if not exist ".venv\.livetranslate-ready" (
-    echo [ERROR] Virtual environment setup is incomplete.
+findstr /i /x /c:"crispasr" ".venv\.livetranslate-ready" >nul 2>&1
+if errorlevel 1 (
+    echo [ERROR] CrispASR client setup is incomplete.
     echo Please run install.bat again to finish installing and verifying dependencies.
     echo.
     pause

@@ -35,7 +35,6 @@ CrispASR を介して、最新の [cohere-transcribe-2.0](https://huggingface.co
 - カスタマイズ可能な透明字幕オーバーレイと独立した字幕ウィンドウ。原文・翻訳文の表示、最前面表示、クリック透過などに対応。
 - 翻訳モデルごとの独立した設定：ストリーミング出力、履歴コンテキスト、JSON 出力、プロンプトテンプレート、プロバイダー固有の思考モード制御、高度な API パラメーター。
 - タイムスタンプ付きの文字起こし（原文・翻訳文・対訳）を継続保存。履歴のエクスポートや内蔵の翻訳ベンチマークにも対応。
-- 従来の ASR エンジンも選択可能：faster-whisper、FunASR（SenseVoice / Fun-ASR-Nano）、Anime-Whisper、[Remote Whisper](REMOTE_ASR.md)。
 - UI は英語、簡体字中国語、繁体字中国語、日本語の 4 言語に対応。
 
 ## システム構成
@@ -120,13 +119,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Mode cris
 
 ### 4. LiveTranslate の起動と接続
 
-`start.bat` を実行します。CrispASR インストールモードでは、以前の設定でローカルエンジンを使用していた場合でも、CrispASR が自動的に選択されます。初回起動時はローカル ASR モデルの設定ウィザードを省略し、翻訳 API の設定に進みます。
+`start.bat` を実行して CrispASR に接続します。初回起動時は翻訳 API の設定が案内されます。
 
 **Settings → VAD / ASR** で以下の設定を確認してください。
 
 | 項目 | 設定値 |
 | --- | --- |
-| Engine | `CrispASR` |
 | WebSocket URL | `ws://127.0.0.1:8082/v1/realtime` |
 | Max speech | `8.0 s`（既定値） |
 
@@ -162,7 +160,7 @@ Chat Completions 互換 API を提供し、モデル固有のプロンプト形�
 
 ## 音声区間分割と認識の仕組み
 
-CrispASR が発話の開始・終了の検出と無音区間に基づく分割を担当します。CrispASR モードではローカルの Silero VAD、信頼度（Confidence）によるフィルタリング、逐次 ASR、ローカルのテキスト分割処理は使用しません。
+CrispASR がサーバー側で発話を検出し、無音区間に基づいて分割します。
 
 **Max speech（最大発話時間）：** `Settings → VAD / ASR → Timing` で設定できます。既定値は `8.0 s`、設定範囲は `2.0–30.0 s` で、動作中にも変更可能です。`speech_started` イベントを受信すると、クライアントは送信済みの音声データ量から現在の発話区間の長さを計算します。自然な発話終了が先に検出された場合はサーバーが区間を commit します。上限まで発話が続いた場合は LiveTranslate が `input_audio_buffer.commit` を能動的に送信します。この設定は区間分割を制御するものであり、エンドツーエンドの遅延を保証するものではありません。
 
@@ -195,15 +193,9 @@ CrispASR が発話の開始・終了の検出と無音区間に基づく分割�
 - **システム音声：** `Settings → VAD / ASR → Audio` でシステムの既定または指定の出力デバイスを選択します。WASAPI loopback により、そのデバイスのミックス音声をキャプチャします。
 - **マイク：** システムの既定または指定の入力デバイスを独立して選択し、システム音声とミキシングできます。マイクのみを使用する場合は Audio を Disabled に設定し、マイクを有効にしてください。
 - **音声ソースの切り替え：** 動作中に音声デバイスを切り替えられます。切り替え時には旧音声ソースの未処理音声キューがクリアされます。
-- **文字起こし：** 有効時（既定で有効）は、タイムスタンプ付きテキストが `transcripts/` 内の 3 ファイルに継続的に書き込まれます。Cache ページで継続保存を設定し、字幕設定でスタイルを調整できます。オーバーレイまたはシステムトレイのメニューから履歴をエクスポートできます。
+- **文字起こし：** 有効時（既定で有効）は、タイムスタンプ付きテキストが `transcripts/` 内の 3 ファイルに継続的に書き込まれます。文字起こしページで継続保存を設定し、字幕設定でスタイルを調整できます。オーバーレイまたはシステムトレイのメニューから履歴をエクスポートできます。
 
 > 旧バージョンからアップグレードする際は音声デバイス設定を再確認してください。サポートされなくなった旧音声ソースの識別子が残っている場合、別の WASAPI loopback デバイスにフォールバックする可能性があります。音声ソースを確認するまでキャプチャを開始しないでください。
-
-## 従来の ASR エンジン
-
-従来の ASR エンジンを使用している既存の環境では、設定から CrispASR に切り替えられます。仮想環境は再利用され、インストール済みのパッケージは保持されます。
-
-ローカル VAD、逐次認識、オプションのリアルタイム字幕プレビューは、対応する従来のエンジンでは引き続き利用できますが、CrispASR には適用されません。HTTP ベースの別方式の Remote Whisper 連携については [Remote ASR](REMOTE_ASR.md) を参照してください。
 
 ## トラブルシューティング
 
@@ -221,20 +213,19 @@ CrispASR が発話の開始・終了の検出と無音区間に基づく分割�
 ## ドキュメントと開発
 
 - 従来の変更履歴：[English](i18n/CHANGELOG_en.md) · [中文](i18n/CHANGELOG_zh.md)
-- 主要モジュール：`asr_crispasr.py`（WebSocket クライアント）、`dependency_mode.py`（インストールモード）、`audio_capture.py`（WASAPI）、`main.py`（パイプライン）、`translator.py`（翻訳）、`subtitle_overlay.py` / `subtitle_window.py`（字幕 UI）、`transcript_writer.py`（継続保存）。
+- 主要モジュール：`asr_crispasr.py`（WebSocket クライアント）、`audio_capture.py`（WASAPI）、`main.py`（パイプライン）、`translator.py`（翻訳）、`subtitle_overlay.py` / `subtitle_window.py`（字幕 UI）、`transcript_writer.py`（継続保存）。
 
 クライアントの依存パッケージと pytest のインストール後、CrispASR の回帰テストを実行できます。
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install pytest
-.\.venv\Scripts\python.exe -m pytest tests/test_crispasr.py tests/test_dependency_mode.py
+.\.venv\Scripts\python.exe -m pytest tests/test_crispasr.py
 ```
 
 ## 謝辞
 
 - [LiveTranslate](https://github.com/TheDeathDragon/LiveTranslate) — オリジナルプロジェクト。
 - [CrispASR](https://github.com/CrispStrobe/CrispASR) — 外部 ASR・VAD 推論フレームワーク。
-- [faster-whisper](https://github.com/SYSTRAN/faster-whisper)、[FunASR](https://github.com/modelscope/FunASR)、[Anime-Whisper](https://huggingface.co/litagin/anime-whisper)、[Silero VAD](https://github.com/snakers4/silero-vad) — 従来のエンジン連携。
 
 ## ライセンス
 

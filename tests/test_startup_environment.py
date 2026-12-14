@@ -12,6 +12,7 @@ def test_source_launcher_rejects_an_incomplete_environment():
     launcher = _read("start.bat")
 
     assert READY_MARKER in launcher
+    assert 'findstr /i /x /c:"crispasr"' in launcher
     assert "setup is incomplete" in launcher
 
 
@@ -28,6 +29,7 @@ def test_portable_launcher_repairs_interrupted_bootstraps():
     builder = _read("build_release.ps1")
 
     assert READY_MARKER in builder
+    assert 'findstr /i /x /c:"crispasr"' in builder
     assert "--allow-existing" in builder
     assert "pip check --python $py" in builder
     assert builder.rindex("set-content -literalpath $ready") > builder.rindex(

@@ -30,7 +30,6 @@ One C++ binary, 148 backends — 71 of them TTS engines — plus multilingual te
 - 可自订的透明悬浮字幕与独立字幕视窗，支援原文、译文、置顶及鼠标穿透等选项。
 - 翻译模型独立设定：串流输出、历史上下文、JSON 输出、提示词范本、供应商专用思考模式控制与进阶 API 参数。
 - 持续储存带时间戳的转录稿（原文、译文、双语），支援历史汇出及内置翻译基准测试。
-- 可选原有 ASR 引擎：faster-whisper、FunASR（SenseVoice / Fun-ASR-Nano）、Anime-Whisper 及 [Remote Whisper](REMOTE_ASR.md)。
 - 支援英文、简中、繁中及日文四语言程序界面。
 
 ## 系统架构
@@ -115,13 +114,12 @@ Q8 量化优先。
 
 ### 4. 启动 LiveTranslate 并连线
 
-执行 `start.bat`。CrispASR 安装模式会自动选择 CrispASR，即使先前的设定使用本地引擎亦然。首次启动会跳过本地 ASR 模型设定精灵，直接提示设定翻译 API。
+执行 `start.bat` 连接 CrispASR。首次启动时，LiveTranslate 会提示设定翻译 API。
 
 在 **Settings → VAD / ASR（设定 → VAD / 语音辨识）** 中确认：
 
 | 栏位 | 设定值 |
 | --- | --- |
-| Engine | `CrispASR` |
 | WebSocket URL | `ws://127.0.0.1:8082/v1/realtime` |
 | Max speech | `8.0 s`（默认） |
 
@@ -157,7 +155,7 @@ Q8 量化优先。
 [`_start.ja.bat`](_start.ja.bat) 与 [`_start.multi.bat`](_start.multi.bat) 为日语及多语言配置的 Windows Terminal 启动示例，会在独立分页启动 LiveTranslate、CrispASR 及外部翻译转接服务。使用前须修改执行档路径、模型档案与翻译启动命令；Windows Terminal 及脚本引用的外部翻译转接程序并未随项目附带。不使用这些脚本时，可手动启动各项服务。
 ## 语音分段与辨识机制
 
-CrispASR 负责语音起止侦测及静音断句。CrispASR 模式不使用本地 Silero VAD、信心度（Confidence）筛选、增量 ASR 或本地文字断句机制。
+CrispASR 在服务器端侦测语音起止，并按静音区间分段。
 
 **Max speech（最长语音时长）**：在 `Settings → VAD / ASR → Timing` 中调整，默认 `8.0 s`，范围 `2.0–30.0 s`，支援运行期间即时变更。收到 `speech_started` 事件后，用户端依已传送的音讯长度计算当前语音片段时长。若先侦测到自然语音结束，则由服务器提交片段；若持续说话直至达到上限，LiveTranslate 会主动发送 `input_audio_buffer.commit`。此参数控制断句，而非保证端到端延迟。
 
@@ -189,15 +187,9 @@ CrispASR 负责语音起止侦测及静音断句。CrispASR 模式不使用本�
 - **系统音讯**：在 `Settings → VAD / ASR → Audio` 中选择系统默认或指定输出装置，透过 WASAPI loopback 撷取该装置的混合音讯。
 - **麦克风**：可独立选择系统默认或指定输入装置，与系统音讯混合；若仅需麦克风，将 Audio 设为 Disabled（停用）并启用麦克风。
 - **音源切换**：支援运行期间切换音讯装置，切换时清除旧音源的待处理音讯伫列。
-- **转录稿**：启用时（默认开启），带时间戳的文字会持续写入 `transcripts/` 下的三个档案。可在 Cache（快取）页面设定持续储存，透过字幕设定调整样式，并使用悬浮窗或系统匣选单汇出历史。
+- **转录稿**：启用时（默认开启），带时间戳的文字会持续写入 `transcripts/` 下的三个档案。可在 转录稿页面设定持续储存，透过字幕设定调整样式，并使用悬浮窗或系统匣选单汇出历史。
 
 > 从旧版升级时，请重新确认音讯装置设定。已不支援的旧音源识别值若仍被使用，可能回退至其他 WASAPI loopback 装置；请勿在确认音源前开始撷取。
-
-## 原有 ASR 引擎
-
-已安装原有 ASR 引擎的用户可以在设定中切换至 CrispASR。程序会重用现有虚拟环境并保留已安装的软件包。
-
-本地 VAD、增量辨识及可选的即时字幕预览仍可在支援的原有引擎中使用，但不适用于 CrispASR。另一套基于 HTTP 的 Remote Whisper 接入方式见 [Remote ASR](REMOTE_ASR.md)。
 
 ## 常见问题
 
@@ -215,20 +207,19 @@ CrispASR 负责语音起止侦测及静音断句。CrispASR 模式不使用本�
 ## 文件与开发
 
 - 原有更新日志：[English](i18n/CHANGELOG_en.md) · [中文](i18n/CHANGELOG_zh.md)
-- 主要模组：`asr_crispasr.py`（WebSocket 用户端）、`dependency_mode.py`（安装模式）、`audio_capture.py`（WASAPI）、`main.py`（管线）、`translator.py`（翻译）、`subtitle_overlay.py` / `subtitle_window.py`（字幕界面）、`transcript_writer.py`（持续储存）。
+- 主要模组：`asr_crispasr.py`（WebSocket 用户端）、`audio_capture.py`（WASAPI）、`main.py`（管线）、`translator.py`（翻译）、`subtitle_overlay.py` / `subtitle_window.py`（字幕界面）、`transcript_writer.py`（持续储存）。
 
 安装用户端依赖及 pytest 后，可执行针对 CrispASR 的回归测试：
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install pytest
-.\.venv\Scripts\python.exe -m pytest tests/test_crispasr.py tests/test_dependency_mode.py
+.\.venv\Scripts\python.exe -m pytest tests/test_crispasr.py
 ```
 
 ## 致谢
 
 - [LiveTranslate](https://github.com/TheDeathDragon/LiveTranslate) — 原始项目。
 - [CrispASR](https://github.com/CrispStrobe/CrispASR) — 外部 ASR 与 VAD 推理框架。
-- [faster-whisper](https://github.com/SYSTRAN/faster-whisper)、[FunASR](https://github.com/modelscope/FunASR)、[Anime-Whisper](https://huggingface.co/litagin/anime-whisper) 及 [Silero VAD](https://github.com/snakers4/silero-vad) — 原有引擎接入。
 
 ## 授权
 

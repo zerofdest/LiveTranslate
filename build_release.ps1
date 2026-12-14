@@ -63,7 +63,8 @@ $StartBat = @'
 @echo off
 cd /d "%~dp0"
 if not exist ".venv\Scripts\python.exe" goto setup
-if not exist ".venv\.livetranslate-ready" goto setup
+findstr /i /x /c:"crispasr" ".venv\.livetranslate-ready" >nul 2>&1
+if errorlevel 1 goto setup
 goto launch
 
 :setup

@@ -1,6 +1,5 @@
 import ctypes
 import os
-import sys
 
 import psutil
 from i18n import t, LANGUAGES
@@ -460,7 +459,6 @@ class MonitorBar(QWidget):
         self._proc.cpu_percent(interval=None)  # Prime the counter
         self._cpu = 0
         self._ram_mb = 0.0
-        self._gpu_text = "N/A"
         self._asr_device = ""
         self._asr_count = 0
         self._tl_count = 0
@@ -474,22 +472,20 @@ class MonitorBar(QWidget):
         self._update_system()
         self._refresh_stats()
 
-    def update_audio(self, rms: float, vad: float | str | None, mic_rms=None):
+    def update_audio(self, rms: float, vad: str | None, mic_rms=None):
         self._rms_bar.setValue(min(100, int(rms * 500)))
         show_vad = vad is not None
         if self._vad_bar.isHidden() == show_vad:
             self._vad_label.setVisible(show_vad)
             self._vad_bar.setVisible(show_vad)
         if show_vad:
-            vad_format = vad if isinstance(vad, str) else "%v%"
-            if self._vad_bar.format() != vad_format:
-                self._vad_bar.setFormat(vad_format)
+            if self._vad_bar.format() != vad:
+                self._vad_bar.setFormat(vad)
                 style = _BAR_CSS_TPL.format(color="#dcdcaa")
-                if vad_format == "SPEECH":
+                if vad == "SPEECH":
                     style += "QProgressBar { color: #222; }"
                 self._vad_bar.setStyleSheet(style)
-            value = (100 if vad == "SPEECH" else 0) if isinstance(vad, str) else min(100, int(vad * 100))
-            self._vad_bar.setValue(value)
+            self._vad_bar.setValue(100 if vad == "SPEECH" else 0)
         mic_active = mic_rms is not None
         if self._mic_lbl.isVisible() != mic_active:
             self._mic_lbl.setVisible(mic_active)
@@ -517,15 +513,6 @@ class MonitorBar(QWidget):
             self._ram_mb = self._proc.memory_info().rss / 1024 / 1024
         except Exception:
             pass
-        try:
-            torch = sys.modules.get("torch")
-            if torch is not None and torch.cuda.is_available():
-                alloc = torch.cuda.memory_allocated() / 1024 / 1024
-                self._gpu_text = f"{alloc:.0f}MB"
-            else:
-                self._gpu_text = "N/A"
-        except Exception:
-            self._gpu_text = "N/A"
         self._refresh_stats()
 
     def _refresh_stats(self):
@@ -533,9 +520,8 @@ class MonitorBar(QWidget):
         tokens_str = f"{total / 1000:.1f}k" if total >= 1000 else str(total)
         dev_str = ""
         if self._asr_device:
-            dev_color = "#4ec9b0" if "cuda" in self._asr_device.lower() else "#dcdcaa"
             dev_str = (
-                f'<span style="color:{dev_color};">{self._asr_device}</span> '
+                f'<span style="color:#dcdcaa;">{self._asr_device}</span> '
                 f'<span style="color:#555;">|</span> '
             )
         cost_str = ""
@@ -547,7 +533,6 @@ class MonitorBar(QWidget):
             f"{dev_str}"
             f'<span style="color:#6cf;">CPU</span> {self._cpu}% '
             f'<span style="color:#6cf;">RAM</span> {self._ram_mb:.0f}MB '
-            f'<span style="color:#6cf;">GPU</span> {self._gpu_text} '
             f'<span style="color:#555;">|</span> '
             f'<span style="color:#8b8;">ASR</span> {self._asr_count} '
             f'<span style="color:#db8;">TL</span> {self._tl_count} '
@@ -901,9 +886,6 @@ class SubtitleOverlay(QWidget):
     update_translation_signal = pyqtSignal(int, str, float)
     update_streaming_signal = pyqtSignal(int, str)
     clear_signal = pyqtSignal()
-    cleared = pyqtSignal()
-    caption_signal = pyqtSignal(int, int, int, str, object, bool, int)
-    reset_preview_signal = pyqtSignal(int)
     # Monitor signals (thread-safe)
     update_monitor_signal = pyqtSignal(float, object, object)
     update_stats_signal = pyqtSignal(int, int, int, int, float)
@@ -925,11 +907,6 @@ class SubtitleOverlay(QWidget):
         super().__init__()
         self._config = config
         self._messages = {}
-        self._caption_session = 0
-        self._caption_finalized = -1
-        self._preview_message = None
-        self._preview_key = None
-        self._preview_revision = 0
         self._max_messages = 50
         self._click_through = False
         self._height_before_compact = None
@@ -945,8 +922,6 @@ class SubtitleOverlay(QWidget):
         self.update_translation_signal.connect(self._on_update_translation)
         self.update_streaming_signal.connect(self._on_update_streaming)
         self.clear_signal.connect(self._on_clear)
-        self.caption_signal.connect(self._on_caption)
-        self.reset_preview_signal.connect(self._on_reset_preview)
         self.update_monitor_signal.connect(self._on_update_monitor)
         self.update_stats_signal.connect(self._on_update_stats)
         self.update_asr_device_signal.connect(self._on_update_asr_device)
@@ -1156,8 +1131,8 @@ class SubtitleOverlay(QWidget):
         self._handle.set_subtitle_checked(checked)
 
     @pyqtSlot(float, object, object)
-    def _on_update_monitor(self, rms: float, vad_conf: float | str | None, mic_rms):
-        self._monitor.update_audio(rms, vad_conf, mic_rms)
+    def _on_update_monitor(self, rms: float, vad_status: str | None, mic_rms):
+        self._monitor.update_audio(rms, vad_status, mic_rms)
 
     @pyqtSlot(int, int, int, int, float)
     def _on_update_stats(self, asr_count, tl_count, prompt_tokens, completion_tokens, cost):
@@ -1174,9 +1149,6 @@ class SubtitleOverlay(QWidget):
         msg = ChatMessage(msg_id, timestamp, original, source_lang, asr_ms)
         self._messages[msg_id] = msg
         self._msg_layout.addWidget(msg)
-        if self._preview_message:
-            self._msg_layout.removeWidget(self._preview_message)
-            self._msg_layout.addWidget(self._preview_message)
 
         if len(self._messages) > self._max_messages:
             oldest_id = min(self._messages.keys())
@@ -1204,74 +1176,6 @@ class SubtitleOverlay(QWidget):
             self._msg_layout.removeWidget(msg)
             msg.deleteLater()
         self._messages.clear()
-        self._remove_preview()
-        self.cleared.emit()
-
-    def update_caption(self, session, utterance, revision, original, translations, final, msg_id=0):
-        self.caption_signal.emit(session, utterance, revision, original, translations, final, msg_id)
-
-    def reset_preview(self, session):
-        self.reset_preview_signal.emit(session)
-
-    def _remove_preview(self):
-        if self._preview_message:
-            self._msg_layout.removeWidget(self._preview_message)
-            self._preview_message.deleteLater()
-        self._preview_message = None
-        self._preview_key = None
-        self._preview_revision = 0
-
-    def _on_reset_preview(self, session):
-        if session < self._caption_session:
-            return
-        self._caption_session = session
-        self._caption_finalized = -1
-        self._remove_preview()
-
-    def _on_caption(self, session, utterance, revision, original, translations, final, msg_id):
-        if session < self._caption_session:
-            return
-        if session > self._caption_session:
-            self._on_reset_preview(session)
-        if utterance <= self._caption_finalized:
-            return
-        key = session, utterance
-        if not final and self._preview_key:
-            if key < self._preview_key or (key == self._preview_key and revision < self._preview_revision):
-                return
-        translated = next(iter(translations.values()), "")
-        if final:
-            self._caption_finalized = utterance
-            if self._preview_key == key:
-                self._remove_preview()
-            if original:
-                self._on_add_message(msg_id, "", original, "", 0)
-                if translated:
-                    self._on_update_translation(msg_id, translated, 0)
-                else:
-                    self._messages[msg_id].set_translation("", 0)
-                    self._messages[msg_id]._trans_label.clear()
-            return
-        if not original:
-            if self._preview_key == key:
-                self._remove_preview()
-            return
-        if self._preview_key != key:
-            self._remove_preview()
-            self._preview_message = ChatMessage(0, "", original, "", 0)
-            self._msg_layout.addWidget(self._preview_message)
-            self._preview_key = key
-        msg = self._preview_message
-        if msg._original != original:
-            if hasattr(msg, "_streaming_timer"):
-                msg._streaming_timer.stop()
-            msg._pending_streaming = None
-            msg._original = original
-            msg._header_label.setText(msg._build_header_html(msg._current_style))
-        self._preview_revision = revision
-        if translated:
-            msg.update_streaming(translated)
-        self._scroll_to_bottom()
 
     def _scroll_to_bottom(self):
         if not self._handle.auto_scroll:
@@ -1299,8 +1203,6 @@ class SubtitleOverlay(QWidget):
         ChatMessage._current_style = s
         for msg in self._messages.values():
             msg.apply_style(s)
-        if self._preview_message:
-            self._preview_message.apply_style(s)
 
     def export_messages(self, mode: str, parent=None):
         """Export captured messages to a .txt file.
@@ -1360,8 +1262,8 @@ class SubtitleOverlay(QWidget):
     def update_streaming(self, msg_id, partial_text):
         self.update_streaming_signal.emit(msg_id, partial_text)
 
-    def update_monitor(self, rms, vad_conf, mic_rms=None):
-        self.update_monitor_signal.emit(rms, vad_conf, mic_rms)
+    def update_monitor(self, rms, vad_status, mic_rms=None):
+        self.update_monitor_signal.emit(rms, vad_status, mic_rms)
 
     def update_stats(self, asr_count, tl_count, prompt_tokens, completion_tokens, cost=0.0):
         self.update_stats_signal.emit(

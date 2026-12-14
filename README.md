@@ -35,7 +35,6 @@ One C++ binary, 148 backends — 71 of them TTS engines — plus multilingual te
 - Customizable transparent subtitle overlay and standalone subtitle window, with options for source text, translations, always-on-top behavior, and mouse click-through.
 - Independent translation model settings: streaming output, conversation history, JSON output, prompt templates, provider-specific thinking mode controls, and advanced API parameters.
 - Continuous saving of timestamped transcripts (source, translated, and bilingual), history export, and built-in translation benchmarking.
-- Optional original ASR engines: faster-whisper, FunASR (SenseVoice / Fun-ASR-Nano), Anime-Whisper, and [Remote Whisper](REMOTE_ASR.md).
 - Application interface available in English, Simplified Chinese, Traditional Chinese, and Japanese.
 
 ## Architecture
@@ -120,13 +119,12 @@ For a multilingual example using `--backend cohere_v2`, see [`_start.multi.bat`]
 
 ### 4. Launch LiveTranslate and Connect
 
-Run `start.bat`. The CrispASR installation mode automatically selects CrispASR even if previous settings used a local engine. On first launch, the local ASR model setup wizard is skipped, and you are prompted to configure the translation API instead.
+Run `start.bat` to connect to CrispASR. On first launch, LiveTranslate prompts you to configure the translation API.
 
 Verify the following under **Settings → VAD / ASR**:
 
 | Field | Value |
 | --- | --- |
-| Engine | `CrispASR` |
 | WebSocket URL | `ws://127.0.0.1:8082/v1/realtime` |
 | Max speech | `8.0 s` (default) |
 
@@ -162,7 +160,7 @@ Use an inference service or adapter that provides a compatible Chat Completions 
 
 ## Speech Segmentation and Recognition
 
-CrispASR handles speech onset/offset detection and silence-based segmentation. CrispASR mode does not use local Silero VAD, confidence filtering, incremental ASR, or local text segmentation.
+CrispASR handles speech detection and silence-based segmentation on the server.
 
 **Max speech (maximum speech duration):** Configurable under `Settings → VAD / ASR → Timing`, with a default of `8.0 s` and a range of `2.0–30.0 s`. It can be changed while the application is running. After receiving a `speech_started` event, the client calculates the current speech segment duration from the amount of audio sent. If a natural speech ending is detected first, the server commits the segment. If speech continues until the limit is reached, LiveTranslate proactively sends `input_audio_buffer.commit`. This setting controls segmentation, not guaranteed end-to-end latency.
 
@@ -195,15 +193,9 @@ The minimum display duration only limits subtitle switching; it does not block A
 - **System audio:** Select the system default or a specific output device under `Settings → VAD / ASR → Audio`. WASAPI loopback captures the mixed audio from that device.
 - **Microphone:** Independently select the system default or a specific input device and mix it with system audio. For microphone-only capture, set Audio to Disabled and enable the microphone.
 - **Audio source switching:** Audio devices can be switched while running. Pending audio from the previous source is cleared when switching.
-- **Transcripts:** When enabled (the default), timestamped text is continuously written to three files under `transcripts/`. Configure continuous saving on the Cache page, adjust styles in subtitle settings, and export history from the overlay or system tray menu.
+- **Transcripts:** When enabled (the default), timestamped text is continuously written to three files under `transcripts/`. Configure continuous saving on the Transcripts page, adjust styles in subtitle settings, and export history from the overlay or system tray menu.
 
 > When upgrading from an older version, verify your audio device settings again. Unsupported legacy audio source identifiers may fall back to another WASAPI loopback device. Do not start capture before confirming the audio source.
-
-## Original ASR Engines
-
-Existing installations with the original ASR engines can switch to CrispASR from Settings. LiveTranslate reuses the virtual environment and keeps any installed packages.
-
-Local VAD, incremental recognition, and optional live subtitle previews remain available for supported original engines, but not for CrispASR. For the separate HTTP-based Remote Whisper integration, see [Remote ASR](REMOTE_ASR.md).
 
 ## Troubleshooting
 
@@ -221,20 +213,19 @@ Local VAD, incremental recognition, and optional live subtitle previews remain a
 ## Documentation and Development
 
 - Original changelogs: [English](i18n/CHANGELOG_en.md) · [中文](i18n/CHANGELOG_zh.md)
-- Main modules: `asr_crispasr.py` (WebSocket client), `dependency_mode.py` (installation mode), `audio_capture.py` (WASAPI), `main.py` (pipeline), `translator.py` (translation), `subtitle_overlay.py` / `subtitle_window.py` (subtitle interfaces), and `transcript_writer.py` (continuous saving).
+- Main modules: `asr_crispasr.py` (WebSocket client), `audio_capture.py` (WASAPI), `main.py` (pipeline), `translator.py` (translation), `subtitle_overlay.py` / `subtitle_window.py` (subtitle interfaces), and `transcript_writer.py` (continuous saving).
 
 After installing the client dependencies and pytest, run the CrispASR regression tests:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install pytest
-.\.venv\Scripts\python.exe -m pytest tests/test_crispasr.py tests/test_dependency_mode.py
+.\.venv\Scripts\python.exe -m pytest tests/test_crispasr.py
 ```
 
 ## Acknowledgments
 
 - [LiveTranslate](https://github.com/TheDeathDragon/LiveTranslate) — Original project.
 - [CrispASR](https://github.com/CrispStrobe/CrispASR) — External ASR and VAD inference framework.
-- [faster-whisper](https://github.com/SYSTRAN/faster-whisper), [FunASR](https://github.com/modelscope/FunASR), [Anime-Whisper](https://huggingface.co/litagin/anime-whisper), and [Silero VAD](https://github.com/snakers4/silero-vad) — Original engine integrations.
 
 ## License
 

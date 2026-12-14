@@ -5,34 +5,16 @@ audio:
   device: null
   # Sample rate for capture
   sample_rate: 16000
-  # Audio chunk duration in seconds for VAD processing (32ms = Silero VAD native window)
+  # Audio chunk duration in seconds for VAD processing (32ms PCM frames)
   chunk_duration: 0.032
 
 asr:
-  # ASR engine: whisper, funasr, anime-whisper, remote-whisper, crispasr
-  asr_engine: "funasr"
   # CrispASR Realtime WebSocket (one port above --ws-port)
   crispasr_url: "ws://127.0.0.1:8082/v1/realtime"
-  # Model size: tiny, base, small, medium, large-v3
-  model_size: "medium"
-  # FunASR model: sensevoice-small, funasr-nano-2512, funasr-mlt-nano-2512
-  funasr_model: "sensevoice-small"
-  # Device: cuda or cpu
-  device: "cuda"
-  # Compute type: float16, int8_float16, int8
-  compute_type: "float16"
-  # Language: auto, en, ja, zh, ko, etc.
+  # Source language hint for translation
   language: "auto"
-  # Minimum speech duration (seconds) before sending to ASR
-  min_speech_duration: 1.0
-  # Maximum speech duration (seconds) before forced segmentation or CrispASR commit
+  # Maximum speech duration (seconds) before sending a CrispASR commit
   max_speech_duration: 8.0
-  # VAD threshold (0.0 - 1.0)
-  vad_threshold: 0.5
-  # SenseVoice input padding bucket in seconds (0 = disabled)
-  sensevoice_pad_seconds: 0.5
-  # faster-whisper input padding bucket in seconds (0 = disabled)
-  whisper_pad_seconds: 0.5
 
 translation:
   # OpenAI-compatible API settings

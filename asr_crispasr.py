@@ -14,6 +14,7 @@ from websockets.uri import parse_uri
 
 log = logging.getLogger("LiveTranslate.ASR.CrispASR")
 
+DEFAULT_CRISPASR_URL = "ws://127.0.0.1:8082/v1/realtime"
 SAMPLE_RATE = 16000
 _MAX_QUEUED_SAMPLES = 12 * SAMPLE_RATE
 _COMMIT = '{"type":"input_audio_buffer.commit"}'
@@ -21,9 +22,6 @@ _COMMIT = '{"type":"input_audio_buffer.commit"}'
 
 class CrispASREngine:
     """Keep socket I/O off the capture thread and replace sessions at source boundaries."""
-
-    pid = None
-    status = "ready"  # The client is configured. Connection status is reported separately.
 
     def __init__(self, url, max_speech_duration, on_result, on_connection):
         parse_uri(url)
