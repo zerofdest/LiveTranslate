@@ -1,0 +1,3390 @@
+[
+  {
+    "source": "ないす",
+    "target": "nice"
+  },
+  {
+    "source": "なーいす",
+    "target": "nice"
+  },
+  {
+    "source": "ないちゃ",
+    "target": "nice"
+  },
+  {
+    "source": "うめ",
+    "target": "厲害"
+  },
+  {
+    "source": "うま",
+    "target": "厲害"
+  },
+  {
+    "source": "つえ",
+    "target": "厲害"
+  },
+  {
+    "source": "うっま",
+    "target": "好強"
+  },
+  {
+    "source": "うんま",
+    "target": "好強"
+  },
+  {
+    "source": "うまい",
+    "target": "好強"
+  },
+  {
+    "source": "うんまいよ",
+    "target": "好強啊"
+  },
+  {
+    "source": "うまぁい",
+    "target": "好強啊"
+  },
+  {
+    "source": "うますぎる",
+    "target": "強過頭了"
+  },
+  {
+    "source": "うまいね",
+    "target": "好強啊"
+  },
+  {
+    "source": "うめえなあ",
+    "target": "打得真好啊"
+  },
+  {
+    "source": "すげ",
+    "target": "好厲害"
+  },
+  {
+    "source": "かたい",
+    "target": "防守真穩"
+  },
+  {
+    "source": "ある",
+    "target": "有機會"
+  },
+  {
+    "source": "あるよ",
+    "target": "有機會"
+  },
+  {
+    "source": "OC",
+    "target": "可惜"
+  },
+  {
+    "source": "おし",
+    "target": "可惜"
+  },
+  {
+    "source": "おしー",
+    "target": "可惜"
+  },
+  {
+    "source": "ナイファイ",
+    "target": "nice fight"
+  },
+  {
+    "source": "nf",
+    "target": "nice fight"
+  },
+  {
+    "source": "nt",
+    "target": "nice try"
+  },
+  {
+    "source": "gg",
+    "target": "good game"
+  },
+  {
+    "source": "ぶいすぽ",
+    "target": "VSPO"
+  },
+  {
+    "source": "スパチャ",
+    "target": "sc"
+  },
+  {
+    "source": "トロ",
+    "target": "搞子"
+  },
+  {
+    "source": "いてら",
+    "target": "待會見"
+  },
+  {
+    "source": "ﾊﾔｲﾝ",
+    "target": "好快"
+  },
+  {
+    "source": "コス",
+    "target": "costume"
+  },
+  {
+    "source": "ブログ",
+    "target": "blog"
+  },
+  {
+    "source": "パッド",
+    "target": "手把"
+  },
+  {
+    "source": "フラグ",
+    "target": "flag"
+  },
+  {
+    "source": "乙",
+    "target": "おつ"
+  },
+  {
+    "source": "かいし",
+    "target": "開始"
+  },
+  {
+    "source": "まずい",
+    "target": "糟糕"
+  },
+  {
+    "source": "メン限",
+    "target": "會員限定"
+  },
+  {
+    "source": "引きこもり",
+    "target": "家裏蹲"
+  },
+  {
+    "source": "エイム",
+    "target": "槍法"
+  },
+  {
+    "source": "カスタム",
+    "target": "自订"
+  },
+  {
+    "source": "らすと",
+    "target": "最後"
+  },
+  {
+    "source": "スタンド攻撃",
+    "target": "替身攻擊"
+  },
+  {
+    "source": "スタンドの攻撃",
+    "target": "替身攻擊"
+  },
+  {
+    "source": "スタンド",
+    "target": "替身"
+  },
+  {
+    "source": "きんどる",
+    "target": "kindle"
+  },
+  {
+    "source": "引退",
+    "target": "引退"
+  },
+  {
+    "source": "タンオメ",
+    "target": "生日快樂"
+  },
+  {
+    "source": "時のオカリナ",
+    "target": "時之笛"
+  },
+  {
+    "source": "Apex legend",
+    "target": "Apex"
+  },
+  {
+    "source": "street fighter 6",
+    "target": "Street Fighter 6"
+  },
+  {
+    "source": "Apex",
+    "target": "Apex"
+  },
+  {
+    "source": "エペ",
+    "target": "Apex"
+  },
+  {
+    "source": "エペす",
+    "target": "Apex"
+  },
+  {
+    "source": "VALORANT",
+    "target": "VALORANT"
+  },
+  {
+    "source": "RIOT",
+    "target": "VALORANT"
+  },
+  {
+    "source": "VALO",
+    "target": "VALORANT"
+  },
+  {
+    "source": "LOL",
+    "target": "LOL"
+  },
+  {
+    "source": "すと6",
+    "target": "Street Fighter 6"
+  },
+  {
+    "source": "タルコフ",
+    "target": "Tarkov"
+  },
+  {
+    "source": "ピーユービージー",
+    "target": "PUBG"
+  },
+  {
+    "source": "パブジー",
+    "target": "PUBG"
+  },
+  {
+    "source": "オバウォ",
+    "target": "Overwatch"
+  },
+  {
+    "source": "オーダブリュー",
+    "target": "Overwatch"
+  },
+  {
+    "source": "風のタクト",
+    "target": "风之杖"
+  },
+  {
+    "source": "CRカップ",
+    "target": "CR杯"
+  },
+  {
+    "source": "CRCUP",
+    "target": "CR杯"
+  },
+  {
+    "source": "スクリム",
+    "target": "訓練賽"
+  },
+  {
+    "source": "フルパ",
+    "target": "滿編組隊"
+  },
+  {
+    "source": "ランクマ",
+    "target": "排位賽"
+  },
+  {
+    "source": "漁夫",
+    "target": "勸架"
+  },
+  {
+    "source": "ハイド",
+    "target": "蹲點藏身"
+  },
+  {
+    "source": "アーマースワップ",
+    "target": "換甲"
+  },
+  {
+    "source": "アーマー",
+    "target": "護甲"
+  },
+  {
+    "source": "ノック",
+    "target": "擊倒"
+  },
+  {
+    "source": "リバイブ",
+    "target": "救起隊友"
+  },
+  {
+    "source": "ジップライン",
+    "target": "滑索"
+  },
+  {
+    "source": "ウルト",
+    "target": "大招"
+  },
+  {
+    "source": "ガンク",
+    "target": "抓人"
+  },
+  {
+    "source": "フロント",
+    "target": "前排"
+  },
+  {
+    "source": "JG",
+    "target": "打野"
+  },
+  {
+    "source": "MID",
+    "target": "中單"
+  },
+  {
+    "source": "ADC",
+    "target": "下路射手"
+  },
+  {
+    "source": "SUP",
+    "target": "輔助"
+  },
+  {
+    "source": "シャドバ",
+    "target": "闇影詩章"
+  },
+  {
+    "source": "バイオ",
+    "target": "Resident Evil"
+  },
+  {
+    "source": "バイオハザード",
+    "target": "Resident Evil"
+  },
+  {
+    "source": "レオン",
+    "target": "Leon"
+  },
+  {
+    "source": "カプンコ",
+    "target": "Capcom"
+  },
+  {
+    "source": "カプコン",
+    "target": "Capcom"
+  },
+  {
+    "source": "グレース",
+    "target": "Grace"
+  },
+  {
+    "source": "クレア",
+    "target": "Claire"
+  },
+  {
+    "source": "ケネディ",
+    "target": "Kennedy"
+  },
+  {
+    "source": "イーサン",
+    "target": "Ethan"
+  },
+  {
+    "source": "エイダ",
+    "target": "Ada"
+  },
+  {
+    "source": "ウォン",
+    "target": "Wong"
+  },
+  {
+    "source": "アシュリー",
+    "target": "Ashley"
+  },
+  {
+    "source": "ランス",
+    "target": "長槍"
+  },
+  {
+    "source": "火事場",
+    "target": "火場怪力"
+  },
+  {
+    "source": "非火事場",
+    "target": "無火"
+  },
+  {
+    "source": "カーナ",
+    "target": "冰呪"
+  },
+  {
+    "source": "パニカン",
+    "target": "確反"
+  },
+  {
+    "source": "画面端",
+    "target": "版邊"
+  },
+  {
+    "source": "たま",
+    "target": "波"
+  },
+  {
+    "source": "プラ",
+    "target": "加幀"
+  },
+  {
+    "source": "リーサル",
+    "target": "斬殺"
+  },
+  {
+    "source": "はしる",
+    "target": "綠衝"
+  },
+  {
+    "source": "格ゲーマー",
+    "target": "格鬥玩家"
+  },
+  {
+    "source": "ドライブインパクト",
+    "target": "drive impact"
+  },
+  {
+    "source": "バーンアウト",
+    "target": "burnout"
+  },
+  {
+    "source": "ピカピカ",
+    "target": "burnout"
+  },
+  {
+    "source": "ドライブ",
+    "target": "drive"
+  },
+  {
+    "source": "Dゲージ",
+    "target": "drive gauge"
+  },
+  {
+    "source": "ゲージ",
+    "target": "gauge"
+  },
+  {
+    "source": "インパクト",
+    "target": "impact"
+  },
+  {
+    "source": "投げ",
+    "target": "投技"
+  },
+  {
+    "source": "投げ抜け",
+    "target": "拆投"
+  },
+  {
+    "source": "グラップ",
+    "target": "拆投"
+  },
+  {
+    "source": "グラ",
+    "target": "拆投"
+  },
+  {
+    "source": "グラップする",
+    "target": "拆投"
+  },
+  {
+    "source": "ドライブゲージ",
+    "target": "drive gauge"
+  },
+  {
+    "source": "アブニマーチ",
+    "target": "JP指令投"
+  },
+  {
+    "source": "アムネジア",
+    "target": "攤手"
+  },
+  {
+    "source": "バクステ",
+    "target": "後後"
+  },
+  {
+    "source": "コマ投げ",
+    "target": "指令投"
+  },
+  {
+    "source": "コマンド投げ",
+    "target": "指令投"
+  },
+  {
+    "source": "ジャスパ",
+    "target": "精防"
+  },
+  {
+    "source": "パリィ",
+    "target": "藍防"
+  },
+  {
+    "source": "パリー",
+    "target": "藍防"
+  },
+  {
+    "source": "イレコミムシ",
+    "target": "盲接蟲"
+  },
+  {
+    "source": "ワッツ",
+    "target": "難繃"
+  },
+  {
+    "source": "儚い",
+    "target": "轉瞬即逝"
+  },
+  {
+    "source": "削り",
+    "target": "磨血"
+  },
+  {
+    "source": "瞬獄",
+    "target": "瞬獄殺"
+  },
+  {
+    "source": "瞬獄殺",
+    "target": "瞬獄殺"
+  },
+  {
+    "source": "レバレス",
+    "target": "無搖杆控制器"
+  },
+  {
+    "source": "コンボ",
+    "target": "combo"
+  },
+  {
+    "source": "ドライブラッシュ",
+    "target": "綠衝"
+  },
+  {
+    "source": "ｶﾁｮｯｾﾝ",
+    "target": "花蝶扇"
+  },
+  {
+    "source": "カチョウセン",
+    "target": "花蝶扇"
+  },
+  {
+    "source": "ルーキー",
+    "target": "Rookie"
+  },
+  {
+    "source": "るーき",
+    "target": "Rookie"
+  },
+  {
+    "source": "ろっけい",
+    "target": "Rookie"
+  },
+  {
+    "source": "アイアン",
+    "target": "Iron"
+  },
+  {
+    "source": "ブロンズ",
+    "target": "Bronze"
+  },
+  {
+    "source": "シルバー",
+    "target": "Silver"
+  },
+  {
+    "source": "ゴールド",
+    "target": "Gold"
+  },
+  {
+    "source": "プラチナ",
+    "target": "Platinum"
+  },
+  {
+    "source": "ダイヤモンド",
+    "target": "Diamond"
+  },
+  {
+    "source": "ダイヤ",
+    "target": "Diamond"
+  },
+  {
+    "source": "マスター",
+    "target": "Master"
+  },
+  {
+    "source": "ハイマスター",
+    "target": "High Master"
+  },
+  {
+    "source": "ハイマス",
+    "target": "High Master"
+  },
+  {
+    "source": "グランドマスター",
+    "target": "Grand Master"
+  },
+  {
+    "source": "グラマス",
+    "target": "Grand Master"
+  },
+  {
+    "source": "アルティメットマスター",
+    "target": "Ultimate Master"
+  },
+  {
+    "source": "アルマス",
+    "target": "Ultimate Master"
+  },
+  {
+    "source": "レジェンド",
+    "target": "Legend"
+  },
+  {
+    "source": "レジェ",
+    "target": "Legend"
+  },
+  {
+    "source": "CA",
+    "target": "ca"
+  },
+  {
+    "source": "sa",
+    "target": "sa"
+  },
+  {
+    "source": "大パン",
+    "target": "重拳"
+  },
+  {
+    "source": "中パン",
+    "target": "中拳"
+  },
+  {
+    "source": "小パン",
+    "target": "輕拳"
+  },
+  {
+    "source": "アシスト",
+    "target": "assist"
+  },
+  {
+    "source": "ランク",
+    "target": "Ranking"
+  },
+  {
+    "source": "マネモン",
+    "target": "電腦木人"
+  },
+  {
+    "source": "まねもんくん",
+    "target": "電腦木人"
+  },
+  {
+    "source": "ビッグバーンアウトマン",
+    "target": "Big Burnout Man"
+  },
+  {
+    "source": "対空",
+    "target": "对空"
+  },
+  {
+    "source": "スパー",
+    "target": "對練"
+  },
+  {
+    "source": "タイブレーク",
+    "target": "Tie-break"
+  },
+  {
+    "source": "2先",
+    "target": "搶先2勝"
+  },
+  {
+    "source": "前ステ",
+    "target": "前前"
+  },
+  {
+    "source": "立ち中K",
+    "target": "站中腳"
+  },
+  {
+    "source": "カード",
+    "target": "對局"
+  },
+  {
+    "source": "中K",
+    "target": "站中腳"
+  },
+  {
+    "source": "中足",
+    "target": "下中腳"
+  },
+  {
+    "source": "落とされて",
+    "target": "被"
+  },
+  {
+    "source": "ジャンプ大K",
+    "target": "跳重腳"
+  },
+  {
+    "source": "たちちゅうぴ",
+    "target": "站重拳"
+  },
+  {
+    "source": "孫悟空",
+    "target": "Goku"
+  },
+  {
+    "source": "孫悟飯",
+    "target": "Gohan"
+  },
+  {
+    "source": "孫悟天",
+    "target": "Goten"
+  },
+  {
+    "source": "ベジータ",
+    "target": "Vegeta"
+  },
+  {
+    "source": "トランクス",
+    "target": "Trunks"
+  },
+  {
+    "source": "ピッコロ",
+    "target": "Piccolo"
+  },
+  {
+    "source": "クリリン",
+    "target": "Krillin"
+  },
+  {
+    "source": "ヤムチャ",
+    "target": "Yamcha"
+  },
+  {
+    "source": "天津飯",
+    "target": "Tien Shinhan"
+  },
+  {
+    "source": "餃子",
+    "target": "Chiaotzu"
+  },
+  {
+    "source": "亀仙人",
+    "target": "Master Roshi"
+  },
+  {
+    "source": "ブルマ",
+    "target": "Bulma"
+  },
+  {
+    "source": "キンキャニ",
+    "target": "王者峡谷"
+  },
+  {
+    "source": "ワルエジ",
+    "target": "世界边缘"
+  },
+  {
+    "source": "オリンパス",
+    "target": "奥林匹斯"
+  },
+  {
+    "source": "ストポ",
+    "target": "风暴点"
+  },
+  {
+    "source": "ブロムン",
+    "target": "破碎之月"
+  },
+  {
+    "source": "Eディス",
+    "target": "E区"
+  },
+  {
+    "source": "E地区",
+    "target": "E区"
+  },
+  {
+    "source": "壁ジャン",
+    "target": "蹬墙跳"
+  },
+  {
+    "source": "リコイル",
+    "target": "后坐力"
+  },
+  {
+    "source": "エイムアシスト",
+    "target": "辅助瞄准"
+  },
+  {
+    "source": "キーマウ",
+    "target": "键盘鼠标"
+  },
+  {
+    "source": "PAD",
+    "target": "手柄"
+  },
+  {
+    "source": "プレデター",
+    "target": "頂獵"
+  },
+  {
+    "source": "WM",
+    "target": "小幫手"
+  },
+  {
+    "source": "クレーバー",
+    "target": "克萊博"
+  },
+  {
+    "source": "爆盛",
+    "target": "上大分"
+  },
+  {
+    "source": "ウイングマン",
+    "target": "小幫手"
+  },
+  {
+    "source": "Wingman",
+    "target": "小幫手"
+  },
+  {
+    "source": "アキンボ",
+    "target": "雙持"
+  },
+  {
+    "source": "オルタネーター",
+    "target": "轉換者"
+  },
+  {
+    "source": "爆盛り",
+    "target": "上大分"
+  },
+  {
+    "source": "Akimbo",
+    "target": "雙持"
+  },
+  {
+    "source": "ハボックライフル",
+    "target": "哈博克"
+  },
+  {
+    "source": "ハボック",
+    "target": "哈博克"
+  },
+  {
+    "source": "フラットライン",
+    "target": "平行步槍"
+  },
+  {
+    "source": "フラトラ",
+    "target": "平行步槍"
+  },
+  {
+    "source": "フララ",
+    "target": "平行步槍"
+  },
+  {
+    "source": "ヘムロックバーストAR",
+    "target": "汗洛"
+  },
+  {
+    "source": "ヘムロック",
+    "target": "汗洛"
+  },
+  {
+    "source": "ネメシス",
+    "target": "死敵"
+  },
+  {
+    "source": "プラウラー",
+    "target": "獵獸"
+  },
+  {
+    "source": "ボルトSMG",
+    "target": "電能衝鋒"
+  },
+  {
+    "source": "ボルト",
+    "target": "電能衝鋒"
+  },
+  {
+    "source": "ディヴォーション",
+    "target": "專注輕機槍"
+  },
+  {
+    "source": "ディボーション",
+    "target": "專注輕機槍"
+  },
+  {
+    "source": "スピットファイア",
+    "target": "噴火槍"
+  },
+  {
+    "source": "スピファ",
+    "target": "噴火槍"
+  },
+  {
+    "source": "ジーセブン",
+    "target": "G7"
+  },
+  {
+    "source": "ジーセ",
+    "target": "G7"
+  },
+  {
+    "source": "トリプルテイク",
+    "target": "三重擊"
+  },
+  {
+    "source": "トリテ",
+    "target": "三重擊"
+  },
+  {
+    "source": "ボセックコンパクトボウ",
+    "target": "弓"
+  },
+  {
+    "source": "ボセックボウ",
+    "target": "弓"
+  },
+  {
+    "source": "ボセック",
+    "target": "弓"
+  },
+  {
+    "source": "ないちゃん",
+    "target": "Nice Champion"
+  },
+  {
+    "source": "ちーき",
+    "target": "cheeky"
+  },
+  {
+    "source": "チキ",
+    "target": "cheeky"
+  },
+  {
+    "source": "ありけん",
+    "target": "Ariken"
+  },
+  {
+    "source": "まいたけ",
+    "target": "Maitake"
+  },
+  {
+    "source": "てんてー",
+    "target": "Forte"
+  },
+  {
+    "source": "おしず",
+    "target": "Shizuku"
+  },
+  {
+    "source": "フォルテ",
+    "target": "Forte"
+  },
+  {
+    "source": "しずく",
+    "target": "Shizuku"
+  },
+  {
+    "source": "りんしゃんつかい",
+    "target": "rinshantsukai"
+  },
+  {
+    "source": "kinako",
+    "target": "kinako"
+  },
+  {
+    "source": "Taida",
+    "target": "Taida"
+  },
+  {
+    "source": "たかち",
+    "target": "takaya"
+  },
+  {
+    "source": "レイド",
+    "target": "Reid"
+  },
+  {
+    "source": "レイード",
+    "target": "Reid"
+  },
+  {
+    "source": "トワ",
+    "target": "常闇トワ"
+  },
+  {
+    "source": "天帝フォルテ",
+    "target": "天帝フォルテ"
+  },
+  {
+    "source": "常闇トワ",
+    "target": "常闇トワ"
+  },
+  {
+    "source": "ハセシン",
+    "target": "HASESHIN"
+  },
+  {
+    "source": "はせっち",
+    "target": "HASESHIN"
+  },
+  {
+    "source": "渋谷ハル",
+    "target": "渋谷ハル"
+  },
+  {
+    "source": "ツルギ",
+    "target": "Tsurugi"
+  },
+  {
+    "source": "柊ツルギ",
+    "target": "柊ツルギ"
+  },
+  {
+    "source": "渋ハル",
+    "target": "渋谷ハル"
+  },
+  {
+    "source": "ハル",
+    "target": "Hall"
+  },
+  {
+    "source": "デューク",
+    "target": "dexyuku"
+  },
+  {
+    "source": "ひな",
+    "target": "hinano"
+  },
+  {
+    "source": "おれあぽ",
+    "target": "OreApo"
+  },
+  {
+    "source": "はなばな",
+    "target": "Hanabana"
+  },
+  {
+    "source": "なのめーとる",
+    "target": "Nanometoru"
+  },
+  {
+    "source": "橘ひなの",
+    "target": "hinano"
+  },
+  {
+    "source": "ひなーの",
+    "target": "hinano"
+  },
+  {
+    "source": "ひなの",
+    "target": "hinano"
+  },
+  {
+    "source": "0の人",
+    "target": "kamito"
+  },
+  {
+    "source": "かみーと",
+    "target": "Kamito"
+  },
+  {
+    "source": "かみと",
+    "target": "Kamito"
+  },
+  {
+    "source": "すみれ",
+    "target": "Sumire"
+  },
+  {
+    "source": "なずな",
+    "target": "Nazuna"
+  },
+  {
+    "source": "れん",
+    "target": "Ren"
+  },
+  {
+    "source": "れんくん",
+    "target": "Ren君"
+  },
+  {
+    "source": "れんきゅん",
+    "target": "Ren君"
+  },
+  {
+    "source": "なず",
+    "target": "Nazuna"
+  },
+  {
+    "source": "うるは",
+    "target": "Uruha"
+  },
+  {
+    "source": "のせ",
+    "target": "Nose"
+  },
+  {
+    "source": "ミミ",
+    "target": "Mimi"
+  },
+  {
+    "source": "セナ",
+    "target": "Sena"
+  },
+  {
+    "source": "リサ",
+    "target": "Lisa"
+  },
+  {
+    "source": "きゅぴ",
+    "target": "Qpi"
+  },
+  {
+    "source": "きゅーちゃん",
+    "target": "Qchan"
+  },
+  {
+    "source": "べに",
+    "target": "Beni"
+  },
+  {
+    "source": "エマ",
+    "target": "Emma"
+  },
+  {
+    "source": "らむね",
+    "target": "Ramune"
+  },
+  {
+    "source": "らむち",
+    "target": "Ramuchi"
+  },
+  {
+    "source": "あかり",
+    "target": "Akari"
+  },
+  {
+    "source": "くろむ",
+    "target": "Kuromu"
+  },
+  {
+    "source": "こかげ",
+    "target": "Kokage"
+  },
+  {
+    "source": "ゆうひ",
+    "target": "Yuuhi"
+  },
+  {
+    "source": "ゆういち",
+    "target": "Yuuichi"
+  },
+  {
+    "source": "はなび",
+    "target": "Hanabi"
+  },
+  {
+    "source": "もか",
+    "target": "Moka"
+  },
+  {
+    "source": "あまゆい",
+    "target": "甘結"
+  },
+  {
+    "source": "サイネ",
+    "target": "Saine"
+  },
+  {
+    "source": "ちせ",
+    "target": "Chise"
+  },
+  {
+    "source": "ちゅな",
+    "target": "Tsuna"
+  },
+  {
+    "source": "Kamito",
+    "target": "Kamito"
+  },
+  {
+    "source": "のあ",
+    "target": "Noah"
+  },
+  {
+    "source": "英リサ",
+    "target": "英リサ"
+  },
+  {
+    "source": "花芽すみれ",
+    "target": "花芽すみれ"
+  },
+  {
+    "source": "花芽なずな",
+    "target": "花芽なずな"
+  },
+  {
+    "source": "一ノ瀬うるは",
+    "target": "一ノ瀬うるは"
+  },
+  {
+    "source": "兎咲ミミ",
+    "target": "兎咲ミミ"
+  },
+  {
+    "source": "空澄セナ",
+    "target": "空澄セナ"
+  },
+  {
+    "source": "神成きゅぴ",
+    "target": "神成きゅぴ"
+  },
+  {
+    "source": "八雲べに",
+    "target": "八雲べに"
+  },
+  {
+    "source": "藍沢エマ",
+    "target": "藍沢エマ"
+  },
+  {
+    "source": "白波らむね",
+    "target": "白波らむね"
+  },
+  {
+    "source": "夢野あかり",
+    "target": "夢野あかり"
+  },
+  {
+    "source": "夜乃くろむ",
+    "target": "夜乃くろむ"
+  },
+  {
+    "source": "紡木こかげ",
+    "target": "紡木こかげ"
+  },
+  {
+    "source": "千燈ゆうひ",
+    "target": "千燈ゆうひ"
+  },
+  {
+    "source": "蝶屋はなび",
+    "target": "蝶屋はなび"
+  },
+  {
+    "source": "甘結もか",
+    "target": "甘結もか"
+  },
+  {
+    "source": "銀城サイネ",
+    "target": "銀城サイネ"
+  },
+  {
+    "source": "龍巻ちせ",
+    "target": "龍巻ちせ"
+  },
+  {
+    "source": "ちーたま",
+    "target": "龍巻ちせ"
+  },
+  {
+    "source": "白那しずく",
+    "target": "白那しずく"
+  },
+  {
+    "source": "胡桃のあ",
+    "target": "胡桃のあ"
+  },
+  {
+    "source": "猫汰つな",
+    "target": "猫汰つな"
+  },
+  {
+    "source": "リュウ",
+    "target": "Ryu"
+  },
+  {
+    "source": "ケン",
+    "target": "Ken"
+  },
+  {
+    "source": "ルーク",
+    "target": "Luke"
+  },
+  {
+    "source": "ジェイミー",
+    "target": "Jamie"
+  },
+  {
+    "source": "チュンリー",
+    "target": "Chun-Li"
+  },
+  {
+    "source": "ガイル",
+    "target": "Guile"
+  },
+  {
+    "source": "キンバリー",
+    "target": "Kimberly"
+  },
+  {
+    "source": "ジュリ",
+    "target": "Juri"
+  },
+  {
+    "source": "ブランカ",
+    "target": "Blanka"
+  },
+  {
+    "source": "ダルシム",
+    "target": "Dhalsim"
+  },
+  {
+    "source": "ディージェイ",
+    "target": "Dee Jay"
+  },
+  {
+    "source": "マノン",
+    "target": "Manon"
+  },
+  {
+    "source": "マリーザ",
+    "target": "Marisa"
+  },
+  {
+    "source": "ジェイピー",
+    "target": "JP"
+  },
+  {
+    "source": "ザンギエフ",
+    "target": "Zangief"
+  },
+  {
+    "source": "ザンギ",
+    "target": "Zangief"
+  },
+  {
+    "source": "リリー",
+    "target": "Lily"
+  },
+  {
+    "source": "キャミィ",
+    "target": "Cammy"
+  },
+  {
+    "source": "キャミー",
+    "target": "Cammy"
+  },
+  {
+    "source": "ラシード",
+    "target": "Rashid"
+  },
+  {
+    "source": "A.K.I.",
+    "target": "A.K.I."
+  },
+  {
+    "source": "AKI",
+    "target": "A.K.I."
+  },
+  {
+    "source": "アキ",
+    "target": "A.K.I."
+  },
+  {
+    "source": "エド",
+    "target": "Ed"
+  },
+  {
+    "source": "ゴーキ",
+    "target": "Akuma"
+  },
+  {
+    "source": "ゴウキ",
+    "target": "Akuma"
+  },
+  {
+    "source": "ベガ",
+    "target": "Vega"
+  },
+  {
+    "source": "テリー",
+    "target": "Terry"
+  },
+  {
+    "source": "マイ",
+    "target": "Mai"
+  },
+  {
+    "source": "舞",
+    "target": "Mai"
+  },
+  {
+    "source": "エレナ",
+    "target": "Elena"
+  },
+  {
+    "source": "サガット",
+    "target": "Sagat"
+  },
+  {
+    "source": "C.ヴァイパー",
+    "target": "C.Viper"
+  },
+  {
+    "source": "クリムゾン・ヴァイパー",
+    "target": "C.Viper"
+  },
+  {
+    "source": "ヴァイパー",
+    "target": "C.Viper"
+  },
+  {
+    "source": "アレックス",
+    "target": "Alex"
+  },
+  {
+    "source": "アレク",
+    "target": "Alex"
+  },
+  {
+    "source": "イングリッド",
+    "target": "Ingrid"
+  },
+  {
+    "source": "ヤスミン",
+    "target": "Yasmine"
+  },
+  {
+    "source": "アルジュン",
+    "target": "Arjun"
+  },
+  {
+    "source": "ブラハ",
+    "target": "尋血犬"
+  },
+  {
+    "source": "ジブ",
+    "target": "直布羅陀"
+  },
+  {
+    "source": "ライフラ",
+    "target": "生命線"
+  },
+  {
+    "source": "パスファ",
+    "target": "探路者"
+  },
+  {
+    "source": "レイス",
+    "target": "惡靈"
+  },
+  {
+    "source": "バンガ",
+    "target": "邦加羅爾"
+  },
+  {
+    "source": "ガスおじ",
+    "target": "腐蝕"
+  },
+  {
+    "source": "ミラージュ",
+    "target": "幻象"
+  },
+  {
+    "source": "オクタン",
+    "target": "辛烷"
+  },
+  {
+    "source": "ワットソン",
+    "target": "華森"
+  },
+  {
+    "source": "クリプト",
+    "target": "暗碼士"
+  },
+  {
+    "source": "レヴ",
+    "target": "亡靈"
+  },
+  {
+    "source": "ローバ",
+    "target": "羅芭"
+  },
+  {
+    "source": "ランパート",
+    "target": "蕾帕特"
+  },
+  {
+    "source": "ランパ",
+    "target": "蕾帕特"
+  },
+  {
+    "source": "ホライゾン",
+    "target": "天際線"
+  },
+  {
+    "source": "ヒューズ",
+    "target": "轟哥"
+  },
+  {
+    "source": "ヴァル",
+    "target": "瓦爾基里"
+  },
+  {
+    "source": "シア",
+    "target": "席爾"
+  },
+  {
+    "source": "アッシュ",
+    "target": "艾許"
+  },
+  {
+    "source": "マドマギ",
+    "target": "瘋狂瑪吉"
+  },
+  {
+    "source": "ニューキャッスル",
+    "target": "紐卡索"
+  },
+  {
+    "source": "ヴァンテージ",
+    "target": "萬塔捷"
+  },
+  {
+    "source": "ヴァンテ",
+    "target": "萬塔捷"
+  },
+  {
+    "source": "カタリスト",
+    "target": "摧化姬"
+  },
+  {
+    "source": "バリスティック",
+    "target": "彈道"
+  },
+  {
+    "source": "コンジット",
+    "target": "導管"
+  },
+  {
+    "source": "オルター",
+    "target": "變幻"
+  },
+  {
+    "source": "スパロー",
+    "target": "雀影"
+  },
+  {
+    "source": "アクセル",
+    "target": "艾瑟兒"
+  },
+  {
+    "source": "虎杖悠仁",
+    "target": "虎杖悠仁"
+  },
+  {
+    "source": "伏黒恵",
+    "target": "伏黑惠"
+  },
+  {
+    "source": "釘崎野薔薇",
+    "target": "钉崎野蔷薇"
+  },
+  {
+    "source": "五条悟",
+    "target": "五条悟"
+  },
+  {
+    "source": "五条先生",
+    "target": "五条老师"
+  },
+  {
+    "source": "夏油傑",
+    "target": "夏油杰"
+  },
+  {
+    "source": "七海建人",
+    "target": "七海建人"
+  },
+  {
+    "source": "乙骨憂太",
+    "target": "乙骨忧太"
+  },
+  {
+    "source": "祈本里香",
+    "target": "祈本里香"
+  },
+  {
+    "source": "狗巻棘",
+    "target": "狗卷棘"
+  },
+  {
+    "source": "禪院真希",
+    "target": "禅院真希"
+  },
+  {
+    "source": "禪院真依",
+    "target": "禅院真依"
+  },
+  {
+    "source": "禪院直哉",
+    "target": "禅院直哉"
+  },
+  {
+    "source": "伏黒甚爾",
+    "target": "伏黑甚尔"
+  },
+  {
+    "source": "東堂葵",
+    "target": "东堂葵"
+  },
+  {
+    "source": "両面宿儺",
+    "target": "两面宿傩"
+  },
+  {
+    "source": "宿儺",
+    "target": "宿傩"
+  },
+  {
+    "source": "すっくん",
+    "target": "宿傩"
+  },
+  {
+    "source": "脹相",
+    "target": "胀相"
+  },
+  {
+    "source": "羂索",
+    "target": "羂索"
+  },
+  {
+    "source": "秤金次",
+    "target": "秤金次"
+  },
+  {
+    "source": "鹿紫雲一",
+    "target": "鹿紫云一"
+  },
+  {
+    "source": "日車寛見",
+    "target": "日车宽见"
+  },
+  {
+    "source": "高羽史彦",
+    "target": "高羽史彦"
+  },
+  {
+    "source": "九十九由基",
+    "target": "九十九由基"
+  },
+  {
+    "source": "三輪霞",
+    "target": "三轮霞"
+  },
+  {
+    "source": "家入硝子",
+    "target": "家入硝子"
+  },
+  {
+    "source": "庵歌姫",
+    "target": "庵歌姬"
+  },
+  {
+    "source": "ゆうゆう",
+    "target": "Yuuyuu"
+  },
+  {
+    "source": "にゃんぴ",
+    "target": "Nyanpi"
+  },
+  {
+    "source": "ミンミ",
+    "target": "Minmi"
+  },
+  {
+    "source": "Minmi",
+    "target": "Minmi"
+  },
+  {
+    "source": "Minmiさん",
+    "target": "Minmi"
+  },
+  {
+    "source": "アール",
+    "target": "Aru"
+  },
+  {
+    "source": "りゅうきち",
+    "target": "Ryukichi"
+  },
+  {
+    "source": "サコ",
+    "target": "sako"
+  },
+  {
+    "source": "藤村",
+    "target": "Fujimura"
+  },
+  {
+    "source": "ふじむら",
+    "target": "Fujimura"
+  },
+  {
+    "source": "もけ",
+    "target": "moke"
+  },
+  {
+    "source": "どぐら",
+    "target": "Dogura"
+  },
+  {
+    "source": "ボンちゃん",
+    "target": "Bonchan"
+  },
+  {
+    "source": "ボンさん",
+    "target": "Bonchan"
+  },
+  {
+    "source": "ボンさーん",
+    "target": "Bonchan"
+  },
+  {
+    "source": "かずのこ",
+    "target": "Kazunoko"
+  },
+  {
+    "source": "Shuto",
+    "target": "Shuto"
+  },
+  {
+    "source": "しゅーと",
+    "target": "Shuto"
+  },
+  {
+    "source": "cosa",
+    "target": "cosa"
+  },
+  {
+    "source": "こさ",
+    "target": "cosa"
+  },
+  {
+    "source": "コッサ",
+    "target": "cosa"
+  },
+  {
+    "source": "こっさん",
+    "target": "cosa"
+  },
+  {
+    "source": "まちゃぼー",
+    "target": "Machabo"
+  },
+  {
+    "source": "まちゃ",
+    "target": "Machabo"
+  },
+  {
+    "source": "こばやん",
+    "target": "Kobayan"
+  },
+  {
+    "source": "きんちょ",
+    "target": "Kincho"
+  },
+  {
+    "source": "ももち",
+    "target": "Momochi"
+  },
+  {
+    "source": "ひぐち",
+    "target": "Higuchi"
+  },
+  {
+    "source": "ヤマグチ",
+    "target": "Yamaguchi"
+  },
+  {
+    "source": "メナRD",
+    "target": "MenaRD"
+  },
+  {
+    "source": "メナアールディー",
+    "target": "MenaRD"
+  },
+  {
+    "source": "メナち",
+    "target": "MenaRD"
+  },
+  {
+    "source": "メナ",
+    "target": "MenaRD"
+  },
+  {
+    "source": "ACQUA",
+    "target": "ACQUA"
+  },
+  {
+    "source": "ひびき",
+    "target": "Hibiki"
+  },
+  {
+    "source": "あきら",
+    "target": "Akira"
+  },
+  {
+    "source": "たけぴ",
+    "target": "takepi"
+  },
+  {
+    "source": "takepi",
+    "target": "takepi"
+  },
+  {
+    "source": "ヤナイ",
+    "target": "Yanai"
+  },
+  {
+    "source": "ジョニィ",
+    "target": "Johnny"
+  },
+  {
+    "source": "鶏めし",
+    "target": "Torimeshi"
+  },
+  {
+    "source": "とりめし",
+    "target": "Torimeshi"
+  },
+  {
+    "source": "鳥めし",
+    "target": "Torimeshi"
+  },
+  {
+    "source": "2BASSA",
+    "target": "2BASSA"
+  },
+  {
+    "source": "つばさ",
+    "target": "2BASSA"
+  },
+  {
+    "source": "マゴ",
+    "target": "Mago"
+  },
+  {
+    "source": "ときど",
+    "target": "Tokido"
+  },
+  {
+    "source": "水派",
+    "target": "Mizuha"
+  },
+  {
+    "source": "わびいち",
+    "target": "Wabiichi"
+  },
+  {
+    "source": "ガチくん",
+    "target": "gachikun"
+  },
+  {
+    "source": "ガチ君",
+    "target": "gachikun"
+  },
+  {
+    "source": "カワノ",
+    "target": "Kawano"
+  },
+  {
+    "source": "ぷげら",
+    "target": "pugera"
+  },
+  {
+    "source": "さはら",
+    "target": "Sahara"
+  },
+  {
+    "source": "Sahara.",
+    "target": "Sahara"
+  },
+  {
+    "source": "板橋ザンギエフ",
+    "target": "Itabashi Zangief"
+  },
+  {
+    "source": "板ザン",
+    "target": "Itabashi Zangief"
+  },
+  {
+    "source": "板橋ザンギ",
+    "target": "Itabashi Zangief"
+  },
+  {
+    "source": "KEI.B",
+    "target": "KEI.B"
+  },
+  {
+    "source": "ケイビー",
+    "target": "KEI.B"
+  },
+  {
+    "source": "ナウマン",
+    "target": "Nauman"
+  },
+  {
+    "source": "ナウさん",
+    "target": "Nau-san"
+  },
+  {
+    "source": "竹内ジョン",
+    "target": "John Takeuchi"
+  },
+  {
+    "source": "ジョン竹内",
+    "target": "John Takeuchi"
+  },
+  {
+    "source": "Takeuchi",
+    "target": "John John Takeuchi"
+  },
+  {
+    "source": "Seiya",
+    "target": "Seiya"
+  },
+  {
+    "source": "らおやむ",
+    "target": "Raoyamu"
+  },
+  {
+    "source": "大谷",
+    "target": "Otani"
+  },
+  {
+    "source": "もっちー",
+    "target": "Mocchi"
+  },
+  {
+    "source": "ウメハラ",
+    "target": "Daigo"
+  },
+  {
+    "source": "梅原大吾",
+    "target": "Daigo"
+  },
+  {
+    "source": "ウメちゃん",
+    "target": "Daigo"
+  },
+  {
+    "source": "ウメさん",
+    "target": "Daigo"
+  },
+  {
+    "source": "ウメ",
+    "target": "Daigo"
+  },
+  {
+    "source": "ふ～ど",
+    "target": "Fuudo"
+  },
+  {
+    "source": "ふ〜ど",
+    "target": "Fuudo"
+  },
+  {
+    "source": "ふーど",
+    "target": "Fuudo"
+  },
+  {
+    "source": "YAS",
+    "target": "YAS"
+  },
+  {
+    "source": "ひなお",
+    "target": "Hinao"
+  },
+  {
+    "source": "高木",
+    "target": "Takagi"
+  },
+  {
+    "source": "たかぎ",
+    "target": "Takagi"
+  },
+  {
+    "source": "あでりい",
+    "target": "Adelie"
+  },
+  {
+    "source": "あでりぃ",
+    "target": "Adelie"
+  },
+  {
+    "source": "Jr.",
+    "target": "Jr."
+  },
+  {
+    "source": "ひかる",
+    "target": "Hikaru"
+  },
+  {
+    "source": "立川",
+    "target": "Tachikawa"
+  },
+  {
+    "source": "タチ",
+    "target": "Tachikawa"
+  },
+  {
+    "source": "たちかわ",
+    "target": "Tachikawa"
+  },
+  {
+    "source": "ハイタニ",
+    "target": "Haitani"
+  },
+  {
+    "source": "ネモ",
+    "target": "Nemo"
+  },
+  {
+    "source": "Kakeru",
+    "target": "Kakeru"
+  },
+  {
+    "source": "翔",
+    "target": "Kakeru"
+  },
+  {
+    "source": "ゴイチ",
+    "target": "GO1"
+  },
+  {
+    "source": "ごーいち",
+    "target": "GO1"
+  },
+  {
+    "source": "ニシキン",
+    "target": "NISHIKIN"
+  },
+  {
+    "source": "キチパ",
+    "target": "Kichipa"
+  },
+  {
+    "source": "YHC-餅",
+    "target": "YHC-Mochi"
+  },
+  {
+    "source": "YHC餅",
+    "target": "YHC-Mochi"
+  },
+  {
+    "source": "りゅうせい",
+    "target": "Ryusei"
+  },
+  {
+    "source": "なるお",
+    "target": "Naruo"
+  },
+  {
+    "source": "えいた",
+    "target": "Eita"
+  },
+  {
+    "source": "Noble",
+    "target": "Noble"
+  },
+  {
+    "source": "Yuto",
+    "target": "Yuto"
+  },
+  {
+    "source": "オニキ",
+    "target": "Oniki"
+  },
+  {
+    "source": "ささも",
+    "target": "Sasamo"
+  },
+  {
+    "source": "あくたがわ",
+    "target": "芥川"
+  },
+  {
+    "source": "なおーん",
+    "target": "naooonn"
+  },
+  {
+    "source": "重松",
+    "target": "Shigematsu"
+  },
+  {
+    "source": "YHC-Mochi",
+    "target": "YHC-Mochi"
+  },
+  {
+    "source": "フェンリっち",
+    "target": "Fenritti"
+  },
+  {
+    "source": "パンク",
+    "target": "Punk"
+  },
+  {
+    "source": "ナックルドゥ",
+    "target": "NuckleDu"
+  },
+  {
+    "source": "レシャー",
+    "target": "Leshar"
+  },
+  {
+    "source": "レシャ",
+    "target": "Leshar"
+  },
+  {
+    "source": "シャオハイ",
+    "target": "Xiaohai"
+  },
+  {
+    "source": "小孩",
+    "target": "Xiaohai"
+  },
+  {
+    "source": "アングリーバード",
+    "target": "AngryBird"
+  },
+  {
+    "source": "ビッグバード",
+    "target": "Big Bird"
+  },
+  {
+    "source": "ブラズ",
+    "target": "Blaz"
+  },
+  {
+    "source": "キルジュー",
+    "target": "Kilzyou"
+  },
+  {
+    "source": "クリスウォン",
+    "target": "Chris Wong"
+  },
+  {
+    "source": "クリス・ウォン",
+    "target": "Chris Wong"
+  },
+  {
+    "source": "オイルキング",
+    "target": "Oil King"
+  },
+  {
+    "source": "石油王",
+    "target": "Oil King"
+  },
+  {
+    "source": "シェン",
+    "target": "Xian"
+  },
+  {
+    "source": "フェノム",
+    "target": "Phenom"
+  },
+  {
+    "source": "ネフュー",
+    "target": "Nephew"
+  },
+  {
+    "source": "デュアルケビン",
+    "target": "Dual Kevin"
+  },
+  {
+    "source": "デュアル・ケビン",
+    "target": "Dual Kevin"
+  },
+  {
+    "source": "iDom",
+    "target": "iDom"
+  },
+  {
+    "source": "Caba",
+    "target": "Caba"
+  },
+  {
+    "source": "エンディングウォーカー",
+    "target": "EndingWalker"
+  },
+  {
+    "source": "プロブレムX",
+    "target": "Problem X"
+  },
+  {
+    "source": "スネークアイズ",
+    "target": "Snake Eyez"
+  },
+  {
+    "source": "ミスタークリムゾン",
+    "target": "Mister Crimson"
+  },
+  {
+    "source": "エヌエル",
+    "target": "NL"
+  },
+  {
+    "source": "ミッキー",
+    "target": "Micky"
+  },
+  {
+    "source": "クライム",
+    "target": "Craime"
+  },
+  {
+    "source": "Booce_Lee",
+    "target": "Booce_Lee"
+  },
+  {
+    "source": "Zhen",
+    "target": "Zhen"
+  },
+  {
+    "source": "Vxbao",
+    "target": "Vxbao"
+  },
+  {
+    "source": "ChrisT",
+    "target": "ChrisT"
+  },
+  {
+    "source": "Lexx",
+    "target": "Lexx"
+  },
+  {
+    "source": "リドルズ",
+    "target": "Riddles"
+  },
+  {
+    "source": "ジャスティンウォン",
+    "target": "Justin Wong"
+  },
+  {
+    "source": "ジャスティン・ウォン",
+    "target": "Justin Wong"
+  },
+  {
+    "source": "HotDog29",
+    "target": "HotDog29"
+  },
+  {
+    "source": "Hope.",
+    "target": "Hope."
+  },
+  {
+    "source": "Ryukichi",
+    "target": "Ryukichi"
+  },
+  {
+    "source": "sako",
+    "target": "sako"
+  },
+  {
+    "source": "Fujimura",
+    "target": "Fujimura"
+  },
+  {
+    "source": "moke",
+    "target": "moke"
+  },
+  {
+    "source": "Dogura",
+    "target": "Dogura"
+  },
+  {
+    "source": "Bonchan",
+    "target": "Bonchan"
+  },
+  {
+    "source": "Kazunoko",
+    "target": "Kazunoko"
+  },
+  {
+    "source": "Machabo",
+    "target": "Machabo"
+  },
+  {
+    "source": "Kobayan",
+    "target": "Kobayan"
+  },
+  {
+    "source": "Kincho",
+    "target": "Kincho"
+  },
+  {
+    "source": "Momochi",
+    "target": "Momochi"
+  },
+  {
+    "source": "Higuchi",
+    "target": "Higuchi"
+  },
+  {
+    "source": "Yamaguchi",
+    "target": "Yamaguchi"
+  },
+  {
+    "source": "MenaRD",
+    "target": "MenaRD"
+  },
+  {
+    "source": "Hibiki",
+    "target": "Hibiki"
+  },
+  {
+    "source": "Akira",
+    "target": "Akira"
+  },
+  {
+    "source": "Yanai",
+    "target": "Yanai"
+  },
+  {
+    "source": "Johnny",
+    "target": "Johnny"
+  },
+  {
+    "source": "Torimeshi",
+    "target": "Torimeshi"
+  },
+  {
+    "source": "Mago",
+    "target": "Mago"
+  },
+  {
+    "source": "Tokido",
+    "target": "Tokido"
+  },
+  {
+    "source": "Mizuha",
+    "target": "Mizuha"
+  },
+  {
+    "source": "Wabiichi",
+    "target": "Wabiichi"
+  },
+  {
+    "source": "gachikun",
+    "target": "gachikun"
+  },
+  {
+    "source": "Kawano",
+    "target": "Kawano"
+  },
+  {
+    "source": "pugera",
+    "target": "pugera"
+  },
+  {
+    "source": "Sahara",
+    "target": "Sahara"
+  },
+  {
+    "source": "Itabashi",
+    "target": "Zangief Itabashi Zangief"
+  },
+  {
+    "source": "Nauman",
+    "target": "Nauman"
+  },
+  {
+    "source": "John",
+    "target": "Takeuchi John Takeuchi"
+  },
+  {
+    "source": "Raoyamu",
+    "target": "Raoyamu"
+  },
+  {
+    "source": "Otani",
+    "target": "Otani"
+  },
+  {
+    "source": "Mocchi",
+    "target": "Mocchi"
+  },
+  {
+    "source": "Daigo",
+    "target": "Daigo"
+  },
+  {
+    "source": "Fuudo",
+    "target": "Fuudo"
+  },
+  {
+    "source": "Hinao",
+    "target": "Hinao"
+  },
+  {
+    "source": "Takagi",
+    "target": "Takagi"
+  },
+  {
+    "source": "Adelie",
+    "target": "Adelie"
+  },
+  {
+    "source": "Hikaru",
+    "target": "Hikaru"
+  },
+  {
+    "source": "Tachikawa",
+    "target": "Tachikawa"
+  },
+  {
+    "source": "Haitani",
+    "target": "Haitani"
+  },
+  {
+    "source": "Nemo",
+    "target": "Nemo"
+  },
+  {
+    "source": "GO1",
+    "target": "GO1"
+  },
+  {
+    "source": "NISHIKIN",
+    "target": "NISHIKIN"
+  },
+  {
+    "source": "Kichipa",
+    "target": "Kichipa"
+  },
+  {
+    "source": "Ryusei",
+    "target": "Ryusei"
+  },
+  {
+    "source": "Naruo",
+    "target": "Naruo"
+  },
+  {
+    "source": "Eita",
+    "target": "Eita"
+  },
+  {
+    "source": "Oniki",
+    "target": "Oniki"
+  },
+  {
+    "source": "Sasamo",
+    "target": "Sasamo"
+  },
+  {
+    "source": "芥川",
+    "target": "芥川"
+  },
+  {
+    "source": "naooonn",
+    "target": "naooonn"
+  },
+  {
+    "source": "Shigematsu",
+    "target": "Shigematsu"
+  },
+  {
+    "source": "Fenritti",
+    "target": "Fenritti"
+  },
+  {
+    "source": "Punk",
+    "target": "Punk"
+  },
+  {
+    "source": "NuckleDu",
+    "target": "NuckleDu"
+  },
+  {
+    "source": "Leshar",
+    "target": "Leshar"
+  },
+  {
+    "source": "Xiaohai",
+    "target": "Xiaohai"
+  },
+  {
+    "source": "AngryBird",
+    "target": "AngryBird"
+  },
+  {
+    "source": "Big",
+    "target": "Bird Big Bird"
+  },
+  {
+    "source": "Blaz",
+    "target": "Blaz"
+  },
+  {
+    "source": "Kilzyou",
+    "target": "Kilzyou"
+  },
+  {
+    "source": "Chris",
+    "target": "Wong Chris Wong"
+  },
+  {
+    "source": "Oil",
+    "target": "King Oil King"
+  },
+  {
+    "source": "Xian",
+    "target": "Xian"
+  },
+  {
+    "source": "Phenom",
+    "target": "Phenom"
+  },
+  {
+    "source": "Nephew",
+    "target": "Nephew"
+  },
+  {
+    "source": "Dual",
+    "target": "Kevin Dual Kevin"
+  },
+  {
+    "source": "EndingWalker",
+    "target": "EndingWalker"
+  },
+  {
+    "source": "Problem",
+    "target": "X Problem X"
+  },
+  {
+    "source": "Snake",
+    "target": "Eyez Snake Eyez"
+  },
+  {
+    "source": "Mister",
+    "target": "Crimson Mister Crimson"
+  },
+  {
+    "source": "NL",
+    "target": "NL"
+  },
+  {
+    "source": "Micky",
+    "target": "Micky"
+  },
+  {
+    "source": "Craime",
+    "target": "Craime"
+  },
+  {
+    "source": "Riddles",
+    "target": "Riddles"
+  },
+  {
+    "source": "Justin",
+    "target": "Wong Justin Wong"
+  },
+  {
+    "source": "アーゴット",
+    "target": "烏爾加特"
+  },
+  {
+    "source": "アーリ",
+    "target": "阿璃"
+  },
+  {
+    "source": "アイバーン",
+    "target": "埃爾文"
+  },
+  {
+    "source": "アカリ",
+    "target": "阿卡莉"
+  },
+  {
+    "source": "アクシャン",
+    "target": "埃可尚"
+  },
+  {
+    "source": "アジール",
+    "target": "阿祈爾"
+  },
+  {
+    "source": "アニー",
+    "target": "安妮"
+  },
+  {
+    "source": "アニビア",
+    "target": "艾妮維亞"
+  },
+  {
+    "source": "アフェリオス",
+    "target": "亞菲利歐"
+  },
+  {
+    "source": "アムム",
+    "target": "阿姆姆"
+  },
+  {
+    "source": "アリスター",
+    "target": "亞歷斯塔"
+  },
+  {
+    "source": "アンベッサ",
+    "target": "安比薩"
+  },
+  {
+    "source": "イブリン",
+    "target": "伊芙琳"
+  },
+  {
+    "source": "イラオイ",
+    "target": "伊羅旖"
+  },
+  {
+    "source": "イレリア",
+    "target": "伊瑞莉雅"
+  },
+  {
+    "source": "ウーコン",
+    "target": "悟空"
+  },
+  {
+    "source": "ヴァイ",
+    "target": "菲艾"
+  },
+  {
+    "source": "ヴァルス",
+    "target": "法洛士"
+  },
+  {
+    "source": "ヴィエゴ",
+    "target": "維爾戈"
+  },
+  {
+    "source": "ヴェイン",
+    "target": "汎"
+  },
+  {
+    "source": "ヴェックス",
+    "target": "薇可絲"
+  },
+  {
+    "source": "ヴェル＝コズ",
+    "target": "威寇茲"
+  },
+  {
+    "source": "ウディア",
+    "target": "烏迪爾"
+  },
+  {
+    "source": "エイトロックス",
+    "target": "厄薩斯"
+  },
+  {
+    "source": "エコー",
+    "target": "艾克"
+  },
+  {
+    "source": "エズリアル",
+    "target": "伊澤瑞爾"
+  },
+  {
+    "source": "エリス",
+    "target": "伊莉絲"
+  },
+  {
+    "source": "オーロラ",
+    "target": "歐羅拉"
+  },
+  {
+    "source": "オーン",
+    "target": "鄂爾"
+  },
+  {
+    "source": "オラフ",
+    "target": "歐拉夫"
+  },
+  {
+    "source": "オリアナ",
+    "target": "奧莉安娜"
+  },
+  {
+    "source": "オレリオン・ソル",
+    "target": "翱銳龍獸"
+  },
+  {
+    "source": "カ・サンテ",
+    "target": "卡桑帝"
+  },
+  {
+    "source": "カ＝ジックス",
+    "target": "卡力斯"
+  },
+  {
+    "source": "カーサス",
+    "target": "卡爾瑟斯"
+  },
+  {
+    "source": "カイ＝サ",
+    "target": "凱莎"
+  },
+  {
+    "source": "カサディン",
+    "target": "卡薩丁"
+  },
+  {
+    "source": "カシオペア",
+    "target": "卡莎碧雅"
+  },
+  {
+    "source": "カタリナ",
+    "target": "卡特蓮娜"
+  },
+  {
+    "source": "カミール",
+    "target": "卡蜜兒"
+  },
+  {
+    "source": "ガリオ",
+    "target": "加里歐"
+  },
+  {
+    "source": "カリスタ",
+    "target": "克黎思妲"
+  },
+  {
+    "source": "カルマ",
+    "target": "卡瑪"
+  },
+  {
+    "source": "ガレン",
+    "target": "蓋倫"
+  },
+  {
+    "source": "ガングプランク",
+    "target": "剛普朗克"
+  },
+  {
+    "source": "キヤナ",
+    "target": "姬亞娜"
+  },
+  {
+    "source": "キンドレッド",
+    "target": "鏡爪"
+  },
+  {
+    "source": "クイン",
+    "target": "葵恩"
+  },
+  {
+    "source": "グウェン",
+    "target": "關"
+  },
+  {
+    "source": "グラガス",
+    "target": "古拉格斯"
+  },
+  {
+    "source": "グレイブス",
+    "target": "葛雷夫"
+  },
+  {
+    "source": "クレッド",
+    "target": "克雷德"
+  },
+  {
+    "source": "ケイトリン",
+    "target": "凱特琳"
+  },
+  {
+    "source": "ケイル",
+    "target": "凱爾"
+  },
+  {
+    "source": "ケイン",
+    "target": "慨影"
+  },
+  {
+    "source": "ケネン",
+    "target": "凱能"
+  },
+  {
+    "source": "コーキ",
+    "target": "庫奇"
+  },
+  {
+    "source": "コグ＝マウ",
+    "target": "寇格魔"
+  },
+  {
+    "source": "ザーヘン",
+    "target": "薩亨"
+  },
+  {
+    "source": "サイオン",
+    "target": "賽恩"
+  },
+  {
+    "source": "ザイラ",
+    "target": "枷蘿"
+  },
+  {
+    "source": "サイラス",
+    "target": "賽勒斯"
+  },
+  {
+    "source": "ザック",
+    "target": "札克"
+  },
+  {
+    "source": "サミーラ",
+    "target": "煞蜜拉"
+  },
+  {
+    "source": "ザヤ",
+    "target": "剎雅"
+  },
+  {
+    "source": "シヴァーナ",
+    "target": "希瓦娜"
+  },
+  {
+    "source": "シヴィア",
+    "target": "希維爾"
+  },
+  {
+    "source": "ジェイス",
+    "target": "杰西"
+  },
+  {
+    "source": "ジグス",
+    "target": "希格斯"
+  },
+  {
+    "source": "ジャーヴァンⅣ",
+    "target": "嘉文四世"
+  },
+  {
+    "source": "シャコ",
+    "target": "薩科"
+  },
+  {
+    "source": "ジャックス",
+    "target": "賈克斯"
+  },
+  {
+    "source": "ジャンナ",
+    "target": "珍娜"
+  },
+  {
+    "source": "ジリアン",
+    "target": "極靈"
+  },
+  {
+    "source": "ジン",
+    "target": "燼"
+  },
+  {
+    "source": "シン・ジャオ",
+    "target": "趙信"
+  },
+  {
+    "source": "ジンクス",
+    "target": "吉茵珂絲"
+  },
+  {
+    "source": "シンジド",
+    "target": "辛吉德"
+  },
+  {
+    "source": "シンドラ",
+    "target": "星朵拉"
+  },
+  {
+    "source": "スウェイン",
+    "target": "斯溫"
+  },
+  {
+    "source": "スカーナー",
+    "target": "史加納"
+  },
+  {
+    "source": "スモルダー",
+    "target": "史矛德"
+  },
+  {
+    "source": "スレッシュ",
+    "target": "瑟雷西"
+  },
+  {
+    "source": "セジュアニ",
+    "target": "史瓦妮"
+  },
+  {
+    "source": "セト",
+    "target": "賽特"
+  },
+  {
+    "source": "ゼド",
+    "target": "劫"
+  },
+  {
+    "source": "ゼラス",
+    "target": "齊勒斯"
+  },
+  {
+    "source": "セラフィーン",
+    "target": "瑟菈紛"
+  },
+  {
+    "source": "ゼリ",
+    "target": "婕莉"
+  },
+  {
+    "source": "ゾーイ",
+    "target": "柔依"
+  },
+  {
+    "source": "ソナ",
+    "target": "索娜"
+  },
+  {
+    "source": "ソラカ",
+    "target": "索拉卡"
+  },
+  {
+    "source": "ダイアナ",
+    "target": "黛安娜"
+  },
+  {
+    "source": "タム・ケンチ",
+    "target": "貪啃奇"
+  },
+  {
+    "source": "ダリウス",
+    "target": "達瑞斯"
+  },
+  {
+    "source": "タリック",
+    "target": "塔里克"
+  },
+  {
+    "source": "タリヤ",
+    "target": "塔莉雅"
+  },
+  {
+    "source": "タロン",
+    "target": "塔隆"
+  },
+  {
+    "source": "チョ＝ガス",
+    "target": "科加斯"
+  },
+  {
+    "source": "ツイステッド・フェイト",
+    "target": "逆命"
+  },
+  {
+    "source": "ティーモ",
+    "target": "提摩"
+  },
+  {
+    "source": "トゥイッチ",
+    "target": "圖奇"
+  },
+  {
+    "source": "ドクター・ムンド",
+    "target": "蒙多醫生"
+  },
+  {
+    "source": "トランドル",
+    "target": "特朗德"
+  },
+  {
+    "source": "トリスターナ",
+    "target": "崔絲塔娜"
+  },
+  {
+    "source": "トリンダメア",
+    "target": "泰達米爾"
+  },
+  {
+    "source": "ドレイヴン",
+    "target": "達瑞文"
+  },
+  {
+    "source": "ナー",
+    "target": "吶兒"
+  },
+  {
+    "source": "ナサス",
+    "target": "納瑟斯"
+  },
+  {
+    "source": "ナフィーリ",
+    "target": "娜菲芮"
+  },
+  {
+    "source": "ナミ",
+    "target": "娜米"
+  },
+  {
+    "source": "ニーコ",
+    "target": "妮可"
+  },
+  {
+    "source": "ニーラ",
+    "target": "淣菈"
+  },
+  {
+    "source": "ニダリー",
+    "target": "奈德麗"
+  },
+  {
+    "source": "ヌヌ＆ウィルンプ",
+    "target": "努努和威朗普"
+  },
+  {
+    "source": "ノーチラス",
+    "target": "納帝魯斯"
+  },
+  {
+    "source": "ノクターン",
+    "target": "夜曲"
+  },
+  {
+    "source": "バード",
+    "target": "巴德"
+  },
+  {
+    "source": "パイク",
+    "target": "派克"
+  },
+  {
+    "source": "ハイマーディンガー",
+    "target": "漢默丁格"
+  },
+  {
+    "source": "パンテオン",
+    "target": "潘森"
+  },
+  {
+    "source": "ビクター",
+    "target": "維克特"
+  },
+  {
+    "source": "フィオラ",
+    "target": "菲歐拉"
+  },
+  {
+    "source": "フィズ",
+    "target": "飛斯"
+  },
+  {
+    "source": "フィドルスティックス",
+    "target": "費德提克"
+  },
+  {
+    "source": "フェイ",
+    "target": "赫威"
+  },
+  {
+    "source": "ブライアー",
+    "target": "布蕾爾"
+  },
+  {
+    "source": "ブラウム",
+    "target": "布郎姆"
+  },
+  {
+    "source": "ブラッドミア",
+    "target": "弗拉迪米爾"
+  },
+  {
+    "source": "ブランド",
+    "target": "布蘭德"
+  },
+  {
+    "source": "ブリッツクランク",
+    "target": "布里茨"
+  },
+  {
+    "source": "ベイガー",
+    "target": "維迦"
+  },
+  {
+    "source": "ヘカリム",
+    "target": "赫克林"
+  },
+  {
+    "source": "ベル＝ヴェス",
+    "target": "貝爾薇斯"
+  },
+  {
+    "source": "ポッピー",
+    "target": "波比"
+  },
+  {
+    "source": "ボリベア",
+    "target": "弗力貝爾"
+  },
+  {
+    "source": "マオカイ",
+    "target": "茂凱"
+  },
+  {
+    "source": "マスター・イー",
+    "target": "易大師"
+  },
+  {
+    "source": "マルザハール",
+    "target": "馬爾札哈"
+  },
+  {
+    "source": "マルファイト",
+    "target": "墨菲特"
+  },
+  {
+    "source": "ミス・フォーチュン",
+    "target": "好運姐"
+  },
+  {
+    "source": "ミリオ",
+    "target": "米里歐"
+  },
+  {
+    "source": "メル",
+    "target": "梅爾"
+  },
+  {
+    "source": "モルガナ",
+    "target": "魔甘娜"
+  },
+  {
+    "source": "モルデカイザー",
+    "target": "魔鬥凱薩"
+  },
+  {
+    "source": "ヤスオ",
+    "target": "犽宿"
+  },
+  {
+    "source": "ユーミ",
+    "target": "悠咪"
+  },
+  {
+    "source": "ユナラ",
+    "target": "尤娜拉"
+  },
+  {
+    "source": "ヨネ",
+    "target": "犽凝"
+  },
+  {
+    "source": "ヨリック",
+    "target": "約瑞科"
+  },
+  {
+    "source": "ライズ",
+    "target": "雷茲"
+  },
+  {
+    "source": "ラカン",
+    "target": "銳空"
+  },
+  {
+    "source": "ラックス",
+    "target": "拉克絲"
+  },
+  {
+    "source": "ラムス",
+    "target": "拉姆斯"
+  },
+  {
+    "source": "ランブル",
+    "target": "藍寶"
+  },
+  {
+    "source": "リー・シン",
+    "target": "李星"
+  },
+  {
+    "source": "リヴェン",
+    "target": "雷玟"
+  },
+  {
+    "source": "リサンドラ",
+    "target": "麗珊卓"
+  },
+  {
+    "source": "リリア",
+    "target": "莉莉亞"
+  },
+  {
+    "source": "ルシアン",
+    "target": "路西恩"
+  },
+  {
+    "source": "ルブラン",
+    "target": "勒布朗"
+  },
+  {
+    "source": "ルル",
+    "target": "露璐"
+  },
+  {
+    "source": "レオナ",
+    "target": "雷歐娜"
+  },
+  {
+    "source": "レク＝サイ",
+    "target": "雷珂煞"
+  },
+  {
+    "source": "レナータ・グラスク",
+    "target": "睿娜妲．格萊斯克"
+  },
+  {
+    "source": "レネクトン",
+    "target": "雷尼克頓"
+  },
+  {
+    "source": "レル",
+    "target": "銳兒"
+  },
+  {
+    "source": "レンガー",
+    "target": "雷葛爾"
+  },
+  {
+    "source": "ロック",
+    "target": "洛克"
+  },
+  {
+    "source": "ワーウィック",
+    "target": "沃維克"
+  },
+  {
+    "source": "KAY/O",
+    "target": "KAY/O"
+  },
+  {
+    "source": "アイソ",
+    "target": "離索"
+  },
+  {
+    "source": "アストラ",
+    "target": "亞星卓"
+  },
+  {
+    "source": "ヴァイス",
+    "target": "薇絲"
+  },
+  {
+    "source": "ヴィトー",
+    "target": "維托"
+  },
+  {
+    "source": "ウェイレイ",
+    "target": "維蕾"
+  },
+  {
+    "source": "オーメン",
+    "target": "歐門"
+  },
+  {
+    "source": "キルジョイ",
+    "target": "愷宙"
+  },
+  {
+    "source": "クローヴ",
+    "target": "珂樂芙"
+  },
+  {
+    "source": "ゲッコー",
+    "target": "蓋克"
+  },
+  {
+    "source": "サイファー",
+    "target": "瑟符"
+  },
+  {
+    "source": "ジェット",
+    "target": "婕提"
+  },
+  {
+    "source": "スカイ",
+    "target": "絲凱"
+  },
+  {
+    "source": "セージ",
+    "target": "聖祈"
+  },
+  {
+    "source": "ソーヴァ",
+    "target": "蘇法"
+  },
+  {
+    "source": "チェンバー",
+    "target": "錢博爾"
+  },
+  {
+    "source": "デッドロック",
+    "target": "戴侯"
+  },
+  {
+    "source": "テホ",
+    "target": "蒂羅"
+  },
+  {
+    "source": "ネオン",
+    "target": "妮虹"
+  },
+  {
+    "source": "ハーバー",
+    "target": "哈泊"
+  },
+  {
+    "source": "ハッシュ",
+    "target": "靜"
+  },
+  {
+    "source": "フェイド",
+    "target": "菲德"
+  },
+  {
+    "source": "フェニックス",
+    "target": "菲尼克斯"
+  },
+  {
+    "source": "ブリーチ",
+    "target": "叛奇"
+  },
+  {
+    "source": "ブリムストーン",
+    "target": "布史東"
+  },
+  {
+    "source": "ミクス",
+    "target": "米克什"
+  },
+  {
+    "source": "ヨル",
+    "target": "夜戮"
+  },
+  {
+    "source": "レイズ",
+    "target": "芮茲"
+  },
+  {
+    "source": "レイナ",
+    "target": "蕾娜"
+  }
+]

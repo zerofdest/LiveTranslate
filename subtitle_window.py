@@ -15,6 +15,11 @@ from pathlib import Path
 
 import json
 
+from subtitle_lines import (
+    PRIMARY_TRANSLATION, EXTRA_TRANSLATION, LINE_LANGUAGE_VERSION,
+    normalize_subtitle_lines, extra_target_languages, subtitle_translation,
+)
+
 from PyQt6.QtCore import (
     Qt, QPoint, QRect, pyqtSignal, pyqtSlot, pyqtProperty,
     QPropertyAnimation, QParallelAnimationGroup, QEasingCurve, QTimer,
@@ -67,6 +72,7 @@ DEFAULT_SUBTITLE_WIN_SETTINGS = {
     "min_display_ms_medium": 2000,
     "min_display_ms_long": 4500,
     "click_through": False,
+    "line_language_version": LINE_LANGUAGE_VERSION,
     "lines": [
         {
             "type": "original",
@@ -85,8 +91,7 @@ DEFAULT_SUBTITLE_WIN_SETTINGS = {
             "animation_duration": 300,
         },
         {
-            "type": "translation",
-            "lang": "zh",
+            "type": PRIMARY_TRANSLATION,
             "enabled": True,
             "font_family": "Microsoft YaHei",
             "font_size": 28,
@@ -106,12 +111,14 @@ DEFAULT_SUBTITLE_WIN_SETTINGS = {
 
 
 def _merge_settings(base, override):
-    result = {**base}
-    for k, v in (override or {}).items():
-        if k == "lines" and isinstance(v, list):
-            result["lines"] = v
-        else:
-            result[k] = v
+    override = override or {}
+    result = {**base, **override}
+    legacy = isinstance(override.get("lines"), list) and not override.get("line_language_version")
+    lines = result.get("lines")
+    if not isinstance(lines, list):
+        lines = base["lines"]
+    result["lines"] = normalize_subtitle_lines(lines, legacy=legacy)
+    result["line_language_version"] = LINE_LANGUAGE_VERSION
     # Discard the obsolete single-duration setting; it is not migrated.
     result.pop("min_display_ms", None)
     return result
@@ -829,8 +836,8 @@ class SubtitleWindow(QWidget):
     def update_text(self, original: str, translations: dict | str):
         """Thread-safe text update.
 
-        translations: dict mapping lang code to translated text,
-                      or a plain string (backward compat, treated as primary target).
+        translations: dict mapping language codes to text, with the empty
+                      key reserved for the primary translation; or a plain string.
         """
         if isinstance(translations, str):
             # Backward compat: wrap in dict with empty key
@@ -841,16 +848,9 @@ class SubtitleWindow(QWidget):
         """Count the longest displayed translation without text normalization."""
         lengths = []
         for cfg in self._settings.get("lines", []):
-            if not cfg.get("enabled", True) or cfg.get("type") != "translation":
+            if not cfg.get("enabled", True) or cfg.get("type") not in (PRIMARY_TRANSLATION, EXTRA_TRANSLATION):
                 continue
-            lang = cfg.get("lang", "")
-            if lang and lang in translations:
-                text = translations[lang]
-            elif translations.get(""):
-                text = translations[""]
-            else:
-                text = next((v for v in translations.values() if v), "")
-            lengths.append(len(text or ""))
+            lengths.append(len(subtitle_translation(cfg, translations)))
         return max(lengths, default=0)
 
     def _get_min_display_ms(self, translations: dict) -> int:
@@ -928,33 +928,16 @@ class SubtitleWindow(QWidget):
             if line_type == "original":
                 texts = [s[0] for s in sentences if s[0]]
             else:
-                lang = cfg.get("lang", "")
-                texts = []
-                for _, tl_dict in sentences:
-                    if isinstance(tl_dict, str):
-                        if tl_dict:
-                            texts.append(tl_dict)
-                    elif lang and lang in tl_dict:
-                        texts.append(tl_dict[lang])
-                    elif "" in tl_dict and tl_dict[""]:
-                        texts.append(tl_dict[""])
-                    else:
-                        for v in tl_dict.values():
-                            if v:
-                                texts.append(v)
-                                break
+                texts = [
+                    text for _, tl_dict in sentences
+                    if (text := subtitle_translation(cfg, tl_dict))
+                ]
             tw.set_text(" | ".join(texts))
             wi += 1
 
     def get_target_languages(self) -> set:
-        """Return set of unique target language codes from enabled translation lines."""
-        langs = set()
-        for cfg in self._settings.get("lines", []):
-            if cfg.get("enabled", True) and cfg.get("type") == "translation":
-                lang = cfg.get("lang", "")
-                if lang:
-                    langs.add(lang)
-        return langs
+        """Return only languages of enabled, explicit extra translation lines."""
+        return extra_target_languages(self._settings.get("lines", []))
 
     def clear(self):
         self._last_insert_time = 0.0

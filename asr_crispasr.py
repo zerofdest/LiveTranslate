@@ -1,4 +1,4 @@
-"""CrispASR Realtime transport for server VAD and commit-only Haas-ja."""
+"""CrispASR Realtime transport for server VAD and commit-only ASR."""
 
 import asyncio
 import base64
@@ -182,7 +182,7 @@ class _CaptureSession:
         if event.get("server_vad") is not True:
             raise ValueError("CrispASR server VAD is disabled. Start it with --vad -vm firered")
         if event.get("partial_transcription") is True:
-            raise ValueError("CrispASR must use the commit-only Haas-ja backend")
+            raise ValueError("CrispASR must use a commit-only ASR backend (partial transcription disabled)")
 
     async def _exchange(self, socket):
         self._sent_samples = 0
@@ -233,7 +233,7 @@ class _CaptureSession:
                 if text:
                     self._engine.on_result(self._generation, text, event.get("processing_ms") or 0)
             else:
-                continue  # Commit-only backends may also emit deltas while decoding.
+                continue  # Ignore all events other than the supported final ASR and VAD events.
             self._wake.set()
 
     def _limit_reached(self):

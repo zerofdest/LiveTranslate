@@ -53,9 +53,9 @@ def t(key: str) -> str:
 # Detect system language on import
 set_lang(_detect_system_lang())
 
-# Shared language list: (code, native_name)
-LANGUAGES = [
-    ("auto", None),  # display name comes from t("asr_lang_auto")
+# ASR and translation selectors use independent catalogs.
+SOURCE_LANGUAGES = (
+    ("auto", None),  # Display name comes from t("asr_lang_auto")
     ("ja", "日本語"),
     ("en", "English"),
     ("zh", "中文"),
@@ -63,29 +63,81 @@ LANGUAGES = [
     ("fr", "Français"),
     ("de", "Deutsch"),
     ("es", "Español"),
-    ("ru", "Русский"),
     ("pt", "Português"),
     ("it", "Italiano"),
     ("nl", "Nederlands"),
     ("pl", "Polski"),
-    ("tr", "Türkçe"),
-    ("ar", "العربية"),
-    ("th", "ไทย"),
-    ("vi", "Tiếng Việt"),
-    ("id", "Bahasa Indonesia"),
-    ("ms", "Bahasa Melayu"),
-    ("hi", "हिन्दी"),
-    ("uk", "Українська"),
-    ("cs", "Čeština"),
-    ("ro", "Română"),
     ("el", "Ελληνικά"),
-    ("hu", "Magyar"),
-    ("sv", "Svenska"),
-    ("da", "Dansk"),
-    ("fi", "Suomi"),
-    ("no", "Norsk"),
-    ("he", "עברית"),
-]
+    ("ar", "العربية"),
+    ("vi", "Tiếng Việt"),
+)
 
-# Common languages shown directly in tray menu (no submenu)
-COMMON_LANG_CODES = {"auto", "ja", "en", "zh", "ko", "fr", "de", "es", "ru"}
+TARGET_LANGUAGES = (
+    ("zh-hans", "简体中文"),
+    ("zh-hant", "繁體中文"),
+    ("en", "English"),
+    ("ja", "日本語"),
+    ("ko", "한국어"),
+    ("fr", "Français"),
+    ("de", "Deutsch"),
+    ("it", "Italiano"),
+    ("es", "Español"),
+    ("pt", "Português"),
+    ("ru", "Русский"),
+    ("pl", "Polski"),
+    ("cs", "Čeština"),
+    ("nl", "Nederlands"),
+    ("uk", "Українська"),
+    ("ar", "العربية"),
+    ("fa", "فارسی"),
+    ("tr", "Türkçe"),
+    ("he", "עברית"),
+    ("hi", "हिन्दी"),
+    ("bn", "বাংলা"),
+    ("ur", "اردو"),
+    ("gu", "ગુજરાતી"),
+    ("ta", "தமிழ்"),
+    ("te", "తెలుగు"),
+    ("mr", "मराठी"),
+    ("vi", "Tiếng Việt"),
+    ("th", "ไทย"),
+    ("ms", "Bahasa Melayu"),
+    ("id", "Bahasa Indonesia"),
+    ("tl", "Filipino"),
+    ("km", "ភាសាខ្មែរ"),
+    ("my", "မြန်မာဘာသာ"),
+)
+
+PLAMO_TARGET_CODES = (
+    "ja", "en", "zh-hans", "zh-hant", "ko", "ar", "de", "es", "fr",
+    "id", "it", "nl", "ru", "th", "vi",
+)
+_TARGET_NAMES = dict(TARGET_LANGUAGES)
+PLAMO_TARGET_LANGUAGES = tuple((code, _TARGET_NAMES[code]) for code in PLAMO_TARGET_CODES)
+DEFAULT_TARGET_LANGUAGE = "zh-hans"
+
+
+def target_languages_for_model(model=None):
+    model = model or {}
+    if model.get("prompt_profile") == "plamo3" or "plamo" in str(model.get("model", "")).lower():
+        return PLAMO_TARGET_LANGUAGES
+    return TARGET_LANGUAGES
+
+
+def source_language_selection(code):
+    """Normalize saved UI selections to the Cohere language catalog."""
+    code = str(code or "").lower().replace("_", "-")
+    code = {"jpn": "ja", "jp": "ja", "eng": "en", "cmn": "zh", "zho": "zh"}.get(code, code)
+    if code not in dict(SOURCE_LANGUAGES):
+        code = code.split("-", 1)[0]
+    return code if code in dict(SOURCE_LANGUAGES) else "auto"
+
+
+def target_language_selection(code, model=None):
+    """Keep a valid UI selection, migrating old Chinese labels if needed."""
+    code = str(code or "").lower().replace("_", "-")
+    code = {
+        "zh": "zh-hans", "zh-cn": "zh-hans", "zh-sg": "zh-hans",
+        "zh-tw": "zh-hant", "zh-tr": "zh-hant", "zh-hk": "zh-hant", "zh-mo": "zh-hant",
+    }.get(code, code)
+    return code if code in dict(target_languages_for_model(model)) else DEFAULT_TARGET_LANGUAGE

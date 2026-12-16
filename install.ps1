@@ -247,6 +247,16 @@ if ($LASTEXITCODE -ne 0) {
 }
 Write-Ok "Dependencies installed"
 
+# Verify dependency consistency before marking the environment as ready.
+Write-Step "Checking installed dependencies..."
+& $Python -m pip check
+if ($LASTEXITCODE -ne 0) {
+    Write-Err "Dependency check failed"
+    if (-not $NoPause) { Read-Host "Press Enter to exit" }
+    exit 1
+}
+Write-Ok "Dependency check passed"
+
 Set-Content -LiteralPath $ReadyMarker -Value $Mode -Encoding ascii
 Write-Ok "Environment is ready"
 

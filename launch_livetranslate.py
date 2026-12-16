@@ -1,0 +1,292 @@
+"""Start LiveTranslate and manage its optional llama-server Terminal tab."""
+
+import argparse
+import json
+import os
+import secrets
+import select
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import psutil
+
+from llama_config import APP_DIR, LOCAL_BACKEND, server_command
+from llama_downloads import PLAMO_MODELS
+from plamo_bridge import PlamoService, make_server, reset_history, prepare_glossary_settings, _atomic_text
+
+
+RESTART_EXIT_CODE = 75
+LAUNCHED_ENV = "LIVETRANSLATE_LAUNCHED"
+SETTINGS_FILE = APP_DIR / "user_settings.json"
+SCRIPT = Path(__file__).resolve()
+
+
+def _saved_command():
+    try:
+        settings = json.loads(SETTINGS_FILE.read_text(encoding="utf-8-sig"))
+        return server_command(settings)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, TypeError, AttributeError, RuntimeError) as error:
+        print(f"[LiveTranslate] Could not read local launch settings: {error}", flush=True)
+        return None
+
+
+def _terminal_tab(terminal, window, title, *args):
+    return [
+        terminal, "-w", window, "new-tab", "-d", str(APP_DIR), "--title", title,
+        "--suppressApplicationTitle", sys.executable, str(SCRIPT), *args,
+    ]
+
+
+def _open_server_tab(terminal, window, app, command):
+    executable, _, model = command[:3]
+    for filename in (executable, model):
+        if not Path(filename).is_file():
+            print(f"[LiveTranslate] File not found: {filename}", flush=True)
+            return None
+
+    token = secrets.token_hex(16)
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(0.2)
+        port = listener.getsockname()[1]
+        tab = subprocess.Popen(
+            _terminal_tab(terminal, window, "llama.cpp", "--server-tab", str(port), token)
+        )
+        deadline = time.monotonic() + 10
+        while app.poll() is None and time.monotonic() < deadline:
+            result = tab.poll()
+            if result is not None and result != 0:
+                raise OSError(f"Windows Terminal exited with code {result}")
+            try:
+                connection, _ = listener.accept()
+            except TimeoutError:
+                continue
+            try:
+                connection.settimeout(1)
+                with connection.makefile("rb") as stream:
+                    authorized = stream.readline(100).strip() == token.encode("ascii")
+                if authorized and app.poll() is None:
+                    connection.sendall((json.dumps(command) + "\n").encode("utf-8"))
+                    return connection
+            except OSError:
+                pass
+            connection.close()
+
+    if app.poll() is None:
+        raise TimeoutError("The llama.cpp terminal tab did not connect")
+    return None
+
+
+def _stop_server_tab(connection):
+    """Wait for the server tab to release its owned process before restarting."""
+    if connection is None:
+        return True
+    identity = None
+    with connection:
+        try:
+            connection.settimeout(8)
+            try:
+                connection.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+            with connection.makefile("rb") as stream:
+                message = stream.readline(128)
+                if message.startswith(b"started "):
+                    _, pid, created = message.split()
+                    identity = int(pid), float(created)
+                    message = stream.readline(128)
+                if message == b"stopped\n":
+                    return True
+        except (OSError, ValueError):
+            pass
+
+    if identity is None:
+        return False
+    pid, created = identity
+    try:
+        process = psutil.Process(pid)
+        if process.create_time() == created:
+            process.wait(timeout=2)
+    except psutil.NoSuchProcess:
+        pass
+    except psutil.Error:
+        return False
+    return True
+
+
+def _stop_server(process):
+    if process.poll() is not None:
+        return
+    if os.name == "nt":
+        try:
+            process.send_signal(signal.CTRL_BREAK_EVENT)
+            process.wait(timeout=3)
+            return
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    process.kill()
+    process.wait(timeout=4)
+
+
+def _is_plamo_command(command):
+    return command is not None and Path(command[2]).name in PLAMO_MODELS
+
+
+def _prepare_plamo_gateway(command):
+    """Keep the UI port for /translate; move llama-server to loopback only."""
+    command = command.copy()
+    public_port = int(command[command.index("--port") + 1])
+    # Reserve the public port before picking the private inference port.
+    service = PlamoService(0, Path(command[2]).name)
+    gateway = make_server(public_port, service)
+    try:
+        with socket.create_server(("127.0.0.1", 0)) as internal:
+            backend_port = internal.getsockname()[1]
+        service.backend_port = backend_port
+        command[command.index("--port") + 1] = str(backend_port)
+        command[command.index("--host") + 1] = "127.0.0.1"
+        # Give the raw completion API an explicit model identity.
+        command.extend(("--alias", service.model))
+        # PFML3 already contains its explicit BOS. Disable a second automatic
+        # BOS on this private llama-server only, without modifying the GGUF.
+        command.extend(("--override-kv", "tokenizer.ggml.add_bos_token=bool:false"))
+        return command, gateway
+    except BaseException:
+        gateway.server_close()
+        raise
+
+
+def _run_server_tab(port, token):
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as connection:
+        connection.sendall((token + "\n").encode("ascii"))
+        with connection.makefile("rb") as stream:
+            line = stream.readline(65536)
+        if not line:
+            return 0
+        command = json.loads(line)
+        connection.settimeout(None)
+        process = None
+        result = None
+        gateway = gateway_thread = None
+        try:
+            if _is_plamo_command(command):
+                command, gateway = _prepare_plamo_gateway(command)
+                print(f"[PLaMo] Gateway: http://127.0.0.1:{gateway.server_port}/translate; "
+                      f"backend: 127.0.0.1:{gateway.service.backend_port}", flush=True)
+            print(f"[llama.cpp] Starting {Path(command[2]).name}", flush=True)
+            process = subprocess.Popen(
+                command, cwd=Path(command[0]).parent,
+                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+            )
+            if gateway is not None:
+                gateway_thread = threading.Thread(target=gateway.serve_forever, daemon=True)
+                gateway_thread.start()
+            try:
+                created = psutil.Process(process.pid).create_time()
+            except psutil.NoSuchProcess:
+                pass
+            else:
+                connection.sendall(f"started {process.pid} {created}\n".encode("ascii"))
+            while process.poll() is None:
+                readable, _, _ = select.select([connection], [], [], 0.2)
+                if readable and not connection.recv(1):
+                    break
+            result = process.poll()
+        finally:
+            if gateway is not None:
+                if gateway_thread is not None:
+                    gateway.shutdown()
+                    gateway_thread.join()
+                gateway.server_close()
+            if process is not None:
+                _stop_server(process)
+            try:
+                connection.sendall(b"stopped\n")
+            except OSError:
+                pass
+    return result or 0
+
+
+def _launch(window):
+    terminal = shutil.which("wt.exe")
+    while True:
+        command = _saved_command()
+        if command is not None and not window and terminal:
+            name = f"LiveTranslate-{secrets.token_hex(6)}"
+            return subprocess.call(_terminal_tab(terminal, name, "LiveTranslate", "--window", name))
+        if command is not None and not terminal:
+            print("[LiveTranslate] Windows Terminal (wt.exe) is needed to open the llama.cpp tab.", flush=True)
+
+        if _is_plamo_command(command):
+            settings = json.loads(SETTINGS_FILE.read_text(encoding="utf-8-sig"))
+            local = settings.get(LOCAL_BACKEND) or {}
+            # Upgrade paths saved by the old per-request implementation once,
+            # before starting either the UI or the gateway.
+            if local.get("glossary_path") and not local.get("glossary_revision"):
+                error = prepare_glossary_settings(local, dict(local))
+                if error:
+                    print(f"[PLaMo] Glossary error: {error}; translating without glossary.", flush=True)
+                _atomic_text(SETTINGS_FILE, json.dumps(settings, ensure_ascii=False, indent=2))
+            reset_history(local.get("context_turns", 3))
+
+        connection = None
+        env = {**os.environ, LAUNCHED_ENV: "1"}
+        app = subprocess.Popen([sys.executable, str(APP_DIR / "main.py")], cwd=APP_DIR, env=env)
+        try:
+            if command is not None and window and terminal:
+                try:
+                    connection = _open_server_tab(terminal, window, app, command)
+                except OSError as error:
+                    print(f"[LiveTranslate] Could not open the llama.cpp tab: {error}", flush=True)
+            result = app.wait()
+        except KeyboardInterrupt:
+            result = app.wait()
+        finally:
+            stopped = _stop_server_tab(connection)
+        if not stopped:
+            print("[LiveTranslate] Could not confirm that llama-server.exe exited.", flush=True)
+            if result == RESTART_EXIT_CODE:
+                return 1
+        if result != RESTART_EXIT_CODE:
+            return result
+        print("[LiveTranslate] Restarting...", flush=True)
+
+
+def restart_after_exit():
+    """Support restarting main.py when it was launched without start.bat."""
+    subprocess.Popen(
+        [sys.executable, str(SCRIPT), "--wait-for", str(os.getpid())],
+        cwd=APP_DIR,
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--window")
+    mode.add_argument("--server-tab", nargs=2, metavar=("PORT", "TOKEN"))
+    mode.add_argument("--wait-for", type=int, metavar="PID")
+    args = parser.parse_args()
+    try:
+        if args.server_tab:
+            return _run_server_tab(int(args.server_tab[0]), args.server_tab[1])
+        if args.wait_for:
+            try:
+                psutil.Process(args.wait_for).wait()
+            except psutil.NoSuchProcess:
+                pass
+        return _launch(args.window)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"[LiveTranslate] {error}", file=sys.stderr, flush=True)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

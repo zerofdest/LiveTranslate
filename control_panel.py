@@ -33,8 +33,18 @@ from dialogs import (
     make_scroll_area,
 )
 from asr_crispasr import DEFAULT_CRISPASR_URL
-from i18n import t, LANGUAGES, UI_LANGUAGES, get_lang
+from i18n import (
+    t, SOURCE_LANGUAGES, TARGET_LANGUAGES, UI_LANGUAGES, get_lang,
+    source_language_selection, target_language_selection,
+)
 from subtitle_settings import SubtitleSettingsWidget
+from subtitle_window import DEFAULT_SUBTITLE_WIN_SETTINGS, _merge_settings
+from llama_config import LOCAL_BACKEND, server_command, local_model_config
+from llama_downloads import PLAMO_MODELS
+from translator import (OPENAI_PROFILE, PLAMO_PROFILE, HYMT_PROFILE,
+                        PROMPT_DEFAULTS, PROMPT_PRESETS, translation_prompts, translation_extra_body)
+from translation_local_settings import LocalTranslationSettings
+from plamo_bridge import prepare_glossary_settings
 
 log = logging.getLogger("LiveTranslate.Panel")
 
@@ -44,7 +54,7 @@ SETTINGS_FILE = Path(__file__).parent / "user_settings.json"
 def _load_saved_settings() -> dict | None:
     try:
         if SETTINGS_FILE.exists():
-            data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+            data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8-sig"))
             if not isinstance(data, dict):
                 raise ValueError("Settings must be a JSON object")
             log.info(f"Loaded saved settings from {SETTINGS_FILE}")
@@ -54,7 +64,7 @@ def _load_saved_settings() -> dict | None:
     return None
 
 
-def _save_settings(settings: dict):
+def _save_settings(settings: dict) -> bool:
     try:
         tmp = SETTINGS_FILE.with_suffix(".tmp")
         tmp.write_text(
@@ -62,8 +72,23 @@ def _save_settings(settings: dict):
         )
         tmp.replace(SETTINGS_FILE)
         log.info(f"Settings saved to {SETTINGS_FILE}")
+        return True
     except Exception as e:
         log.warning(f"Failed to save settings: {e}")
+        return False
+
+
+def _remove_legacy_stream_options(settings):
+    """Discard obsolete model output options during settings migration."""
+    for model in settings.get("models", []):
+        if isinstance(model, dict):
+            model.pop("streaming", None)
+            if isinstance(model.get("extra_body"), dict):
+                body = translation_extra_body(model["extra_body"])
+                if body:
+                    model["extra_body"] = body
+                else:
+                    model.pop("extra_body", None)
 
 
 class ControlPanel(QWidget):
@@ -75,6 +100,7 @@ class ControlPanel(QWidget):
     subtitle_settings_changed = pyqtSignal(dict)
     _bench_result = pyqtSignal(str)
     reset_positions = pyqtSignal()
+    restart_requested = pyqtSignal()
 
     def __init__(self, config, saved_settings=None):
         super().__init__()
@@ -84,6 +110,12 @@ class ControlPanel(QWidget):
         self.resize(520, min(650, available_screen_height(self)))
 
         self._current_settings = saved_settings if saved_settings is not None else (_load_saved_settings() or {})
+        self._startup_server_command = server_command(self._current_settings)
+        self._startup_ui_lang = get_lang()
+        self._current_settings["translation_prompts"] = translation_prompts(self._current_settings)
+        self._current_settings.pop("system_prompt", None)
+        _remove_legacy_stream_options(self._current_settings)
+        self._dirty_prompt_profiles = set()
 
         if "models" not in self._current_settings:
             tc = config["translation"]
@@ -93,10 +125,15 @@ class ControlPanel(QWidget):
                     "api_base": tc["api_base"],
                     "api_key": tc["api_key"],
                     "model": tc["model"],
+                    "context_turns": tc.get("context_window", 0),
                 }
             ]
             self._current_settings["active_model"] = 0
 
+        self._current_settings["target_language"] = target_language_selection(
+            self._current_settings.get("target_language", config["translation"]["target_language"]),
+            self.get_active_model(),
+        )
         layout = QVBoxLayout(self)
         tabs = QTabWidget()
 
@@ -111,6 +148,12 @@ class ControlPanel(QWidget):
         tabs.addTab(self._create_changelog_tab(), t("tab_changelog"))
 
         layout.addWidget(tabs)
+        footer = QHBoxLayout()
+        footer.addStretch()
+        self._confirm_button = QPushButton(t("settings_confirm"))
+        self._confirm_button.clicked.connect(self._confirm_settings)
+        footer.addWidget(self._confirm_button)
+        layout.addLayout(footer)
 
         self._bench_result.connect(self._on_bench_result)
 
@@ -139,11 +182,11 @@ class ControlPanel(QWidget):
         asr_layout.setColumnMinimumWidth(1, 180)
 
         self._asr_lang = QComboBox()
-        for code, native in LANGUAGES:
+        for code, native in SOURCE_LANGUAGES:
             label = t("asr_lang_auto") if code == "auto" else native
             self._asr_lang.addItem(f"{code} - {label}", code)
         lang = s.get("asr_language", self._config["asr"].get("language", "auto"))
-        idx = self._asr_lang.findData(lang)
+        idx = self._asr_lang.findData(source_language_selection(lang))
         if idx >= 0:
             self._asr_lang.setCurrentIndex(idx)
         asr_layout.addWidget(QLabel(t("label_language_hint")), 0, 0)
@@ -205,7 +248,6 @@ class ControlPanel(QWidget):
         self._ui_lang_combo.setCurrentIndex(max(0, index))
         asr_layout.addWidget(QLabel(t("label_ui_lang")), 3, 0)
         asr_layout.addWidget(self._ui_lang_combo, 3, 1)
-        self._ui_lang_combo.currentIndexChanged.connect(self._on_ui_lang_changed)
 
         layout.addWidget(asr_group)
 
@@ -242,6 +284,18 @@ class ControlPanel(QWidget):
         layout = QVBoxLayout(widget)
         s = self._current_settings
 
+        backend_row = QHBoxLayout()
+        backend_label = QLabel(t("translation_backend"))
+        self._translation_backend = QComboBox()
+        self._translation_backend.addItem(t("translation_openai"), "openai_compatible")
+        self._translation_backend.addItem(t("translation_llama_local"), LOCAL_BACKEND)
+        backend = self._translation_backend.findData(s.get("translation_backend"))
+        self._translation_backend.setCurrentIndex(max(0, backend))
+        backend_label.setBuddy(self._translation_backend)
+        backend_row.addWidget(backend_label)
+        backend_row.addWidget(self._translation_backend, 1)
+        layout.addLayout(backend_row)
+
         models_group = QGroupBox(t("group_model_configs"))
         models_layout = QVBoxLayout(models_group)
 
@@ -267,46 +321,47 @@ class ControlPanel(QWidget):
         models_layout.addLayout(btn_row)
         layout.addWidget(models_group)
 
-        prompt_group = QGroupBox(t("group_system_prompt"))
-        prompt_layout = QVBoxLayout(prompt_group)
+        self._local_translation = LocalTranslationSettings(s.get(LOCAL_BACKEND) or {})
+        self._local_translation.confirmation_checked.connect(self._local_confirmation_checked)
+        self._local_translation.glossary_update_requested.connect(self._update_glossary)
+        layout.addWidget(self._local_translation)
 
-        from translator import DEFAULT_PROMPT, PROMPT_PRESETS
-
-        # Preset selector
-        preset_row = QHBoxLayout()
+        self._prompt_group = QGroupBox()
+        prompt_layout = QVBoxLayout(self._prompt_group)
+        self._prompt_preset_row = QWidget()
+        preset_row = QHBoxLayout(self._prompt_preset_row)
+        preset_row.setContentsMargins(0, 0, 0, 0)
         preset_row.addWidget(QLabel(t("label_prompt_preset")))
         self._prompt_preset = QComboBox()
-        self._prompt_preset.addItem(t("prompt_daily"), "daily")
-        self._prompt_preset.addItem(t("prompt_esports"), "esports")
-        self._prompt_preset.addItem(t("prompt_anime"), "anime")
-        self._prompt_preset.addItem(t("prompt_webid"), "webid")
-        self._prompt_preset.addItem(t("prompt_custom"), "custom")
-
-        current_prompt = s.get("system_prompt", DEFAULT_PROMPT)
-        preset_idx = 4  # default to custom
-        for i, key in enumerate(["daily", "esports", "anime", "webid"]):
-            if current_prompt.strip() == PROMPT_PRESETS[key].strip():
-                preset_idx = i
-                break
-        if current_prompt.strip() == DEFAULT_PROMPT.strip():
-            preset_idx = 0
-        self._prompt_preset.setCurrentIndex(preset_idx)
+        for key in ("daily", "esports", "anime", "webid", "custom"):
+            self._prompt_preset.addItem(t(f"prompt_{key}"), key)
         self._prompt_preset.currentIndexChanged.connect(self._on_prompt_preset_changed)
         preset_row.addWidget(self._prompt_preset, 1)
-        prompt_layout.addLayout(preset_row)
-
-        # Prompt text editor
+        prompt_layout.addWidget(self._prompt_preset_row)
         self._prompt_edit = QTextEdit()
         self._prompt_edit.setFont(QFont("Consolas", 9))
         self._prompt_edit.setMaximumHeight(100)
-        self._prompt_edit.setPlainText(current_prompt)
+        prompt_layout.addWidget(self._prompt_edit)
+        restore = QPushButton(t("btn_restore_default"))
+        restore.clicked.connect(self._restore_prompt_default)
+        prompt_layout.addWidget(restore)
         self._prompt_debounce = QTimer()
         self._prompt_debounce.setSingleShot(True)
         self._prompt_debounce.setInterval(600)
         self._prompt_debounce.timeout.connect(self._apply_prompt)
-        self._prompt_edit.textChanged.connect(self._prompt_debounce.start)
-        prompt_layout.addWidget(self._prompt_edit)
-        layout.addWidget(prompt_group)
+        self._prompt_profile = None
+        self._prompt_edit.textChanged.connect(self._on_prompt_text_changed)
+        layout.addWidget(self._prompt_group)
+
+        def show_translation_backend():
+            local = self._translation_backend.currentData() == LOCAL_BACKEND
+            models_group.setVisible(not local)
+            self._local_translation.setVisible(local)
+            self._show_prompt_profile()
+
+        self._translation_backend.currentIndexChanged.connect(show_translation_backend)
+        self._local_translation.model_changed.connect(self._show_prompt_profile)
+        show_translation_backend()
 
         net_group = QGroupBox(t("group_network"))
         net_layout = QGridLayout(net_group)
@@ -645,8 +700,14 @@ class ControlPanel(QWidget):
     # ── Subtitle Tab ──
 
     def _create_subtitle_tab(self):
-        subtitle_settings = self._current_settings.get("subtitle_mode") or {}
-        self._subtitle_widget = SubtitleSettingsWidget(subtitle_settings)
+        subtitle_settings = _merge_settings(
+            DEFAULT_SUBTITLE_WIN_SETTINGS, self._current_settings.get("subtitle_mode"),
+        )
+        self._current_settings["subtitle_mode"] = subtitle_settings
+        self._subtitle_widget = SubtitleSettingsWidget(
+            subtitle_settings, model_provider=self.get_active_model,
+            target_language=self._current_settings["target_language"],
+        )
         self._subtitle_widget.settings_changed.connect(self._on_subtitle_settings_changed)
         return self._subtitle_widget
 
@@ -656,8 +717,12 @@ class ControlPanel(QWidget):
         self.subtitle_settings_changed.emit(s)
 
     def update_subtitle_settings(self, s):
+        s = _merge_settings(DEFAULT_SUBTITLE_WIN_SETTINGS, s)
         self._current_settings["subtitle_mode"] = s
         self._subtitle_widget.update_settings(s)
+
+    def update_subtitle_target_language(self, lang):
+        self._subtitle_widget.set_target_language(lang)
 
     # ── Benchmark Tab ──
 
@@ -673,7 +738,7 @@ class ControlPanel(QWidget):
         ctrl_row.addWidget(self._bench_lang)
         ctrl_row.addWidget(QLabel(t("target_label")))
         self._bench_target = QComboBox()
-        self._bench_target.addItems(["zh", "en", "ja", "ko", "fr", "de", "es", "ru"])
+        self._bench_target.addItems([code for code, _ in TARGET_LANGUAGES])
         ctrl_row.addWidget(self._bench_target)
         ctrl_row.addStretch()
         self._bench_btn = QPushButton(t("btn_test_all"))
@@ -759,7 +824,10 @@ class ControlPanel(QWidget):
     def _emit_models_list_changed(self):
         models = self._current_settings.get("models", [])
         active_idx = self._current_settings.get("active_model", 0)
-        self.models_list_changed.emit(models, active_idx)
+        if self._current_settings.get("translation_backend") == LOCAL_BACKEND:
+            self.models_list_changed.emit([local_model_config(self._current_settings)], 0)
+        else:
+            self.models_list_changed.emit(models, active_idx)
 
     def _add_model(self):
         dlg = ModelEditDialog(self)
@@ -786,7 +854,7 @@ class ControlPanel(QWidget):
                 self._emit_models_list_changed()
                 # Re-apply if editing the active model
                 active = self._current_settings.get("active_model", 0)
-                if row == active:
+                if row == active and self._current_settings.get("translation_backend") != LOCAL_BACKEND:
                     self.model_changed.emit(data)
 
     def _dup_model(self):
@@ -835,15 +903,16 @@ class ControlPanel(QWidget):
         self._bench_btn.setText(t("testing"))
         self._bench_output.clear()
 
-        from translator import DEFAULT_PROMPT, LANGUAGE_DISPLAY
+        from translator import LANGUAGE_DISPLAY
 
         src = LANGUAGE_DISPLAY.get(source_lang, source_lang)
         tgt = LANGUAGE_DISPLAY.get(target_lang, target_lang)
-        prompt = self._current_settings.get("system_prompt", DEFAULT_PROMPT)
+        prompt = self._current_settings["translation_prompts"][OPENAI_PROFILE]
         try:
             prompt = prompt.format(source_lang=src, target_lang=tgt)
-        except (KeyError, IndexError):
-            pass
+        except (KeyError, IndexError, ValueError) as e:
+            log.warning(f"Bad benchmark prompt template, falling back to profile default: {e}")
+            prompt = PROMPT_DEFAULTS[OPENAI_PROFILE].format(source_lang=src, target_lang=tgt)
 
         run_benchmark(
             models, source_lang, target_lang, timeout_s, prompt, self._bench_result.emit
@@ -858,16 +927,6 @@ class ControlPanel(QWidget):
 
     # ── Shared logic ──
 
-    def _on_ui_lang_changed(self, index):
-        lang = self._ui_lang_combo.itemData(index)
-        if lang not in dict(UI_LANGUAGES):
-            return
-        self._current_settings["ui_lang"] = lang
-        _save_settings(self._current_settings)
-        # Keep the active locale until restart to avoid mixed-language widgets.
-        if lang != get_lang():
-            QMessageBox.information(self, "LiveTranslate", t("ui_lang_restart"))
-
     def _auto_save(self):
         self._save_timer.start()
 
@@ -875,34 +934,128 @@ class ControlPanel(QWidget):
         self._apply_settings()
         _save_settings(self._current_settings)
 
-    def _on_prompt_preset_changed(self, index):
-        from translator import DEFAULT_PROMPT, PROMPT_PRESETS
-        key = self._prompt_preset.itemData(index)
-        if key == "custom":
+    def _confirm_settings(self):
+        if self._translation_backend.currentData() == LOCAL_BACKEND:
+            self._confirm_button.setEnabled(False)
+            self._local_translation.check_for_confirmation()
+        else:
+            self._commit_confirmed_settings()
+
+    def _local_confirmation_checked(self, ready):
+        self._confirm_button.setEnabled(True)
+        if ready and self._translation_backend.currentData() == LOCAL_BACKEND:
+            self._commit_confirmed_settings()
+
+    def _update_glossary(self, path):
+        """Commit only glossary settings; never restart the local model."""
+        previous = self._current_settings.get(LOCAL_BACKEND) or {}
+        local = {**previous, "glossary_path": path}
+        error = prepare_glossary_settings(local, previous, force=True)
+        proposed = {**self._current_settings, LOCAL_BACKEND: local}
+        if not _save_settings(proposed):
+            QMessageBox.warning(self, self.windowTitle(), t("settings_save_failed"))
             return
-        prompt = PROMPT_PRESETS.get(key, DEFAULT_PROMPT)
-        self._prompt_edit.setPlainText(prompt)
-        self._apply_prompt()
+
+        self._current_settings.update(proposed)
+        if error:
+            QMessageBox.warning(self, "Glossary error",
+                                f"{error}\nTranslation will continue without glossary.")
+        elif local["glossary_enabled"]:
+            QMessageBox.information(self, "Glossary updated",
+                                    "Glossary validated and JSON regenerated.")
+        else:
+            QMessageBox.information(self, "Glossary updated",
+                                    "Glossary is disabled (empty path or no entries).")
+
+    def _commit_confirmed_settings(self):
+        self._save_timer.stop()
+        if self._prompt_debounce.isActive():
+            self._prompt_debounce.stop()
+            self._apply_prompt()
+        self._apply_settings()
+        proposed = {
+            **self._current_settings,
+            "translation_backend": self._translation_backend.currentData(),
+            "ui_lang": self._ui_lang_combo.currentData() or self._startup_ui_lang,
+            LOCAL_BACKEND: self._local_translation.get_settings(),
+        }
+        glossary_error = prepare_glossary_settings(
+            proposed[LOCAL_BACKEND], self._current_settings.get(LOCAL_BACKEND) or {})
+        if glossary_error:
+            QMessageBox.warning(self, "Glossary error",
+                                f"{glossary_error}\nTranslation will continue without glossary.")
+        if not _save_settings(proposed):
+            QMessageBox.warning(self, self.windowTitle(), t("settings_save_failed"))
+            return
+
+        previous_model = self.get_active_model()
+        self._current_settings.update(proposed)
+        if (
+            server_command(proposed) != self._startup_server_command
+            or proposed["ui_lang"] != self._startup_ui_lang
+        ):
+            self.restart_requested.emit()
+        else:
+            active = self.get_active_model()
+            if active and active != previous_model:
+                self.model_changed.emit(active)
+            self.hide()
+
+    def _show_prompt_profile(self):
+        if self._translation_backend.currentData() == LOCAL_BACKEND:
+            profile = PLAMO_PROFILE if self._local_translation.selected_model() in PLAMO_MODELS else HYMT_PROFILE
+        else:
+            profile = OPENAI_PROFILE
+        if profile == self._prompt_profile:
+            return
+        self._prompt_profile = profile
+        titles = {OPENAI_PROFILE: "OpenAI Compatible API", PLAMO_PROFILE: "PLaMo 3", HYMT_PROFILE: "Hy-MT3"}
+        title_key = {OPENAI_PROFILE: "group_system_prompt", PLAMO_PROFILE: "group_plamo_prompt", HYMT_PROFILE: "group_hymt_prompt"}[profile]
+        self._prompt_group.setTitle(f"{titles[profile]} — {t(title_key)}")
+        self._prompt_preset_row.setVisible(profile == OPENAI_PROFILE)
+        self._prompt_edit.blockSignals(True)
+        self._prompt_edit.setPlainText(self._current_settings["translation_prompts"][profile])
+        self._prompt_edit.blockSignals(False)
+        self._sync_prompt_preset()
+
+    def _sync_prompt_preset(self):
+        if self._prompt_profile != OPENAI_PROFILE:
+            return
+        text = self._prompt_edit.toPlainText().strip()
+        key = next((key for key, value in PROMPT_PRESETS.items() if text == value.strip()), "custom")
+        self._prompt_preset.blockSignals(True)
+        self._prompt_preset.setCurrentIndex(self._prompt_preset.findData(key))
+        self._prompt_preset.blockSignals(False)
+
+    def _restore_prompt_default(self):
+        self._prompt_edit.setPlainText(PROMPT_DEFAULTS[self._prompt_profile])
+
+    def _on_prompt_preset_changed(self, index):
+        if self._prompt_profile != OPENAI_PROFILE:
+            return
+        key = self._prompt_preset.itemData(index)
+        if key in PROMPT_PRESETS:
+            self._prompt_edit.setPlainText(PROMPT_PRESETS[key])
+
+    def _on_prompt_text_changed(self):
+        profile = self._prompt_profile
+        if profile is None:
+            return
+        # Save in memory immediately so a backend/model switch cannot lose edits.
+        self._current_settings["translation_prompts"][profile] = self._prompt_edit.toPlainText()
+        self._dirty_prompt_profiles.add(profile)
+        self._sync_prompt_preset()
+        self._prompt_debounce.start()
 
     def _apply_prompt(self):
-        text = self._prompt_edit.toPlainText().strip()
-        if text:
-            self._current_settings["system_prompt"] = text
-            active = self.get_active_model()
-            if active:
-                self.model_changed.emit(active)
-            _save_settings(self._current_settings)
-            log.info("System prompt updated")
-            # Update preset combo to reflect current state
-            from translator import PROMPT_PRESETS
-            self._prompt_preset.blockSignals(True)
-            matched = 4  # custom
-            for i, key in enumerate(["daily", "esports", "anime", "webid"]):
-                if text.strip() == PROMPT_PRESETS[key].strip():
-                    matched = i
-                    break
-            self._prompt_preset.setCurrentIndex(matched)
-            self._prompt_preset.blockSignals(False)
+        if not self._dirty_prompt_profiles:
+            return
+        active = self.get_active_model()
+        if active and active.get("prompt_profile", OPENAI_PROFILE) in self._dirty_prompt_profiles:
+            self.model_changed.emit(active)
+        self._dirty_prompt_profiles.clear()
+        _save_settings(self._current_settings)
+        log.info("Translation prompts updated")
 
     def _apply_settings(self):
         self._current_settings["asr_language"] = self._get_asr_lang_code()
@@ -924,9 +1077,6 @@ class ControlPanel(QWidget):
         else:
             self._current_settings["mic_device"] = self._mic_device.currentText()
         self._current_settings["max_speech_duration"] = round(self._max_speech.value(), 2)
-        prompt_text = self._prompt_edit.toPlainText().strip()
-        if prompt_text:
-            self._current_settings["system_prompt"] = prompt_text
         self._current_settings["timeout"] = self._timeout_spin.value()
         if hasattr(self, "_auto_save_transcript_cb"):
             self._current_settings["auto_save_transcript"] = (
@@ -937,7 +1087,7 @@ class ControlPanel(QWidget):
         safe = {
             k: v
             for k, v in self._current_settings.items()
-            if k not in ("models", "system_prompt")
+            if k not in ("models", "system_prompt", "translation_prompts")
         }
         log.info(f"Settings applied: {safe}")
         self.settings_changed.emit(dict(self._current_settings))
@@ -946,6 +1096,8 @@ class ControlPanel(QWidget):
         return dict(self._current_settings)
 
     def get_active_model(self) -> dict | None:
+        if self._current_settings.get("translation_backend") == LOCAL_BACKEND:
+            return local_model_config(self._current_settings)
         models = self._current_settings.get("models", [])
         idx = self._current_settings.get("active_model", 0)
         if 0 <= idx < len(models):

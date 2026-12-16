@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
 )
 
 from i18n import t
+from translator import translation_extra_body
 
 
 
@@ -105,9 +106,6 @@ class ModelEditDialog(QDialog):
         for style_key in ("auto", "deepseek", "qwen", "vllm", "openai", "off"):
             self._thinking_style.addItem(t(f"thinking_style_{style_key}"), style_key)
         self._thinking_style.setToolTip(t("thinking_style_hint"))
-        self._streaming = QCheckBox(t("streaming"))
-        self._streaming.setToolTip(t("streaming_hint"))
-        self._streaming.setChecked(True)
         self._json_response = QCheckBox(t("json_response"))
         self._json_response.setToolTip(t("json_response_hint"))
         self._context_turns = QSpinBox()
@@ -142,7 +140,6 @@ class ModelEditDialog(QDialog):
         layout.addRow(t("label_pricing"), price_row)
         layout.addRow(t("label_context_turns"), self._context_turns)
         layout.addRow(t("label_thinking"), self._thinking_style)
-        layout.addRow("", self._streaming)
         layout.addRow("", self._json_response)
         layout.addRow("", self._no_system_role)
 
@@ -234,7 +231,6 @@ class ModelEditDialog(QDialog):
             style_idx = self._thinking_style.findData(style)
             if style_idx >= 0:
                 self._thinking_style.setCurrentIndex(style_idx)
-            self._streaming.setChecked(model_data.get("streaming", True))
             self._json_response.setChecked(model_data.get("json_response", False))
             self._context_turns.setValue(model_data.get("context_turns", 0))
             self._input_price.setValue(model_data.get("input_price", 0))
@@ -252,7 +248,7 @@ class ModelEditDialog(QDialog):
             if extra_body:
                 try:
                     self._adv_extra_body.setPlainText(
-                        json.dumps(extra_body, ensure_ascii=False, indent=2)
+                        json.dumps(translation_extra_body(extra_body), ensure_ascii=False, indent=2)
                     )
                 except (TypeError, ValueError):
                     pass
@@ -292,7 +288,7 @@ class ModelEditDialog(QDialog):
             return False, f"{e}"
         if not isinstance(data, dict):
             return False, "extra_body must be a JSON object"
-        return True, data
+        return True, translation_extra_body(data)
 
     def _on_accept(self):
         ok, _ = self._parse_extra_body()
@@ -323,12 +319,10 @@ class ModelEditDialog(QDialog):
         thinking_style = self._thinking_style.currentData()
         if thinking_style != "auto":
             result["thinking_style"] = thinking_style
-        if not self._streaming.isChecked():
-            result["streaming"] = False
         if self._json_response.isChecked():
             result["json_response"] = True
-        if self._context_turns.value() > 0:
-            result["context_turns"] = self._context_turns.value()
+        # Persist zero explicitly; it means disabled, not "use a default".
+        result["context_turns"] = self._context_turns.value()
         if self._input_price.value() > 0:
             result["input_price"] = self._input_price.value()
         if self._output_price.value() > 0:

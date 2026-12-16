@@ -8,9 +8,9 @@ __pycache__/
 .tmp/
 models/
 logs/
-docs/
 transcripts/
 user_settings.json
+1.bat
 
 # IDE
 .vscode/

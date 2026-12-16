@@ -2,7 +2,10 @@ import ctypes
 import os
 
 import psutil
-from i18n import t, LANGUAGES
+from i18n import (
+    t, SOURCE_LANGUAGES, TARGET_LANGUAGES, DEFAULT_TARGET_LANGUAGE,
+    source_language_selection, target_language_selection, target_languages_for_model,
+)
 from PyQt6.QtCore import QPoint, QPropertyAnimation, QEasingCurve, QSize, Qt, QTimer, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QCursor, QFont
 from PyQt6.QtWidgets import (
@@ -253,35 +256,9 @@ class ChatMessage(QWidget):
             f'<span style="color:#8b8; font-size:9pt;">ASR {self._asr_ms:.0f}ms</span>'
         )
 
-    def update_streaming(self, partial_text: str):
-        """Update translation label with partial streaming text (throttled)."""
-        self._pending_streaming = partial_text
-        if not hasattr(self, "_streaming_timer"):
-            self._streaming_timer = QTimer()
-            self._streaming_timer.setSingleShot(True)
-            self._streaming_timer.setInterval(50)
-            self._streaming_timer.timeout.connect(self._flush_streaming)
-        if not self._streaming_timer.isActive():
-            self._flush_streaming()
-            self._streaming_timer.start()
-
-    def _flush_streaming(self):
-        text = getattr(self, "_pending_streaming", None)
-        if text is None:
-            return
-        self._pending_streaming = None
-        s = self._current_style
-        self._trans_label.setText(
-            f'<span style="color:{s["translation_color"]};">&gt; {_escape(text)}</span>'
-        )
-
     def set_translation(self, translated: str, translate_ms: float):
         self._translated = translated or ""
         self._translate_ms = translate_ms
-        # Stop streaming throttle if active
-        if hasattr(self, "_streaming_timer"):
-            self._streaming_timer.stop()
-            self._pending_streaming = None
         s = self._current_style
         if translated:
             if self._compact_mode or translate_ms <= 0:
@@ -755,7 +732,7 @@ class DragHandle(QWidget):
         self._model_combo.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
         )
-        self._model_combo.currentIndexChanged.connect(self.model_changed.emit)
+        self._model_combo.currentIndexChanged.connect(self._on_model_index_changed)
         row2b.addWidget(self._model_combo, 3)
 
         src_lbl = QLabel(t("source_label"))
@@ -770,7 +747,7 @@ class DragHandle(QWidget):
         self._source_lang.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
         )
-        for code, native in LANGUAGES:
+        for code, native in SOURCE_LANGUAGES:
             label = t("asr_lang_auto") if code == "auto" else native
             self._source_lang.addItem(f"{code} - {label}", code)
         self._source_lang.currentIndexChanged.connect(
@@ -792,13 +769,13 @@ class DragHandle(QWidget):
         self._target_lang.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
         )
-        for code, native in LANGUAGES:
-            if code == "auto":
-                continue
-            self._target_lang.addItem(f"{code} - {native}", code)
+        self._target_model = None
+        self._target_catalog = TARGET_LANGUAGES
+        for code, name in self._target_catalog:
+            self._target_lang.addItem(f"{code} - {name}", code)
         self._target_lang.currentIndexChanged.connect(
             lambda idx: self.target_language_changed.emit(
-                self._target_lang.currentData() or "zh"
+                self._target_lang.currentData() or DEFAULT_TARGET_LANGUAGE
             )
         )
         row2b.addWidget(self._target_lang, 2)
@@ -818,27 +795,49 @@ class DragHandle(QWidget):
     ).replace("color: #aaa", "color: #ddb")
 
     def set_target_language(self, lang: str):
-        idx = self._target_lang.findData(lang)
+        idx = self._target_lang.findData(target_language_selection(lang, self._target_model))
         if idx >= 0:
             self._target_lang.blockSignals(True)
             self._target_lang.setCurrentIndex(idx)
             self._target_lang.blockSignals(False)
 
     def set_source_language(self, lang: str):
-        idx = self._source_lang.findData(lang)
+        idx = self._source_lang.findData(source_language_selection(lang))
         if idx >= 0:
             self._source_lang.blockSignals(True)
             self._source_lang.setCurrentIndex(idx)
             self._source_lang.blockSignals(False)
 
+    def set_target_model(self, model):
+        previous = self._target_lang.currentData()
+        self._target_model = model
+        catalog = target_languages_for_model(model)
+        if catalog == self._target_catalog:
+            return
+        self._target_catalog = catalog
+        selected = target_language_selection(previous, model)
+        blocked = self._target_lang.blockSignals(True)
+        self._target_lang.clear()
+        for code, name in catalog:
+            self._target_lang.addItem(f"{code} - {name}", code)
+        self._target_lang.setCurrentIndex(self._target_lang.findData(selected))
+        self._target_lang.blockSignals(blocked)
+        if selected != previous:
+            self.target_language_changed.emit(selected)
+
+    def _on_model_index_changed(self, index):
+        self.set_target_model(self._model_combo.currentData())
+        self.model_changed.emit(index)
+
     def set_models(self, models: list, active_index: int = 0):
         self._model_combo.blockSignals(True)
         self._model_combo.clear()
         for m in models:
-            self._model_combo.addItem(m.get("name", m.get("model", "?")))
+            self._model_combo.addItem(m.get("name", m.get("model", "?")), m)
         if 0 <= active_index < self._model_combo.count():
             self._model_combo.setCurrentIndex(active_index)
         self._model_combo.blockSignals(False)
+        self.set_target_model(self._model_combo.currentData())
 
     @property
     def auto_scroll(self) -> bool:
@@ -884,7 +883,6 @@ class SubtitleOverlay(QWidget):
 
     add_message_signal = pyqtSignal(int, str, str, str, float)
     update_translation_signal = pyqtSignal(int, str, float)
-    update_streaming_signal = pyqtSignal(int, str)
     clear_signal = pyqtSignal()
     # Monitor signals (thread-safe)
     update_monitor_signal = pyqtSignal(float, object, object)
@@ -920,7 +918,6 @@ class SubtitleOverlay(QWidget):
 
         self.add_message_signal.connect(self._on_add_message)
         self.update_translation_signal.connect(self._on_update_translation)
-        self.update_streaming_signal.connect(self._on_update_streaming)
         self.clear_signal.connect(self._on_clear)
         self.update_monitor_signal.connect(self._on_update_monitor)
         self.update_stats_signal.connect(self._on_update_stats)
@@ -1165,11 +1162,6 @@ class SubtitleOverlay(QWidget):
             msg.set_translation(translated, translate_ms)
             QTimer.singleShot(50, self._scroll_to_bottom)
 
-    def _on_update_streaming(self, msg_id, partial_text):
-        msg = self._messages.get(msg_id)
-        if msg:
-            msg.update_streaming(partial_text)
-
     @pyqtSlot()
     def _on_clear(self):
         for msg in self._messages.values():
@@ -1259,9 +1251,6 @@ class SubtitleOverlay(QWidget):
     def update_translation(self, msg_id, translated, translate_ms):
         self.update_translation_signal.emit(msg_id, translated, translate_ms)
 
-    def update_streaming(self, msg_id, partial_text):
-        self.update_streaming_signal.emit(msg_id, partial_text)
-
     def update_monitor(self, rms, vad_status, mic_rms=None):
         self.update_monitor_signal.emit(rms, vad_status, mic_rms)
 
@@ -1281,6 +1270,9 @@ class SubtitleOverlay(QWidget):
 
     def set_models(self, models: list, active_index: int = 0):
         self._handle.set_models(models, active_index)
+
+    def set_target_model(self, model):
+        self._handle.set_target_model(model)
 
     def clear(self):
         self.clear_signal.emit()

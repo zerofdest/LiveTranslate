@@ -33,7 +33,7 @@ CrispASR を介して、最新の [cohere-transcribe-2.0](https://huggingface.co
 
 - Windows WASAPI loopback により既定または指定の出力デバイスから音声をキャプチャ。マイクとのミキシングやマイクのみのモードにも対応。
 - カスタマイズ可能な透明字幕オーバーレイと独立した字幕ウィンドウ。原文・翻訳文の表示、最前面表示、クリック透過などに対応。
-- 翻訳モデルごとの独立した設定：ストリーミング出力、履歴コンテキスト、JSON 出力、プロンプトテンプレート、プロバイダー固有の思考モード制御、高度な API パラメーター。
+- 翻訳モデルごとの独立した設定：ASR 原文の履歴コンテキスト、JSON 出力、プロンプトテンプレート、プロバイダー固有の思考モード制御、高度な API パラメーター。
 - タイムスタンプ付きの文字起こし（原文・翻訳文・対訳）を継続保存。履歴のエクスポートや内蔵の翻訳ベンチマークにも対応。
 - UI は英語、簡体字中国語、繁体字中国語、日本語の 4 言語に対応。
 
@@ -148,7 +148,14 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Mode cris
 ローカル環境でのおすすめ翻訳モデル：
 
 - [plamo-3-translate-2b-Q4_K_M](https://huggingface.co/pfnet/plamo-3-translate-2b-GGUF/blob/main/plamo-3-translate-2b-Q4_K_M.gguf) — 日本語と他言語の双方向翻訳に第一候補としておすすめします。英語から中国語への翻訳にもおすすめです。他の翻訳用途は未検証です。欧州言語への対応は比較的弱いことが分かっています。
+- [plamo-3-translate-0.8b-Q4_K_M](https://huggingface.co/pfnet/plamo-3-translate-0.8b-GGUF/resolve/main/plamo-3-translate-0.8b-Q4_K_M.gguf?download=true) — 2B と同じローカル設定のデフォルト値を使用する小型モデル。
+- [plamo-3-translate-8b-Q4_K_M](https://huggingface.co/pfnet/plamo-3-translate-8b-GGUF/resolve/main/plamo-3-translate-8b-Q4_K_M.gguf?download=true) — 2B と同じローカル設定のデフォルト値を使用する大型モデル。
 - [Hy-MT3-1.8B-Q8_0](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/blob/main/Hy-MT3-1.8B-Q8_0.gguf) — PLaMo-3 の翻訳品質が低い言語を補完するモデルとして使用します。
+- [Hy-MT3-1.8B-Q4_K_M](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/main/Hy-MT3-1.8B-Q4_K_M.gguf?download=true)
+- [Hy-MT3-7B-Q8_0](https://huggingface.co/tencent/Hy-MT3-7B-GGUF/resolve/main/Hy-MT3-7B-Q8_0.gguf?download=true)
+- [Hy-MT3-7B-Q4_K_M](https://huggingface.co/tencent/Hy-MT3-7B-GGUF/resolve/main/Hy-MT3-7B-Q4_K_M.gguf?download=true)
+
+4 種類の Hy-MT3 は同じプロンプトプロファイルとサンプリングのデフォルト値を使用します。同じモデルサイズの Q8_0 と Q4_K_M はサンプリング設定を共有し、1.8B と 7B は個別に保存されます。
 
 Chat Completions 互換 API を提供し、モデル固有のプロンプト形式に準拠する推論サービスまたはアダプターを使用してください。
 
@@ -164,7 +171,7 @@ CrispASR がサーバー側で発話を検出し、無音区間に基づいて�
 
 **Max speech（最大発話時間）：** `Settings → VAD / ASR → Timing` で設定できます。既定値は `8.0 s`、設定範囲は `2.0–30.0 s` で、動作中にも変更可能です。`speech_started` イベントを受信すると、クライアントは送信済みの音声データ量から現在の発話区間の長さを計算します。自然な発話終了が先に検出された場合はサーバーが区間を commit します。上限まで発話が続いた場合は LiveTranslate が `input_audio_buffer.commit` を能動的に送信します。この設定は区間分割を制御するものであり、エンドツーエンドの遅延を保証するものではありません。
 
-**Commit-only ASR：** クライアントは `session.created` イベントに `server_vad: true` が含まれることを要求し、`partial_transcription: true` を拒否します。`conversation.item.input_audio_transcription.completed` のみを処理し、逐次テキストイベントは無視します。そのため ASR の途中結果は字幕に表示されませんが、翻訳結果のストリーミング出力は引き続き利用できます。
+**Commit-only ASR：** クライアントは `session.created` イベントに `server_vad: true` が含まれることを要求し、`partial_transcription: true` を拒否します。`conversation.item.input_audio_transcription.completed` のみを処理し、逐次テキストイベントは無視します。ASR の確定結果のみを翻訳し、翻訳結果がすべて揃ってから字幕に表示します。
 
 **翻訳元言語：** オーバーレイで選択した翻訳元言語は翻訳用のヒントにすぎず、CrispASR には送信されず、ASR 結果のフィルタリングにも使用されません。認識言語はサーバーまたはモデルの設定で制御する必要があります。クライアントはサーバーが検出した言語ラベルを読み取りません。翻訳元と翻訳先に同じ言語を選択した場合は翻訳が省略されることがあります。
 

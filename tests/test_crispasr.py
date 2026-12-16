@@ -20,7 +20,7 @@ async def send_event(socket, event_type, **extra):
 
 
 @asynccontextmanager
-async def realtime_session(*, server_vad=True):
+async def realtime_session(*, server_vad=True, partial_transcription=False):
     loop = asyncio.get_running_loop()
     server_socket = loop.create_future()
     messages = asyncio.Queue()
@@ -29,7 +29,7 @@ async def realtime_session(*, server_vad=True):
 
     async def handle(socket):
         await send_event(socket, "session.created", server_vad=server_vad,
-                         partial_transcription=False)
+                         partial_transcription=partial_transcription)
         server_socket.set_result(socket)
         async for message in socket:
             messages.put_nowait(json.loads(message))
@@ -44,7 +44,7 @@ async def realtime_session(*, server_vad=True):
         engine.start(1)
         try:
             socket = await asyncio.wait_for(server_socket, 2)
-            assert await asyncio.wait_for(status.get(), 2) is server_vad
+            assert await asyncio.wait_for(status.get(), 2) is (server_vad and not partial_transcription)
             yield engine, socket, messages, results
         finally:
             await asyncio.to_thread(engine.shutdown)
@@ -67,6 +67,9 @@ def test_max_duration_applies_to_the_current_turn_without_more_audio():
             engine.set_max_speech_duration(0.15)
             assert (await asyncio.wait_for(messages.get(), 2))["type"] == COMMIT
             await send_event(socket, "conversation.item.input_audio_transcription.delta", delta="partial")
+            # Only a completed ASR segment may be delivered to the application.
+            await asyncio.sleep(0.05)
+            assert results.empty()
             await send_event(socket, COMPLETED, transcript="はい", processing_ms=12)
             assert await asyncio.wait_for(results.get(), 2) == (1, "はい", 12)
             await asyncio.to_thread(engine.finish)
@@ -107,6 +110,16 @@ def test_server_silence_wins_and_finish_drains_a_second_turn():
 def test_audio_is_never_sent_without_server_vad():
     async def run():
         async with realtime_session(server_vad=False) as (engine, socket, messages, results):
+            engine.feed_audio(np.ones(1600, dtype=np.float32))
+            await asyncio.wait_for(socket.wait_closed(), 2)
+            assert messages.empty() and results.empty()
+
+    asyncio.run(run())
+
+
+def test_partial_transcription_session_is_rejected():
+    async def run():
+        async with realtime_session(partial_transcription=True) as (engine, socket, messages, results):
             engine.feed_audio(np.ones(1600, dtype=np.float32))
             await asyncio.wait_for(socket.wait_closed(), 2)
             assert messages.empty() and results.empty()

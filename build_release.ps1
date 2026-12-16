@@ -61,7 +61,9 @@ Write-Ok ("Bundled " + (& $UvExe --version))
 Write-Step "Writing launcher..."
 $StartBat = @'
 @echo off
+setlocal EnableExtensions DisableDelayedExpansion
 cd /d "%~dp0"
+set "PATH=%LOCALAPPDATA%\Microsoft\WinGet\Links;%PATH%"
 if not exist ".venv\Scripts\python.exe" goto setup
 findstr /i /x /c:"crispasr" ".venv\.livetranslate-ready" >nul 2>&1
 if errorlevel 1 goto setup
@@ -79,7 +81,7 @@ goto launch
 
 :launch
 echo Starting LiveTranslate...
-.venv\Scripts\python.exe main.py
+.venv\Scripts\python.exe launch_livetranslate.py
 if errorlevel 1 (
     echo.
     echo [ERROR] LiveTranslate exited with an error.

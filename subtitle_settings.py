@@ -29,8 +29,11 @@ from PyQt6.QtWidgets import (
 )
 
 from dialogs import available_screen_height, make_scroll_area
-from i18n import t, LANGUAGES
+from i18n import (
+    t, DEFAULT_TARGET_LANGUAGE, target_languages_for_model, target_language_selection,
+)
 from subtitle_window import DEFAULT_SUBTITLE_WIN_SETTINGS, _merge_settings
+from subtitle_lines import PRIMARY_TRANSLATION, EXTRA_TRANSLATION
 
 _PROJECT_DIR = Path(__file__).parent
 
@@ -117,9 +120,11 @@ def _make_image_rows(current_path: str, on_change):
 class LineEditDialog(QDialog):
     """Dialog for editing a single subtitle text line configuration."""
 
-    def __init__(self, cfg: dict, parent=None):
+    def __init__(self, cfg: dict, parent=None, model=None, target_language=DEFAULT_TARGET_LANGUAGE):
         super().__init__(parent)
         self._cfg = dict(cfg)
+        self._target_model = model
+        self._target_language = target_language_selection(target_language, model)
         self._color_controls = []
         self.setWindowTitle(t("subwin_edit_line"))
         self.setMinimumWidth(400)
@@ -140,7 +145,8 @@ class LineEditDialog(QDialog):
         grid.addWidget(QLabel(t("subwin_line_type")), r, 0)
         self._type_combo = QComboBox()
         self._type_combo.addItem(t("subwin_original"), "original")
-        self._type_combo.addItem(t("subwin_translation"), "translation")
+        self._type_combo.addItem(t("subwin_primary_translation"), PRIMARY_TRANSLATION)
+        self._type_combo.addItem(t("subwin_extra_translation"), EXTRA_TRANSLATION)
         idx = self._type_combo.findData(self._cfg.get("type", "original"))
         if idx >= 0:
             self._type_combo.setCurrentIndex(idx)
@@ -151,11 +157,11 @@ class LineEditDialog(QDialog):
         self._lang_label = QLabel(t("subwin_target_lang"))
         grid.addWidget(self._lang_label, r, 0)
         self._lang_combo = QComboBox()
-        for code, native in LANGUAGES:
-            if code == "auto":
-                continue
-            self._lang_combo.addItem(f"{code} - {native}", code)
-        idx = self._lang_combo.findData(self._cfg.get("lang", "zh"))
+        for code, name in target_languages_for_model(self._target_model):
+            self._lang_combo.addItem(f"{code} - {name}", code)
+        idx = self._lang_combo.findData(target_language_selection(
+            self._cfg.get("lang", DEFAULT_TARGET_LANGUAGE), self._target_model,
+        ))
         if idx >= 0:
             self._lang_combo.setCurrentIndex(idx)
         grid.addWidget(self._lang_combo, r, 1)
@@ -281,9 +287,11 @@ class LineEditDialog(QDialog):
         layout.addLayout(btn_row)
 
     def _update_lang_visibility(self):
-        is_translation = self._type_combo.currentData() == "translation"
-        self._lang_label.setEnabled(is_translation)
-        self._lang_combo.setEnabled(is_translation)
+        line_type = self._type_combo.currentData()
+        if line_type == PRIMARY_TRANSLATION:
+            self._lang_combo.setCurrentIndex(self._lang_combo.findData(self._target_language))
+        self._lang_label.setEnabled(line_type in (PRIMARY_TRANSLATION, EXTRA_TRANSLATION))
+        self._lang_combo.setEnabled(line_type == EXTRA_TRANSLATION)
 
     def get_config(self) -> dict:
         cfg = {
@@ -303,8 +311,10 @@ class LineEditDialog(QDialog):
             "exit_animation": self._exit_anim_combo.currentData() or "none",
             "animation_duration": self._anim_duration_spin.value(),
         }
-        if cfg["type"] == "translation":
-            cfg["lang"] = self._lang_combo.currentData() or "zh"
+        if cfg["type"] == EXTRA_TRANSLATION:
+            cfg["lang"] = self._lang_combo.currentData() or DEFAULT_TARGET_LANGUAGE
+        else:
+            cfg.pop("lang", None)
         return cfg
 
 
@@ -313,8 +323,10 @@ class SubtitleSettingsWidget(QWidget):
 
     settings_changed = pyqtSignal(dict)
 
-    def __init__(self, current_settings=None, parent=None):
+    def __init__(self, current_settings=None, parent=None, model_provider=None, target_language=DEFAULT_TARGET_LANGUAGE):
         super().__init__(parent)
+        self._model_provider = model_provider or (lambda: None)
+        self._target_language = target_language
         self._settings = _merge_settings(DEFAULT_SUBTITLE_WIN_SETTINGS, current_settings)
         self._debounce_timer = QTimer(self)
         self._debounce_timer.setSingleShot(True)
@@ -547,15 +559,25 @@ class SubtitleSettingsWidget(QWidget):
         for ctrl in self._bg_color_controls:
             ctrl.setEnabled(not has_image)
 
+    def set_target_language(self, lang):
+        if lang != self._target_language:
+            self._target_language = lang
+            row = self._lines_list.currentRow()
+            self._refresh_lines_list()
+            self._lines_list.setCurrentRow(row)
+
     def _refresh_lines_list(self):
         self._lines_list.clear()
         lines = self._settings.get("lines", DEFAULT_SUBTITLE_WIN_SETTINGS["lines"])
         for cfg in lines:
             line_type = cfg.get("type", "original")
             enabled = cfg.get("enabled", True)
-            label = t("subwin_original") if line_type == "original" else t("subwin_translation")
-            if line_type == "translation":
-                label += f" ({cfg.get('lang', 'zh')})"
+            if line_type == PRIMARY_TRANSLATION:
+                label = f"{t('subwin_primary_translation')} ({self._target_language})"
+            elif line_type == EXTRA_TRANSLATION:
+                label = f"{t('subwin_extra_translation')} ({cfg.get('lang', '')})"
+            else:
+                label = t("subwin_original")
             font = cfg.get("font_family", "Microsoft YaHei")
             size = cfg.get("font_size", 24)
             color = cfg.get("color", "#FFF")
@@ -581,7 +603,9 @@ class SubtitleSettingsWidget(QWidget):
     def _edit_line(self, item):
         cfg = item.data(Qt.ItemDataRole.UserRole)
         row = self._lines_list.row(item)
-        dlg = LineEditDialog(cfg, self)
+        dlg = LineEditDialog(
+            cfg, self, model=self._model_provider(), target_language=self._target_language,
+        )
         if dlg.exec() == QDialog.DialogCode.Accepted:
             new_cfg = dlg.get_config()
             lines = self._settings.get("lines", [])[:]
@@ -613,7 +637,9 @@ class SubtitleSettingsWidget(QWidget):
             "exit_animation": "none",
             "animation_duration": 300,
         }
-        dlg = LineEditDialog(new_line, self)
+        dlg = LineEditDialog(
+            new_line, self, model=self._model_provider(), target_language=self._target_language,
+        )
         if dlg.exec() == QDialog.DialogCode.Accepted:
             lines = self._settings.get("lines", [])[:]
             lines.append(dlg.get_config())

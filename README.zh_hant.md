@@ -28,7 +28,7 @@ One C++ binary, 148 backends — 71 of them TTS engines — plus multilingual te
 ![LiveTranslate](screenshot/zh.png)
 - Windows WASAPI loopback 擷取預設或指定輸出裝置的音訊，支援麥克風混音及僅麥克風模式。
 - 可自訂的透明懸浮字幕與獨立字幕視窗，支援原文、譯文、置頂及滑鼠穿透等選項。
-- 翻譯模型獨立設定：串流輸出、歷史上下文、JSON 輸出、提示詞範本、供應商專用思考模式控制與進階 API 參數。
+- 翻譯模型獨立設定：ASR 原文歷史上下文、JSON 輸出、提示詞範本、供應商專用思考模式控制與進階 API 參數。
 - 持續儲存帶時間戳的轉錄稿（原文、譯文、雙語），支援歷史匯出及內建翻譯基準測試。
 - 支援英文、簡中、繁中及日文四語言程式介面。
 
@@ -143,8 +143,15 @@ Q8 量化優先。
 本地部署的翻譯模型推薦:
 - [plamo-3-translate-2b-Q4_K_M](https://huggingface.co/pfnet/plamo-3-translate-2b-GGUF/blob/main/plamo-3-translate-2b-Q4_K_M.gguf) 
 日與其他互譯顯然無腦plamo-3。英譯中亦建議plamo-3，其他翻譯情況未經測試。已知歐洲語言適配較差
+- [plamo-3-translate-0.8b-Q4_K_M](https://huggingface.co/pfnet/plamo-3-translate-0.8b-GGUF/resolve/main/plamo-3-translate-0.8b-Q4_K_M.gguf?download=true) — 與 2B 使用相同的本機設定預設值的小型模型。
+- [plamo-3-translate-8b-Q4_K_M](https://huggingface.co/pfnet/plamo-3-translate-8b-GGUF/resolve/main/plamo-3-translate-8b-Q4_K_M.gguf?download=true) — 與 2B 使用相同的本機設定預設值的大型模型。
 - [Hy-MT3-1.8B-Q8_0](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/blob/main/Hy-MT3-1.8B-Q8_0.gguf)
 在plamo-3遇到翻譯效果較差的語種時用於補強
+- [Hy-MT3-1.8B-Q4_K_M](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/main/Hy-MT3-1.8B-Q4_K_M.gguf?download=true)
+- [Hy-MT3-7B-Q8_0](https://huggingface.co/tencent/Hy-MT3-7B-GGUF/resolve/main/Hy-MT3-7B-Q8_0.gguf?download=true)
+- [Hy-MT3-7B-Q4_K_M](https://huggingface.co/tencent/Hy-MT3-7B-GGUF/resolve/main/Hy-MT3-7B-Q4_K_M.gguf?download=true)
+
+四款 Hy-MT3 共用相同的提示詞設定與預設採樣參數。同參數量的 Q8_0 與 Q4_K_M 共用採樣設定，1.8B 與 7B 獨立儲存。
 
 須使用能提供相容 Chat Completions API 並遵循模型提示詞格式的推理服務或轉接程式。
 
@@ -159,7 +166,7 @@ CrispASR 在伺服器端偵測語音起止，並依靜音區間斷句。
 
 **Max speech（最長語音時長）**：在 `Settings → VAD / ASR → Timing` 中調整，預設 `8.0 s`，範圍 `2.0–30.0 s`，支援運行期間即時變更。收到 `speech_started` 事件後，用戶端依已傳送的音訊長度計算當前語音片段時長。若先偵測到自然語音結束，則由伺服器提交片段；若持續說話直至達到上限，LiveTranslate 會主動發送 `input_audio_buffer.commit`。此參數控制斷句，而非保證端到端延遲。
 
-**Commit-only ASR**：用戶端要求 `session.created` 事件包含 `server_vad: true`，並拒絕 `partial_transcription: true`。只處理 `conversation.item.input_audio_transcription.completed`，忽略增量文字事件。因此不顯示臨時 ASR 字幕，但翻譯結果仍可串流輸出。
+**Commit-only ASR**：用戶端要求 `session.created` 事件包含 `server_vad: true`，並拒絕 `partial_transcription: true`。只處理 `conversation.item.input_audio_transcription.completed`，忽略增量文字事件。只在 ASR 分段完成後發起翻譯請求，並在完整譯文返回後一次顯示。
 
 **來源語言**：懸浮窗選擇的來源語言僅作為翻譯提示，不會傳入 CrispASR，也不會用來篩選 ASR 結果。辨識語言須透過伺服器或模型本身的設定控制。用戶端不會讀取伺服器辨識出的語言標籤；若選擇的來源與目標語言相同，可能直接跳過翻譯。
 

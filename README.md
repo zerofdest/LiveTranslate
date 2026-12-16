@@ -33,7 +33,7 @@ One C++ binary, 148 backends — 71 of them TTS engines — plus multilingual te
 
 - Windows WASAPI loopback capture from the default or a selected output device, with microphone mixing and microphone-only modes.
 - Customizable transparent subtitle overlay and standalone subtitle window, with options for source text, translations, always-on-top behavior, and mouse click-through.
-- Independent translation model settings: streaming output, conversation history, JSON output, prompt templates, provider-specific thinking mode controls, and advanced API parameters.
+- Independent translation model settings: source-only conversation history, JSON output, prompt templates, provider-specific thinking mode controls, and advanced API parameters.
 - Continuous saving of timestamped transcripts (source, translated, and bilingual), history export, and built-in translation benchmarking.
 - Application interface available in English, Simplified Chinese, Traditional Chinese, and Japanese.
 
@@ -148,7 +148,14 @@ The translation service must be started separately.
 Recommended locally deployed translation models:
 
 - [plamo-3-translate-2b-Q4_K_M](https://huggingface.co/pfnet/plamo-3-translate-2b-GGUF/blob/main/plamo-3-translate-2b-Q4_K_M.gguf) — The go-to choice for translation between Japanese and other languages, and also recommended for English-to-Chinese translation. Other translation scenarios have not been tested. Support for European languages is known to be relatively weak.
+- [plamo-3-translate-0.8b-Q4_K_M](https://huggingface.co/pfnet/plamo-3-translate-0.8b-GGUF/resolve/main/plamo-3-translate-0.8b-Q4_K_M.gguf?download=true) — Smaller PLaMo 3 option with the same local configuration defaults as 2B.
+- [plamo-3-translate-8b-Q4_K_M](https://huggingface.co/pfnet/plamo-3-translate-8b-GGUF/resolve/main/plamo-3-translate-8b-Q4_K_M.gguf?download=true) — Larger PLaMo 3 option with the same local configuration defaults as 2B.
 - [Hy-MT3-1.8B-Q8_0](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/blob/main/Hy-MT3-1.8B-Q8_0.gguf) — Use as a complementary model for languages where PLaMo-3 performs poorly.
+- [Hy-MT3-1.8B-Q4_K_M](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/main/Hy-MT3-1.8B-Q4_K_M.gguf?download=true)
+- [Hy-MT3-7B-Q8_0](https://huggingface.co/tencent/Hy-MT3-7B-GGUF/resolve/main/Hy-MT3-7B-Q8_0.gguf?download=true)
+- [Hy-MT3-7B-Q4_K_M](https://huggingface.co/tencent/Hy-MT3-7B-GGUF/resolve/main/Hy-MT3-7B-Q4_K_M.gguf?download=true)
+
+All four Hy-MT3 variants use the same prompt profile and default sampling options. Q8_0 and Q4_K_M of the same size share saved sampling settings; 1.8B and 7B have independent settings.
 
 Use an inference service or adapter that provides a compatible Chat Completions API and follows the model's prompt format.
 
@@ -164,7 +171,7 @@ CrispASR handles speech detection and silence-based segmentation on the server.
 
 **Max speech (maximum speech duration):** Configurable under `Settings → VAD / ASR → Timing`, with a default of `8.0 s` and a range of `2.0–30.0 s`. It can be changed while the application is running. After receiving a `speech_started` event, the client calculates the current speech segment duration from the amount of audio sent. If a natural speech ending is detected first, the server commits the segment. If speech continues until the limit is reached, LiveTranslate proactively sends `input_audio_buffer.commit`. This setting controls segmentation, not guaranteed end-to-end latency.
 
-**Commit-only ASR:** The client requires `server_vad: true` in the `session.created` event and rejects `partial_transcription: true`. It processes only `conversation.item.input_audio_transcription.completed` and ignores incremental text events. Consequently, interim ASR subtitles are not displayed, but translations can still be streamed.
+**Commit-only ASR:** The client requires `server_vad: true` in the `session.created` event and rejects `partial_transcription: true`. It processes only `conversation.item.input_audio_transcription.completed` and ignores incremental text events. Only completed ASR segments are translated. The complete translation is displayed after the request returns.
 
 **Source language:** The source language selected in the overlay is only a translation hint. It is neither sent to CrispASR nor used to filter ASR results. The recognition language must be controlled through server or model settings. The client does not read language labels detected by the server. If the selected source and target languages are identical, translation may be skipped.
 

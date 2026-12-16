@@ -1,6 +1,7 @@
 @echo off
+setlocal EnableExtensions DisableDelayedExpansion
 cd /d "%~dp0"
-set PATH=%LOCALAPPDATA%\Microsoft\WinGet\Links;%PATH%
+set "PATH=%LOCALAPPDATA%\Microsoft\WinGet\Links;%PATH%"
 
 if not exist ".venv\Scripts\python.exe" (
     echo [ERROR] Virtual environment not found.
@@ -20,7 +21,7 @@ if errorlevel 1 (
 )
 
 echo Starting LiveTranslate...
-.venv\Scripts\python.exe main.py
+.venv\Scripts\python.exe launch_livetranslate.py
 if errorlevel 1 (
     echo.
     echo [ERROR] LiveTranslate exited with an error.

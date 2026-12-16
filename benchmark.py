@@ -1,7 +1,6 @@
 import statistics
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from translator import make_openai_client
 
@@ -72,7 +71,6 @@ def run_benchmark(models, source_lang, target_lang, timeout_s, prompt, result_ca
                 proxy=m.get("proxy", "none"),
                 timeout=timeout_s,
             )
-            ttfts = []
             totals = []
 
             for i, text in enumerate(sentences):
@@ -83,60 +81,29 @@ def run_benchmark(models, source_lang, target_lang, timeout_s, prompt, result_ca
                         {"role": "system", "content": prompt},
                         {"role": "user", "content": text},
                     ]
-                try:
-                    t0 = time.perf_counter()
-                    stream = client.chat.completions.create(
-                        model=m["model"],
-                        messages=messages,
-                        max_tokens=256,
-                        temperature=0.3,
-                        stream=True,
-                    )
-                    ttft = None
-                    chunks = []
-                    for chunk in stream:
-                        if ttft is None:
-                            ttft = (time.perf_counter() - t0) * 1000
-                        delta = chunk.choices[0].delta
-                        if delta.content:
-                            chunks.append(delta.content)
-                    total_ms = (time.perf_counter() - t0) * 1000
-                    result_text = "".join(chunks).strip()
-                    ttft = ttft or total_ms
-                except Exception:
-                    t0 = time.perf_counter()
-                    resp = client.chat.completions.create(
-                        model=m["model"],
-                        messages=messages,
-                        max_tokens=256,
-                        temperature=0.3,
-                        stream=False,
-                    )
-                    total_ms = (time.perf_counter() - t0) * 1000
-                    ttft = total_ms
-                    result_text = resp.choices[0].message.content.strip()
+                t0 = time.perf_counter()
+                resp = client.chat.completions.create(
+                    model=m["model"],
+                    messages=messages,
+                    max_tokens=256,
+                    temperature=0.3,
+                    stream=False,
+                )
+                total_ms = (time.perf_counter() - t0) * 1000
+                result_text = (resp.choices[0].message.content or "").strip()
 
-                ttfts.append(ttft)
                 totals.append(total_ms)
                 lines.append(
-                    f"  Round {i + 1}: {total_ms:7.0f}ms "
-                    f"(TTFT {ttft:6.0f}ms) | {result_text[:60]}"
+                    f"  Round {i + 1}: {total_ms:7.0f}ms | {result_text[:60]}"
                 )
 
             avg_total = statistics.mean(totals)
             std_total = statistics.stdev(totals) if len(totals) > 1 else 0
-            avg_ttft = statistics.mean(ttfts)
-            std_ttft = statistics.stdev(ttfts) if len(ttfts) > 1 else 0
-            lines.append(
-                f"  Avg: {avg_total:.0f}ms \u00b1 {std_total:.0f}ms  "
-                f"(TTFT: {avg_ttft:.0f}ms \u00b1 {std_ttft:.0f}ms)"
-            )
+            lines.append(f"  Avg total: {avg_total:.0f}ms \u00b1 {std_total:.0f}ms")
 
             result_callback("\n".join(lines))
             return {
                 "name": name,
-                "avg_ttft": avg_ttft,
-                "std_ttft": std_ttft,
                 "avg_total": avg_total,
                 "std_total": std_total,
                 "error": None,
@@ -148,28 +115,21 @@ def run_benchmark(models, source_lang, target_lang, timeout_s, prompt, result_ca
             result_callback("\n".join(lines))
             return {
                 "name": name,
-                "avg_ttft": 0,
-                "std_ttft": 0,
                 "avg_total": 0,
                 "std_total": 0,
                 "error": err_msg,
             }
 
     def _run_all():
-        results = []
-        with ThreadPoolExecutor(max_workers=len(models)) as pool:
-            futures = {pool.submit(_test_model, m): m for m in models}
-            for fut in as_completed(futures):
-                results.append(fut.result())
+        results = [_test_model(model) for model in models]
 
         ok = [r for r in results if not r["error"]]
-        ok.sort(key=lambda r: r["avg_ttft"])
+        ok.sort(key=lambda r: r["avg_total"])
         result_callback(f"\n{'=' * 60}")
-        result_callback("Ranking by Avg TTFT:")
+        result_callback("Ranking by Avg Total Latency:")
         for i, r in enumerate(ok):
             result_callback(
-                f"  #{i + 1}  TTFT {r['avg_ttft']:6.0f}ms \u00b1 {r['std_ttft']:4.0f}ms  "
-                f"Total {r['avg_total']:6.0f}ms \u00b1 {r['std_total']:4.0f}ms  "
+                f"  #{i + 1}  Total {r['avg_total']:6.0f}ms \u00b1 {r['std_total']:4.0f}ms  "
                 f"{r['name']}"
             )
         failed = [r for r in results if r["error"]]

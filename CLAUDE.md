@@ -27,7 +27,7 @@ The capture thread forwards PCM to CrispASR over WebSocket. Final recognition re
 main.py (LiveTranslateApp)
   |-- asr_crispasr.py       CrispASR Realtime WebSocket client
   |-- audio_capture.py     WASAPI loopback via pyaudiowpatch, auto-reconnects on device change
-  |-- translator.py        OpenAI-compatible API client, streaming, JSON schema, context history
+  |-- translator.py        OpenAI-compatible API client, final-response translation, JSON schema, context history
   |-- subtitle_overlay.py  PyQt6 transparent overlay (2-row header: controls + model/lang combos)
   |-- subtitle_window.py   Standalone subtitle window for OBS capture (outlined text, animations)
   |-- subtitle_settings.py Subtitle window settings UI (grid layout, text line editor)
@@ -41,7 +41,10 @@ main.py (LiveTranslateApp)
 
 - **Main thread**: Qt event loop (all UI)
 - **Capture thread**: Sends 16 kHz PCM frames and updates the audio and server VAD monitors.
-- **ASR result thread**: Processes final results from the WebSocket session and submits translation tasks.
+- **ASR result thread**: Displays final ASR results and enqueues translation jobs in arrival order.
+- **Translation thread**: A single FIFO consumer finishes the primary and additional subtitle translations for each segment before starting the next. Same-language segments are completed in the same queue. Original text remains independent of translation latency. Shutdown drains queued jobs before closing transcripts.
+- **Local llama-server**: Uses the configured `--parallel` slot count (default: 1), independently of the single FIFO translation worker.
+- **Benchmark**: Models are tested sequentially in its own background thread and ranked by mean full-response latency.
 - **CrispASR WebSocket thread**: Sends audio, handles FireRedVAD events, and commits long speech turns.
 - **Session boundaries**: Pause, audio source changes, and WebSocket URL edits invalidate results from the previous session.
 - Cross-thread UI updates use **Qt signals** (e.g., `add_message_signal`, `update_translation_signal`)
@@ -53,18 +56,21 @@ main.py (LiveTranslateApp)
 
 ### Model Config
 
+The local model selector includes PLaMo 3 Translate 0.8B, 2B and 8B (Q4_K_M). All three use the `plamo3` prompt profile, the same sampling defaults and server launch flags; custom sampling overrides remain per model.
+
+The four local Hy-MT3 models (1.8B and 7B, each Q8_0/Q4_K_M) share the `hymt3` prompt profile and existing Hy-MT3 sampling defaults. Sampling overrides are keyed by model size (`Hy-MT3-1.8B` and `Hy-MT3-7B`), not quantization. Legacy per-file settings migrate to the size key, preferring Q8_0 when both legacy quantizations have saved settings. PLaMo settings remain independent per model.
+
 Each model in `user_settings.json` has: `name`, `api_base`, `api_key`, `model`, `proxy` ("none"/"system"/custom URL), and optional per-model flags:
 
-- `no_system_role` (bool): Merges system prompt into user message for APIs that reject system role (e.g. Qwen-MT)
+- `no_system_role` (bool): OpenAI-compatible API only; merges system prompt into user message without disabling source-only history
 - `thinking_style` (str, default "auto"): How to disable reasoning for thinking models — providers use incompatible request shapes (issue #38). Values: `auto` (heuristic: DeepSeek/GLM/Volcano Ark/Zhipu endpoints → nested style; official OpenAI/xAI/Anthropic endpoints → send nothing, they reject unknown params; otherwise Qwen style), `deepseek` (`{"thinking": {"type": "disabled"}}`), `qwen` (`{"enable_thinking": false}`), `vllm` (`{"chat_template_kwargs": {"enable_thinking": false}}`), `openai` (`{"reasoning_effort": "none"}`), `off` (send nothing — non-thinking models, LM Studio, Ollama /v1). Legacy `no_think: false` migrates to `off`; `translator.resolve_thinking_style()`/`thinking_disable_body()` are the single source of truth. An empty completion with completion_tokens > 0 logs a "thinking burned the budget" warning
-- `streaming` (bool, default True): Per-model streaming toggle; streaming mode yields partial text via `translate_iter()` generator
-- `json_response` (bool, default False): Uses `response_format={"type": "json_schema"}` with schema `{"t": "string"}` for structured output; mutually exclusive with streaming UI display
-- `context_turns` (int, default 0): Number of recent (source, translation) pairs to include as multi-turn context in messages
+- `json_response` (bool, default False): Uses `response_format={"type": "json_schema"}` with schema `{"t": "string"}` for structured output
+- `context_turns` (int, default 0): Number of recent raw ASR source segments to use as reference context (no translated text). OpenAI-compatible APIs use a labeled user-message context block; PLaMo uses `chat_template_kwargs.context`; Hy-MT3 does not use history. Zero explicitly disables history.
 - `input_price`/`output_price` (float, per 1M tokens): Token pricing for cost estimation displayed in MonitorBar
 - `overrides` (dict, optional): Per-request OpenAI chat-completion params that override defaults — supported keys `temperature`, `top_p`, `max_tokens`, `frequency_penalty`, `presence_penalty`, `seed`. Only keys present in the dict are sent; absent keys fall back to constructor defaults (temperature/max_tokens) or are omitted entirely (others)
 - `extra_body` (dict, optional): Provider-specific params (e.g. `thinking`, `thinking_budget`, `reasoning_effort`) merged into the request's `extra_body`. Explicit values override the automatic `no_think` parameter
 - Proxy handling: `proxy="none"` uses `httpx.Client(trust_env=False)` to bypass system proxy; `proxy="system"` uses default httpx behavior (env vars)
-- `Translator._build_request_kwargs()` is the single assembly point — it injects `overrides`, merges `extra_body` with `no_think`, and stamps `response_format` for `json_response`. All three code paths (`_translate_sync`, `_translate_streaming`, streaming `translate_iter`) go through it
+- `Translator._build_request_kwargs()` is the single assembly point — it injects `overrides`, merges `extra_body` with `no_think`, and stamps `response_format` for `json_response`. The sole translation path (`translate` → `_translate_sync`) goes through it and always sends `stream=False`
 - ModelEditDialog "Advanced Parameters" group uses `[Override] checkbox + value widget` pattern — unchecked rows don't write to the `overrides` dict, preserving backward-compat. `extra_body` is a multi-line JSON text field validated on OK
 - Editing the active model in ModelEditDialog triggers `model_changed` signal to immediately apply changes
 
@@ -132,9 +138,9 @@ Key overlay features:
 - Settings file uses atomic write (write to `.tmp` then `os.replace`) to prevent corruption on crash
 - `Translator._build_system_prompt` catches format errors in user prompt templates, falls back to DEFAULT_PROMPT
 - Translation prompt presets: `PROMPT_PRESETS` in `translator.py` (daily/esports/anime), selectable via control panel combo
-- `translate_iter()` is a generator that yields accumulated partial text for streaming UI; `translate()` is the blocking equivalent
-- Streaming UI: `update_streaming_signal` → `ChatMessage.update_streaming()` with 50ms QTimer throttle; `set_translation()` finalizes
-- `RepetitionError` raised when model output contains repetition loops (pattern length 8+); caught in `_translate_async`, shows user-facing warning
+- `translate()` waits for the complete response; ASR results are commit-only. The FIFO worker publishes each complete translation once.
+- Overlay UI: `update_translation_signal` → `ChatMessage.set_translation()`; no incremental translation updates.
+- `RepetitionError` raised when model output contains repetition loops (pattern length 8+); caught in `_translate_primary`, shows user-facing warning
 - Changelog: `i18n/CHANGELOG_{lang}.md` files rendered as HTML in Settings → Changelog tab via `_load_latest_changelog()`
 
 ## Language & Style
