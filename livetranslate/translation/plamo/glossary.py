@@ -1,4 +1,4 @@
-"""Normalize, match, compile and restore committed PLaMo glossaries."""
+"""Normalize, match, compile and restore committed llama.cpp glossaries."""
 
 import json
 import os
@@ -7,7 +7,9 @@ import unicodedata
 import uuid
 from pathlib import Path
 
-from livetranslate.paths import PLAMO_GLOSSARY_FILE as GLOSSARY_JSON_PATH, resolve_user_path
+from livetranslate.paths import (PLAMO_GLOSSARY_FILE as GLOSSARY_JSON_PATH,
+    HYMT_GLOSSARY_FILE as HYMT_GLOSSARY_PATH, resolve_user_path)
+from livetranslate.translation.local.catalog import PLAMO_MODELS, PLAMO_MODEL, MODEL_ASSETS
 from livetranslate.storage.atomic import atomic_text as _atomic_text
 from livetranslate.translation.plamo.prompt import sanitize
 
@@ -149,25 +151,72 @@ def convert_glossary(value, output=GLOSSARY_JSON_PATH):
     return entries
 
 
-def prepare_glossary_settings(local, previous, output=GLOSSARY_JSON_PATH, *, force=False):
-    """Compile only a newly committed path or an explicit update.
+def glossary_format(local):
+    model = local.get("model")
+    if model not in MODEL_ASSETS:
+        model = PLAMO_MODEL
+    return "plamo3" if model in PLAMO_MODELS else "hymt3"
 
-    The saved revision is the gateway's cache key. Invalid paths explicitly
-    disable glossary injection without trusting an older generated JSON file.
-    """
+
+def glossary_needs_update(local, previous, *, force=False):
+    value = str(local.get("glossary_path") or "").strip()
+    keys = ("glossary_prepared_path", "glossary_revision", "glossary_enabled")
+    return (force or previous.get("glossary_prepared_path") != value
+            or previous.get("glossary_format", "plamo3") != glossary_format(local)
+            or not all(key in previous for key in keys))
+
+
+HYMT_SEPARATOR = " translates to "
+
+
+def convert_hymt_glossary(value, output=HYMT_GLOSSARY_PATH):
+    """Compile the shared source,target file into Hy-MT3 glossary syntax."""
+    source = glossary_path(value)
+    if source.resolve() == Path(output).resolve():
+        raise ValueError("Glossary input must not be the generated Hy-MT3 glossary")
+    entries = parse_glossary(source)
+    for entry in entries:
+        if HYMT_SEPARATOR in entry["source"]:
+            raise ValueError("Glossary source contains the reserved Hy-MT3 separator")
+    _atomic_text(output, "".join(
+        f'{entry["source"]}{HYMT_SEPARATOR}{entry["target"]}\n' for entry in entries))
+    return entries
+
+
+def read_hymt_glossary(path):
+    """Read the locally compiled text without forwarding the whole glossary."""
+    entries = []
+    with Path(path).open(encoding="utf-8-sig") as stream:
+        for number, raw in enumerate(stream, 1):
+            line = raw.rstrip("\r\n")
+            if not line:
+                continue
+            source, separator, target = line.partition(HYMT_SEPARATOR)
+            if not separator or not source or not target:
+                raise ValueError(f"Invalid Hy-MT3 glossary line {number}")
+            entries.append({"source": source, "target": target})
+    return entries
+
+
+def prepare_glossary_settings(local, previous, output=None, *, force=False):
+    """Compile the selected model's format only on a committed change or update."""
     value = str(local.get("glossary_path") or "").strip()
     local["glossary_path"] = value
+    profile = glossary_format(local)
     keys = ("glossary_prepared_path", "glossary_revision", "glossary_enabled")
-    if not force and previous.get("glossary_prepared_path") == value and all(k in previous for k in keys):
-        local.update({key: previous[key] for key in keys})
+    if not glossary_needs_update(local, previous, force=force):
+        local.update({key: previous[key] for key in keys}, glossary_format=profile)
         return None
 
     local.update(glossary_prepared_path=value, glossary_revision=uuid.uuid4().hex,
-                 glossary_enabled=False)
+                 glossary_enabled=False, glossary_format=profile)
     if not value:
         return None
     try:
-        entries = convert_glossary(value, output)
+        if profile == "plamo3":
+            entries = convert_glossary(value, GLOSSARY_JSON_PATH if output is None else output)
+        else:
+            entries = convert_hymt_glossary(value, HYMT_GLOSSARY_PATH if output is None else output)
         local["glossary_enabled"] = bool(entries)
     except (OSError, ValueError, UnicodeError) as error:
         return str(error)

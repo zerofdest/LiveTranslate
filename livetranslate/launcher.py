@@ -17,11 +17,14 @@ from pathlib import Path
 import psutil
 
 from livetranslate.translation.local.config import LOCAL_BACKEND, server_command
-from livetranslate.paths import APP_DIR, PYCACHE_DIR, SETTINGS_FILE, PLAMO_GLOSSARY_FILE, initialize_layout
+from livetranslate.paths import APP_DIR, PYCACHE_DIR, SETTINGS_FILE, PLAMO_GLOSSARY_FILE, HYMT_GLOSSARY_FILE, initialize_layout
 from livetranslate.translation.local.catalog import PLAMO_MODELS
+from livetranslate.translation.hymt.diagnostics import ConsoleRelay
 from livetranslate.translation.plamo.gateway import PlamoService, make_server
 from livetranslate.translation.plamo.history import clear_history
-from livetranslate.translation.plamo.glossary import prepare_glossary_settings
+from livetranslate.translation.plamo.glossary import (
+    glossary_format, glossary_needs_update, prepare_glossary_settings,
+)
 from livetranslate.storage.atomic import atomic_text as _atomic_text
 
 
@@ -200,10 +203,25 @@ def _run_server_tab(port, token):
                 pass
             else:
                 connection.sendall(f"started {process.pid} {created}\n".encode("ascii"))
+            diagnostics_buffer = bytearray()
             while process.poll() is None:
                 readable, _, _ = select.select([connection], [], [], 0.2)
-                if readable and not connection.recv(1):
+                if not readable:
+                    continue
+                chunk = connection.recv(65536)
+                if not chunk:
                     break
+                diagnostics_buffer.extend(chunk)
+                while b"\n" in diagnostics_buffer:
+                    line, _, rest = diagnostics_buffer.partition(b"\n")
+                    diagnostics_buffer = bytearray(rest)
+                    try:
+                        message = json.loads(line)
+                        if isinstance(message, str):
+                            print(message, flush=True)
+                    except (ValueError, UnicodeError, OSError):
+                        # Console diagnostics must not stop the model server.
+                        continue
             result = process.poll()
         finally:
             if gateway is not None:
@@ -220,17 +238,21 @@ def _run_server_tab(port, token):
     return result or 0
 
 
-def _prepare_committed_plamo():
-    """Recover the committed glossary and start a fresh source-only session."""
+def _prepare_committed_local():
+    """Recover the selected compiled glossary and reset PLaMo source history."""
     settings = json.loads(SETTINGS_FILE.read_text(encoding="utf-8-sig"))
     local = settings.get(LOCAL_BACKEND) or {}
-    if (local.get("glossary_path") and local.get("glossary_revision")
-            and local.get("glossary_enabled") and not PLAMO_GLOSSARY_FILE.is_file()):
-        error = prepare_glossary_settings(local, dict(local), output=PLAMO_GLOSSARY_FILE, force=True)
+    profile = glossary_format(local)
+    output = PLAMO_GLOSSARY_FILE if profile == "plamo3" else HYMT_GLOSSARY_FILE
+    if local.get("glossary_path") and (
+            glossary_needs_update(local, local)
+            or (local.get("glossary_enabled") and not output.is_file())):
+        error = prepare_glossary_settings(local, dict(local), output=output, force=True)
         if error:
-            print(f"[PLaMo] Glossary error: {error}; translating without glossary.", flush=True)
+            print(f"[llama.cpp] Glossary error: {error}; translating without glossary.", flush=True)
         _atomic_text(SETTINGS_FILE, json.dumps(settings, ensure_ascii=False, indent=2))
-    clear_history(context_turns=local.get("context_turns", 3))
+    if profile == "plamo3":
+        clear_history(context_turns=local.get("context_turns", 3))
 
 
 def _launch(window):
@@ -243,16 +265,32 @@ def _launch(window):
         if command is not None and not terminal:
             print("[LiveTranslate] Windows Terminal (wt.exe) is needed to open the llama.cpp tab.", flush=True)
 
-        if _is_plamo_command(command):
-            _prepare_committed_plamo()
+        if command is not None:
+            _prepare_committed_local()
 
         connection = None
+        relay = None
         env = {**os.environ, LAUNCHED_ENV: "1"}
-        app = subprocess.Popen(_python_module_command("livetranslate.app"), cwd=APP_DIR, env=env)
+        # Keep Hy-MT3 on the configured llama-server endpoint. The relay only
+        # transports diagnostic text and never forwards inference requests.
+        if command is not None and not _is_plamo_command(command) and window and terminal:
+            try:
+                relay = ConsoleRelay()
+                env.update(relay.environment())
+            except OSError as error:
+                print(f"[LiveTranslate] Hy-MT3 console diagnostics unavailable: {error}", flush=True)
+        try:
+            app = subprocess.Popen(_python_module_command("livetranslate.app"), cwd=APP_DIR, env=env)
+        except BaseException:
+            if relay is not None:
+                relay.close()
+            raise
         try:
             if command is not None and window and terminal:
                 try:
                     connection = _open_server_tab(terminal, window, app, command)
+                    if connection is not None and relay is not None:
+                        relay.start(connection)
                 except OSError as error:
                     print(f"[LiveTranslate] Could not open the llama.cpp tab: {error}", flush=True)
             result = app.wait()
@@ -260,6 +298,8 @@ def _launch(window):
             result = app.wait()
         finally:
             try:
+                if relay is not None:
+                    relay.close()
                 stopped = _stop_server_tab(connection)
             finally:
                 # Also clean up if the GUI process exited without a graceful shutdown.

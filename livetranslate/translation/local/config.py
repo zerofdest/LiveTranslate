@@ -4,7 +4,7 @@
 from livetranslate.translation.local.catalog import MODEL_ASSETS, PLAMO_MODEL, PLAMO_MODELS, HYMT_18B_MODELS, HYMT_7B_MODELS
 
 
-from livetranslate.paths import DEFAULT_LLAMA_DIR, MODEL_DIR as DEFAULT_MODEL_DIR, resolve_user_path
+from livetranslate.paths import DEFAULT_LLAMA_DIR, MODEL_DIR as DEFAULT_MODEL_DIR, HYMT_GLOSSARY_FILE, resolve_user_path
 LOCAL_BACKEND = "llama_cpp_local"
 LLAMA_SERVER_EXECUTABLE = "llama-server.exe"
 HY_MT_OPTIONS = {
@@ -78,7 +78,9 @@ def local_model_config(settings):
         "api_key": "", "proxy": "none",
         "prompt_profile": "plamo3" if model in PLAMO_MODELS else "hymt3",
         "thinking_style": "off",
-        "context_turns": local.get("context_turns", 3) if model in PLAMO_MODELS else 0,
+        "context_turns": local.get("context_turns", 3),
+        **({"glossary_file": str(HYMT_GLOSSARY_FILE) if local.get("glossary_enabled")
+            and local.get("glossary_format") == "hymt3" else None} if model not in PLAMO_MODELS else {}),
         "overrides": {"temperature": options["temperature"],
                       "max_tokens": n_predict},
     }
@@ -109,6 +111,9 @@ def server_command(settings):
             argv.extend((flag, str(float(value)) if key != "top_k" else str(int(value))))
     if model in PLAMO_MODELS:
         argv.append("--jinja")
+    else:
+        # The raw Hy-MT3 prompt already contains the explicit BOS.
+        argv.extend(("--override-kv", "tokenizer.ggml.add_bos_token=bool:false", "--alias", model))
     if options["no_prefill_assistant"]:
         argv.append("--no-prefill-assistant")
     return argv

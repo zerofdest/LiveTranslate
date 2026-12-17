@@ -11,12 +11,62 @@ class SourceHistoryTests(unittest.TestCase):
         with patch.object(translator, "make_openai_client", return_value=object()):
             client = translator.Translator(
                 "http://localhost:9999/v1", "", "local",
-                prompt_profile=profile, thinking_style="off", target_language="zh", **kwargs,
+                prompt_profile=profile, thinking_style="off", target_language="zh-hant", **kwargs,
             )
         client.set_context_turns(2)
         for source in ("old", "previous", "recent"):
             client._append_history(source)
         return client
+
+    def test_shared_language_catalogs(self):
+        from livetranslate.i18n import SOURCE_LANGUAGES, TARGET_LANGUAGES
+
+        for source_code, source_name in SOURCE_LANGUAGES:
+            if source_code == "auto":
+                continue
+            for target_code, target_name in TARGET_LANGUAGES:
+                with self.subTest(source=source_code, target=target_code):
+                    self.assertEqual(
+                        prompts.format_translation_prompt(
+                            "Translate {source_lang} into {target_lang}.",
+                            source_code, target_code,
+                        ),
+                        f"Translate {source_name} into {target_name}.",
+                    )
+
+    def test_auto_removes_source_placeholder_and_preceding_space(self):
+        for profile in (translator.OPENAI_PROFILE, translator.HYMT_PROFILE):
+            with self.subTest(profile=profile):
+                client = self.make_translator(profile)
+                expected = prompts.PROMPT_DEFAULTS[profile].replace(
+                    " {source_lang}", ""
+                ).format(target_lang="繁體中文")
+                self.assertEqual(client._build_system_prompt("auto"), expected)
+                self.assertIn("following text into 繁體中文", expected)
+
+                client = self.make_translator(
+                    profile, system_prompt="Translate {source_lang} into {target_lang}."
+                )
+                self.assertEqual(
+                    client._build_system_prompt("auto"), "Translate into 繁體中文."
+                )
+                self.assertEqual(
+                    client._build_system_prompt("ja"), "Translate 日本語 into 繁體中文."
+                )
+
+                client = self.make_translator(profile, system_prompt="Invalid {unknown}")
+                with self.assertLogs("LiveTranslate.TL", level="WARNING"):
+                    self.assertEqual(client._build_system_prompt("auto"), expected)
+
+    def test_source_placeholder_at_start_and_unknown_codes(self):
+        self.assertEqual(
+            prompts.format_translation_prompt("{source_lang} -> {target_lang}", "auto", "en"),
+            " -> English",
+        )
+        self.assertEqual(
+            prompts.format_translation_prompt("{source_lang} -> {target_lang}", "xx", "yy"),
+            "xx -> yy",
+        )
 
     def test_openai_history_with_or_without_system_role(self):
         for no_system in (False, True):
@@ -52,8 +102,8 @@ class SourceHistoryTests(unittest.TestCase):
 
     def test_legacy_placeholder_falls_back_to_existing_default(self):
         for profile, src, tgt in (
-            (translator.OPENAI_PROFILE, "Japanese", "Chinese"),
-            (translator.HYMT_PROFILE, "Japanese", "Chinese"),
+            (translator.OPENAI_PROFILE, "日本語", "繁體中文"),
+            (translator.HYMT_PROFILE, "日本語", "繁體中文"),
         ):
             with self.subTest(profile=profile):
                 client = self.make_translator(profile, system_prompt="Legacy {context}")
@@ -61,21 +111,26 @@ class SourceHistoryTests(unittest.TestCase):
                     prompt = client._build_system_prompt("ja")
                 self.assertEqual(prompt, translator.PROMPT_DEFAULTS[profile].format(source_lang=src, target_lang=tgt))
                 req = client._build_request_kwargs(prompt, "current")
-                self.assertEqual(req["messages"][-1]["role"], "user")
                 if profile == translator.OPENAI_PROFILE:
+                    self.assertEqual(req["messages"][-1]["role"], "user")
                     self.assertIn("previous\nrecent", req["messages"][-1]["content"])
                 else:
-                    self.assertNotIn("previous", req["messages"][-1]["content"])
+                    self.assertNotIn("messages", req)
+                    self.assertIn("[Background Information]\nprevious\nrecent", req["prompt"])
 
-    def test_hymt_has_no_history_regardless_of_role_flag(self):
+    def test_hymt_source_only_history_regardless_of_role_flag(self):
         for flag in (False, True):
             client = self.make_translator(translator.HYMT_PROFILE, no_system_role=flag)
-            self.assertEqual(client._context_turns, 0)
-            self.assertEqual(client._history, [])
+            self.assertEqual(client._context_turns, 2)
             prompt = client._build_system_prompt("ja")
-            self.assertEqual(prompt, prompts.HYMT_PROMPT.format(source_lang="Japanese", target_lang="Chinese"))
-            self.assertEqual(client._build_messages(prompt, "current"),
-                             [{"role": "user", "content": prompt + "\ncurrent"}])
+            self.assertEqual(prompt, prompts.HYMT_PROMPT.format(source_lang="日本語", target_lang="繁體中文"))
+            request = client._build_request_kwargs(prompt, "current")
+            self.assertNotIn("messages", request)
+            self.assertEqual(request["prompt"],
+                "<｜hy_begin▁of▁sentence｜><｜hy_User｜>[Background Information]\nprevious\nrecent\n\n"
+                + prompt + "\n\n[Source Text]\ncurrent<｜hy_Assistant｜>")
+            client.set_context_turns(0)
+            self.assertNotIn("[Background Information]", client._build_request_kwargs(prompt, "current")["prompt"])
 
     def test_raw_only_history_from_translation(self):
         client = self.make_translator(translator.OPENAI_PROFILE)

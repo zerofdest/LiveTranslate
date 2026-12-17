@@ -75,7 +75,7 @@ class Plamo08BTests(unittest.TestCase):
                     active = local_model_config(settings(model))
                     self.assertEqual(active["prompt_profile"], "hymt3")
                     self.assertNotIn("no_system_role", active)
-                    self.assertEqual(active["context_turns"], 0)
+                    self.assertEqual(active["context_turns"], 3)
                     cmd = server_command(settings(model))
                     self.assertNotIn("--jinja", cmd)
                     self.assertNotIn("--no-prefill-assistant", cmd)

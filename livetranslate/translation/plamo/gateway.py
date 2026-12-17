@@ -194,7 +194,8 @@ class PlamoService:
     def _prepared_glossary(self, local):
         """Load compiled JSON only when the committed glossary revision changes."""
         revision = local.get("glossary_revision")
-        if not revision or not local.get("glossary_enabled"):
+        if (not revision or not local.get("glossary_enabled")
+                or local.get("glossary_format", "plamo3") != "plamo3"):
             return []
         with self._glossary_lock:
             if revision != self._glossary_revision:

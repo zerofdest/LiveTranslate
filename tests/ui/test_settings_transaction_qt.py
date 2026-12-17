@@ -40,7 +40,7 @@ class SettingsTransactionQtTests(unittest.TestCase):
             patch.object(settings_store, "SETTINGS_FILE", self.settings),
             patch.object(control_panel, "GLOSSARY_JSON_PATH", self.glossary),
             patch.object(control_panel, "prepare_glossary_settings",
-                         lambda local, previous, **kw: prepare_glossary_settings(local, previous, self.glossary, **kw)),
+                         lambda local, previous, **kw: prepare_glossary_settings(local, previous, **kw)),
         ]
         for item in self.patches:
             item.start()

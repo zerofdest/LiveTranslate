@@ -190,15 +190,15 @@ def test_plamo_8b_independent_sampling_round_trip(qt):
     restored.close()
 
 
-def test_history_control_disabled_for_hymt_and_preserved_for_plamo(qt):
+def test_history_control_shared_by_all_local_models(qt):
     from livetranslate.translation.local.catalog import HYMT_18B_MODELS, PLAMO_MODEL
     from livetranslate.ui.settings.translation_local import LocalTranslationSettings
     from livetranslate.i18n import t
     panel = LocalTranslationSettings({"model": PLAMO_MODEL, "context_turns": 5})
     assert panel._context_turns.isEnabled()
     panel._model_combo.setCurrentText(HYMT_18B_MODELS[0])
-    assert not panel._context_turns.isEnabled()
-    assert panel._context_turns.toolTip() == t("context_unavailable_hymt")
+    assert panel._context_turns.isEnabled()
+    assert panel._context_turns.toolTip() == t("context_turns_hint")
     assert panel.get_settings()["context_turns"] == 5
     panel._model_combo.setCurrentText(PLAMO_MODEL)
     assert panel._context_turns.isEnabled()
@@ -230,9 +230,9 @@ def test_plamo_glossary_path_and_port_round_trip(qt):
     assert panel.get_settings()["glossary_path"] == "terms.txt"
     assert panel.get_settings()["port"] == 8123
     panel._model_combo.setCurrentText(HYMT_18B_MODELS[0])
-    assert not panel._glossary_edit.isEnabled()
-    assert not panel._glossary_open_folder.isEnabled()
-    assert not panel._glossary_update.isEnabled()
+    assert panel._glossary_edit.isEnabled()
+    assert panel._glossary_open_folder.isEnabled()
+    assert panel._glossary_update.isEnabled()
     assert panel.get_settings()["glossary_path"] == "terms.txt"
     panel._model_combo.setCurrentText(PLAMO_MODEL)
     assert panel._glossary_edit.isEnabled()

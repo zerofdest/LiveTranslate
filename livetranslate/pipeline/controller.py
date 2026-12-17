@@ -234,6 +234,7 @@ class LiveTranslateApp:
             timeout=timeout,
             overrides=model_config.get("overrides"),
             extra_body=model_config.get("extra_body"),
+            glossary_file=model_config.get("glossary_file"),
         )
         context_turns = model_config.get("context_turns", 0)
         translator.set_context_turns(context_turns)
@@ -283,6 +284,8 @@ class LiveTranslateApp:
         """Translate the completed ASR segment and publish its final translation."""
         plamo = getattr(translator, "uses_plamo_gateway", False) is True
         diagnostics = []
+        source_history = (translator.source_history_snapshot()
+                          if getattr(translator, "uses_hymt_raw", False) is True else None)
         try:
             tl_start = time.perf_counter()
             translated = translator.translate(text, source_lang)
@@ -315,7 +318,8 @@ class LiveTranslateApp:
                 tl_dict = {source_lang: text, target_lang: translated, "": translated}
                 if extra_langs:
                     extra_diagnostics = self._translate_extra_langs(
-                        text, source_lang, extra_langs, tl_dict, translator)
+                        text, source_lang, extra_langs, tl_dict, translator,
+                        **({"source_history": source_history} if source_history is not None else {}))
                     if extra_diagnostics and self._overlay:
                         self._overlay.update_translation_diagnostics(msg_id, " ".join(
                             f"[error: {reason}]" for reason in diagnostics + extra_diagnostics))
@@ -342,13 +346,14 @@ class LiveTranslateApp:
             if self._overlay:
                 self._overlay.update_translation(msg_id, f"[error: {e}]", 0)
 
-    def _translate_extra_langs(self, text, source_lang, extra_langs, tl_dict, translator):
+    def _translate_extra_langs(self, text, source_lang, extra_langs, tl_dict, translator, *, source_history=None):
         """Translate each additional subtitle language sequentially."""
         plamo = getattr(translator, "uses_plamo_gateway", False) is True
         diagnostics = []
         for lang in sorted(extra_langs):
             try:
-                extra = translator.with_target_language(lang)
+                extra = translator.with_target_language(
+                    lang, **({"source_history": source_history} if source_history is not None else {}))
                 result = extra.translate(text, source_lang)
                 if plamo:
                     diagnostics.extend(f"{lang}: {reason}" for reason in extra.last_plamo_warnings)

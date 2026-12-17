@@ -1,41 +1,22 @@
 """Translation profiles and prompt presets."""
 
-LANGUAGE_DISPLAY = {
-    "en": "English",
-    "ja": "Japanese",
-    "zh": "Chinese",
-    "ko": "Korean",
-    "fr": "French",
-    "de": "German",
-    "es": "Spanish",
-    "ru": "Russian",
-    "pt": "Portuguese",
-    "it": "Italian",
-    "nl": "Dutch",
-    "pl": "Polish",
-    "tr": "Turkish",
-    "ar": "Arabic",
-    "th": "Thai",
-    "vi": "Vietnamese",
-    "id": "Indonesian",
-    "ms": "Malay",
-    "hi": "Hindi",
-    "uk": "Ukrainian",
-    "cs": "Czech",
-    "ro": "Romanian",
-    "el": "Greek",
-    "hu": "Hungarian",
-    "sv": "Swedish",
-    "da": "Danish",
-    "fi": "Finnish",
-    "no": "Norwegian",
-    "he": "Hebrew",
-}
+from livetranslate.i18n import SOURCE_LANGUAGES, TARGET_LANGUAGES
+
+
+def format_translation_prompt(template, source_lang, target_lang):
+    """Format language placeholders using the shared language catalogs."""
+    src = dict(SOURCE_LANGUAGES).get(source_lang, source_lang)
+    tgt = dict(TARGET_LANGUAGES).get(target_lang, target_lang)
+    if source_lang == "auto":
+        template = template.replace(" {source_lang}", "")
+        src = ""
+    return template.format(source_lang=src, target_lang=tgt)
+
 
 PROMPT_PRESETS = {
     "default": (
     "Please translate the following {source_lang} text into {target_lang}, "
-    "taking the provided background information into consideration."
+    "taking the provided background information into consideration. "
     "Note that you must ONLY output the translated result without any additional explanation."
     ),
     "esports": (
@@ -81,7 +62,7 @@ PLAMO_PROFILE = "plamo3"
 HYMT_PROFILE = "hymt3"
 HYMT_PROMPT = (
     "Please translate the following {source_lang} text into {target_lang}, "
-    "taking the provided background information into consideration."
+    "taking the provided background information into consideration. "
     "Note that you must ONLY output the translated result without any additional explanation."
 )
 PROMPT_DEFAULTS = {

@@ -521,11 +521,13 @@ class GatewayTests(unittest.TestCase):
             ("extra", "second", "ja", "en"), ("extra", "second", "ja", "zh-hant"),
         ])
 
-    def test_bos_override_not_applied_to_hymt(self):
+    def test_hymt_raw_completion_disables_automatic_bos(self):
         from livetranslate.translation.local.catalog import HYMT_18B_MODELS, HYMT_7B_MODELS
         for model in (*HYMT_18B_MODELS, *HYMT_7B_MODELS):
             settings = {"translation_backend": LOCAL_BACKEND, LOCAL_BACKEND: {"model": model}}
-            self.assertNotIn("--override-kv", server_command(settings))
+            command = server_command(settings)
+            self.assertEqual(command[command.index("--override-kv") + 1],
+                             "tokenizer.ggml.add_bos_token=bool:false")
 
     def test_all_models_public_port_and_private_backend(self):
         from livetranslate.launcher import _prepare_plamo_gateway

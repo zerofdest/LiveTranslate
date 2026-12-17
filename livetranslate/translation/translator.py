@@ -7,11 +7,13 @@ from openai import OpenAI
 
 from livetranslate.translation.plamo.client import request_google
 from livetranslate.translation.plamo.history import record_source
+from livetranslate.translation.hymt import diagnostics as hymt_diagnostics
+from livetranslate.translation.hymt.prompt import build_prompt as build_hymt_prompt, sanitize as sanitize_hymt
 
 log = logging.getLogger("LiveTranslate.TL")
 
 from livetranslate.translation.prompts import (
-    LANGUAGE_DISPLAY, OPENAI_PROFILE, PLAMO_PROFILE, HYMT_PROFILE, PROMPT_DEFAULTS,
+    OPENAI_PROFILE, PLAMO_PROFILE, HYMT_PROFILE, PROMPT_DEFAULTS, format_translation_prompt,
 )
 
 
@@ -155,6 +157,7 @@ class Translator:
         extra_body=None,
         thinking_style="off",
         prompt_profile=OPENAI_PROFILE,
+        glossary_file=None,
     ):
         self._client = (None if prompt_profile == PLAMO_PROFILE else
                         make_openai_client(api_base, api_key, proxy, timeout=timeout))
@@ -164,14 +167,14 @@ class Translator:
         self._thinking_style = resolve_thinking_style(
             thinking_style, api_base, model
         )
-        self._json_response = json_response
+        self._json_response = json_response and prompt_profile != HYMT_PROFILE
         if self._thinking_style != "off":
             log.info(
                 f"Translator: thinking disabled for {model} via "
                 f"{self._thinking_style} style "
                 f"({thinking_disable_body(self._thinking_style)})"
             )
-        if json_response:
+        if self._json_response:
             log.info(f"Translator: json_response enabled for {model}")
         self._model = model
         self._target_language = target_language
@@ -184,6 +187,7 @@ class Translator:
         if self._extra_body:
             log.info(f"Translator extra_body keys: {sorted(self._extra_body)}")
         self._prompt_profile = prompt_profile
+        self._glossary_file = glossary_file
         self._system_prompt_template = (
             PROMPT_DEFAULTS[prompt_profile] if system_prompt is None else system_prompt
         )
@@ -212,8 +216,7 @@ class Translator:
             self._client = self._client.copy(timeout=timeout)
 
     def set_context_turns(self, n: int):
-        # Hy-MT3 uses its existing single-message, no-history format.
-        self._context_turns = n if self._prompt_profile != HYMT_PROFILE else 0
+        self._context_turns = n
         if self._context_turns == 0:
             self._history.clear()
 
@@ -228,7 +231,11 @@ class Translator:
     def clear_history(self):
         self._history.clear()
 
-    def with_target_language(self, target_language: str) -> "Translator":
+    @property
+    def uses_hymt_raw(self):
+        return self._prompt_profile == HYMT_PROFILE
+
+    def with_target_language(self, target_language: str, *, source_history=None) -> "Translator":
         """Create a new Translator with a different target language, sharing the same client."""
         t = Translator.__new__(Translator)
         t._client = self._client
@@ -244,38 +251,38 @@ class Translator:
         t._overrides = dict(self._overrides)
         t._extra_body = dict(self._extra_body)
         t._prompt_profile = self._prompt_profile
+        t._glossary_file = self._glossary_file
         t._system_prompt_template = self._system_prompt_template
-        t._context_turns = 0
-        t._history = []
+        t._context_turns = self._context_turns if self.uses_hymt_raw else 0
+        t._history = (list(self._history if source_history is None else source_history)
+                      if self.uses_hymt_raw else [])
         t._last_prompt_tokens = 0
         t._last_completion_tokens = 0
         t._last_plamo_warnings = ()
         return t
 
     def _build_system_prompt(self, source_lang):
-        src = LANGUAGE_DISPLAY.get(source_lang, source_lang)
-        tgt = LANGUAGE_DISPLAY.get(self._target_language, self._target_language)
-        values = dict(source_lang=src, target_lang=tgt)
         try:
-            prompt = self._system_prompt_template.format(**values)
+            prompt = format_translation_prompt(
+                self._system_prompt_template, source_lang, self._target_language
+            )
         except (KeyError, IndexError, ValueError) as e:
             log.warning(f"Bad prompt template, falling back to profile default: {e}")
-            prompt = PROMPT_DEFAULTS[self._prompt_profile].format(**values)
+            prompt = format_translation_prompt(
+                PROMPT_DEFAULTS[self._prompt_profile], source_lang, self._target_language
+            )
         if self._json_response:
             prompt += '\nRespond in JSON format: {"t": "translated text"}'
         return prompt
 
+    def source_history_snapshot(self):
+        """Snapshot previous sources for other targets of the same ASR segment."""
+        return tuple(self._history[-self._context_turns:]) if self._context_turns > 0 else ()
+
     def _recent_source_context(self):
-        if self._context_turns <= 0:
-            return ""
-        return "\n".join(self._history[-self._context_turns:])
+        return "\n".join(self.source_history_snapshot())
 
     def _build_messages(self, system_prompt, text):
-        # Hy-MT3 intentionally does not use History or the API-only role flag.
-        if self._prompt_profile == HYMT_PROFILE:
-            content = f"{system_prompt}\n{text}" if system_prompt else text
-            return [{"role": "user", "content": content}]
-
         if self._prompt_profile == OPENAI_PROFILE:
             context = self._recent_source_context()
             if context:
@@ -294,7 +301,7 @@ class Translator:
         return msgs
 
     def _append_history(self, text):
-        if self._prompt_profile == OPENAI_PROFILE and self._context_turns > 0 and text:
+        if not self.uses_plamo_gateway and self._context_turns > 0 and text:
             self._history.append(text)
             max_keep = self._context_turns + 2
             if len(self._history) > max_keep:
@@ -305,11 +312,15 @@ class Translator:
             raise RuntimeError("PLaMo uses the local Google-style gateway, not chat completions")
         kwargs = dict(
             model=self._model,
-            messages=self._build_messages(system_prompt, text),
             max_tokens=self._max_tokens,
             temperature=self._temperature,
             stream=False,
         )
+        if self._prompt_profile == HYMT_PROFILE:
+            kwargs["prompt"] = build_hymt_prompt(text, system_prompt,
+                background_text=self._recent_source_context(), glossary_file=self._glossary_file)
+        else:
+            kwargs["messages"] = self._build_messages(system_prompt, text)
         if _rejects_temperature(self._api_base, self._model, self._thinking_style):
             del kwargs["temperature"]
         for k in _OVERRIDE_KEYS:
@@ -396,13 +407,25 @@ class Translator:
 
     def _translate_sync(self, system_prompt, text, source_language="auto"):
         kwargs = self._build_request_kwargs(system_prompt, text, source_language=source_language)
-        resp = self._client.chat.completions.create(**kwargs)
+        raw = self._prompt_profile == HYMT_PROFILE
+        if raw:
+            # Use the final assembled prompt, exactly as submitted to llama-server.
+            label = hymt_diagnostics.begin(kwargs["prompt"])
+            try:
+                resp = self._client.completions.create(**kwargs)
+            except Exception:
+                hymt_diagnostics.console(f"{label} request failed")
+                raise
+            hymt_diagnostics.report_usage(label, resp.usage)
+        else:
+            resp = self._client.chat.completions.create(**kwargs)
         self._last_prompt_tokens = 0
         self._last_completion_tokens = 0
         if resp.usage:
             self._last_prompt_tokens = resp.usage.prompt_tokens or 0
             self._last_completion_tokens = resp.usage.completion_tokens or 0
-        result = (resp.choices[0].message.content or "").strip()
+        result = (sanitize_hymt(resp.choices[0].text or "") if raw else
+                  (resp.choices[0].message.content or "")).strip()
         if self._json_response:
             result = self._extract_json_translation(result)
         self._warn_if_thinking_burned(result)

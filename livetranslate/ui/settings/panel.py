@@ -41,9 +41,10 @@ from livetranslate.subtitles.defaults import DEFAULT_SUBTITLE_WIN_SETTINGS, _mer
 from livetranslate.translation.local.config import LOCAL_BACKEND, server_command, local_model_config
 from livetranslate.translation.local.catalog import PLAMO_MODELS
 from livetranslate.translation.prompts import (OPENAI_PROFILE, PLAMO_PROFILE, HYMT_PROFILE,
-                        PROMPT_DEFAULTS, PROMPT_PRESETS, translation_prompts)
+                        PROMPT_DEFAULTS, PROMPT_PRESETS, translation_prompts, format_translation_prompt)
 from livetranslate.ui.settings.translation_local import LocalTranslationSettings
-from livetranslate.translation.plamo.glossary import GLOSSARY_JSON_PATH, prepare_glossary_settings
+from livetranslate.translation.plamo.glossary import (GLOSSARY_JSON_PATH, HYMT_GLOSSARY_PATH,
+    glossary_format, glossary_needs_update, prepare_glossary_settings)
 
 log = logging.getLogger("LiveTranslate.Panel")
 
@@ -911,16 +912,12 @@ class ControlPanel(QWidget):
         self._bench_btn.setText(t("testing"))
         self._bench_output.clear()
 
-        from livetranslate.translation.prompts import LANGUAGE_DISPLAY
-
-        src = LANGUAGE_DISPLAY.get(source_lang, source_lang)
-        tgt = LANGUAGE_DISPLAY.get(target_lang, target_lang)
         prompt = self._draft_settings["translation_prompts"][OPENAI_PROFILE]
         try:
-            prompt = prompt.format(source_lang=src, target_lang=tgt)
+            prompt = format_translation_prompt(prompt, source_lang, target_lang)
         except (KeyError, IndexError, ValueError) as e:
             log.warning(f"Bad benchmark prompt template, falling back to profile default: {e}")
-            prompt = PROMPT_DEFAULTS[OPENAI_PROFILE].format(source_lang=src, target_lang=tgt)
+            prompt = format_translation_prompt(PROMPT_DEFAULTS[OPENAI_PROFILE], source_lang, target_lang)
 
         run_benchmark(
             models, source_lang, target_lang, timeout_s, prompt, self._bench_result.emit
@@ -974,29 +971,28 @@ class ControlPanel(QWidget):
         proposed["target_language"] = target_language_selection(
             proposed.get("target_language", self._config["translation"]["target_language"]), active)
         previous_local = self._current_settings.get(LOCAL_BACKEND) or {}
-        glossary_path = str(proposed[LOCAL_BACKEND].get("glossary_path") or "").strip()
-        compile_glossary = bool(glossary_path) and (
-            self._glossary_update_pending
-            or previous_local.get("glossary_prepared_path") != glossary_path
-            or not all(key in previous_local for key in ("glossary_prepared_path", "glossary_revision", "glossary_enabled"))
-        )
+        local = proposed[LOCAL_BACKEND]
+        glossary_output = (GLOSSARY_JSON_PATH if glossary_format(local) == "plamo3"
+                           else HYMT_GLOSSARY_PATH)
+        compile_glossary = bool(str(local.get("glossary_path") or "").strip()) and (
+            glossary_needs_update(local, previous_local, force=self._glossary_update_pending))
         previous_glossary = None
         try:
-            if compile_glossary and GLOSSARY_JSON_PATH.exists():
-                previous_glossary = GLOSSARY_JSON_PATH.read_bytes()
+            if compile_glossary and glossary_output.exists():
+                previous_glossary = glossary_output.read_bytes()
         except OSError as error:
             log.warning("Unable to snapshot glossary: %s", error)
             QMessageBox.warning(self, self.windowTitle(), t("settings_save_failed"))
             return
         glossary_error = prepare_glossary_settings(
-            proposed[LOCAL_BACKEND], previous_local, force=self._glossary_update_pending)
+            local, previous_local, output=glossary_output, force=self._glossary_update_pending)
         if glossary_error:
             QMessageBox.warning(self, "Glossary error",
                                 f"{glossary_error}\nTranslation will continue without glossary.")
         if not _save_settings(proposed):
             try:
                 if compile_glossary:
-                    _restore_glossary_file(previous_glossary, GLOSSARY_JSON_PATH)
+                    _restore_glossary_file(previous_glossary, glossary_output)
             except OSError as error:
                 log.error("Unable to restore glossary after failed settings save: %s", error)
             QMessageBox.warning(self, self.windowTitle(), t("settings_save_failed"))

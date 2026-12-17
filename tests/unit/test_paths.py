@@ -128,13 +128,13 @@ def test_launcher_rebuilds_missing_committed_glossary(layout, monkeypatch):
     paths.PLAMO_HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
     paths.PLAMO_HISTORY_FILE.write_text("5\nold source\n", encoding="utf-8")
     monkeypatch.setattr(launcher, "clear_history", lambda **kw: history.clear_history(paths.PLAMO_HISTORY_FILE, **kw))
-    launcher._prepare_committed_plamo()
+    launcher._prepare_committed_local()
     after = json.loads(paths.SETTINGS_FILE.read_text())[config.LOCAL_BACKEND]
     assert after["glossary_enabled"]
     assert after["glossary_revision"] != "old"
     assert json.loads(paths.PLAMO_GLOSSARY_FILE.read_text()) == [{"source": "a", "target": "b"}]
     assert paths.PLAMO_HISTORY_FILE.read_text() == "5\n"
-    launcher._prepare_committed_plamo()
+    launcher._prepare_committed_local()
     assert json.loads(paths.SETTINGS_FILE.read_text())[config.LOCAL_BACKEND] == after
 
 
@@ -157,7 +157,7 @@ def test_launcher_creates_history_from_committed_context(layout, monkeypatch):
     monkeypatch.setattr(launcher, "PLAMO_GLOSSARY_FILE", paths.PLAMO_GLOSSARY_FILE)
     monkeypatch.setattr(launcher, "clear_history",
                         lambda **kw: history.clear_history(paths.PLAMO_HISTORY_FILE, **kw))
-    launcher._prepare_committed_plamo()
+    launcher._prepare_committed_local()
     assert paths.PLAMO_HISTORY_FILE.read_text() == "6\n"
     assert not paths.PLAMO_GLOSSARY_FILE.exists()
 

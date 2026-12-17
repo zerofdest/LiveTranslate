@@ -1,0 +1,101 @@
+"""Send Hy-MT3 diagnostics to the managed llama.cpp console, not to the API."""
+
+import json
+import logging
+import os
+import secrets
+import socket
+import threading
+from itertools import count
+
+log = logging.getLogger("LiveTranslate.HyMT3")
+ENV_PORT = "LIVETRANSLATE_HYMT_DIAGNOSTICS_PORT"
+ENV_TOKEN = "LIVETRANSLATE_HYMT_DIAGNOSTICS_TOKEN"
+_MAX_MESSAGE = 16 * 1024 * 1024
+_REQUEST_IDS = count(1)
+
+
+def _encode(value):
+    return (json.dumps(value, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def console(message):
+    """Best-effort local IPC; diagnostic failure never interrupts inference."""
+    port, token = os.environ.get(ENV_PORT), os.environ.get(ENV_TOKEN)
+    if not port or not token:
+        return
+    try:
+        with socket.create_connection(("127.0.0.1", int(port)), timeout=0.5) as conn:
+            conn.sendall(_encode({"token": token, "message": message}))
+            conn.recv(1)
+    except (OSError, ValueError, UnicodeError) as error:
+        log.debug("Hy-MT3 console diagnostics unavailable: %s", error)
+
+
+def begin(prompt):
+    label = f"[Hy-MT3 #{next(_REQUEST_IDS)}]"
+    console(f"{label} BEGIN PROMPT\n{prompt}\n{label} END PROMPT")
+    return label
+
+
+def report_usage(label, usage):
+    prompt = getattr(usage, "prompt_tokens", None)
+    completion = getattr(usage, "completion_tokens", None)
+    total = getattr(usage, "total_tokens", None)
+    if total is None and prompt is not None and completion is not None:
+        total = prompt + completion
+    fields = zip(("prompt_tokens", "completion_tokens", "total_tokens"),
+                 (prompt, completion, total))
+    console(f"{label} " + " ".join(
+        f"{key}={value if value is not None else 'N/A'}" for key, value in fields))
+
+
+class ConsoleRelay:
+    """Receive authenticated GUI events and forward to the server-tab control socket."""
+
+    def __init__(self):
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.listener.settimeout(0.1)
+        self.token = secrets.token_hex(32)
+        self._stopped = threading.Event()
+        self._worker = None
+
+    def environment(self):
+        return {ENV_PORT: str(self.listener.getsockname()[1]), ENV_TOKEN: self.token}
+
+    def start(self, control):
+        self._worker = threading.Thread(target=self._run, args=(control,), daemon=True)
+        self._worker.start()
+
+    def _run(self, control):
+        while not self._stopped.is_set():
+            try:
+                conn, _ = self.listener.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            try:
+                with conn:
+                    conn.settimeout(0.5)
+                    with conn.makefile("rb") as stream:
+                        raw = stream.readline(_MAX_MESSAGE + 1)
+                    if len(raw) > _MAX_MESSAGE or not raw.endswith(b"\n"):
+                        continue
+                    data = json.loads(raw)
+                    if not isinstance(data, dict):
+                        continue
+                    token, message = data.get("token"), data.get("message")
+                    if (not isinstance(token, str) or not isinstance(message, str)
+                            or not secrets.compare_digest(token, self.token)):
+                        continue
+                    control.sendall(_encode(message))
+                    conn.sendall(b"1")
+            except (OSError, ValueError, UnicodeError, TypeError):
+                continue
+
+    def close(self):
+        self._stopped.set()
+        self.listener.close()
+        if self._worker is not None:
+            self._worker.join()

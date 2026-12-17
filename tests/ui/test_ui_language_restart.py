@@ -12,8 +12,10 @@ import unittest
 from unittest.mock import Mock
 
 from livetranslate.translation.local.config import LOCAL_BACKEND, local_model_config, server_command
-from livetranslate.translation.local.catalog import PLAMO_MODEL, PLAMO_8B_MODEL
-from livetranslate.translation.plamo.glossary import prepare_glossary_settings
+from livetranslate.translation.local.catalog import PLAMO_MODEL, PLAMO_8B_MODEL, HYMT_18B_MODELS
+from livetranslate.translation.plamo.glossary import (
+    prepare_glossary_settings, glossary_format, glossary_needs_update,
+)
 
 
 class SettingsTransactionTests(unittest.TestCase):
@@ -47,13 +49,15 @@ class SettingsTransactionTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.glossary = self.root / "glossary.json"
 
-        def prepare(local, previous, *, force=False):
-            return prepare_glossary_settings(local, previous, self.glossary, force=force)
+        def prepare(local, previous, *, output=None, force=False):
+            return prepare_glossary_settings(local, previous, output, force=force)
 
         self.warning = Mock()
         self.information = Mock()
         namespace = {
             "deepcopy": deepcopy, "os": os, "tempfile": tempfile, "GLOSSARY_JSON_PATH": self.glossary,
+            "HYMT_GLOSSARY_PATH": self.root / "Hy-MT3_glossary.txt",
+            "glossary_format": glossary_format, "glossary_needs_update": glossary_needs_update,
             "_merge_draft_changes": _merge_draft_changes, "_restore_glossary_file": _restore_glossary_file,
             "server_command": server_command, "local_model_config": local_model_config,
             "LOCAL_BACKEND": LOCAL_BACKEND, "OPENAI_PROFILE": "openai_compatible",
@@ -295,6 +299,33 @@ class SettingsTransactionTests(unittest.TestCase):
         second = self.saved[-1][LOCAL_BACKEND]
         self.assertNotEqual(first["glossary_revision"], second["glossary_revision"])
         self.assertIn('"target": "c"', self.glossary.read_text())
+
+    def test_switch_to_hymt_compiles_only_on_confirm_and_rolls_back_on_failure(self):
+        self.local_backend()
+        p = self.panel
+        source = self.root / "terms.txt"
+        source.write_text("a,b\n", encoding="utf-8")
+        p._local_translation.get_settings.return_value["glossary_path"] = str(source)
+        self.confirm_local()
+        first = self.saved[-1][LOCAL_BACKEND]
+        self.assertEqual(first["glossary_format"], "plamo3")
+        compiled = self.root / "Hy-MT3_glossary.txt"
+        compiled.write_text("old glossary\n", encoding="utf-8")
+        p._draft_baseline = deepcopy(p.get_settings())
+        p._draft_settings = deepcopy(p.get_settings())
+        p._local_translation.get_settings.return_value = dict(first, model=HYMT_18B_MODELS[0])
+        p._update_glossary(str(source))
+        self.assertEqual(compiled.read_text(), "old glossary\n")
+        self.save_ok = False
+        self.confirm_local()
+        self.assertEqual(compiled.read_text(), "old glossary\n")
+        self.assertEqual(p.get_settings()[LOCAL_BACKEND], first)
+        self.save_ok = True
+        self.confirm_local()
+        self.assertEqual(compiled.read_text(), "a translates to b\n")
+        self.assertEqual(self.saved[-1][LOCAL_BACKEND]["glossary_format"], "hymt3")
+        self.assertEqual(self.saved[-1][LOCAL_BACKEND]["glossary_path"], str(source))
+        self.assertEqual(p.get_settings()[LOCAL_BACKEND]["model"], HYMT_18B_MODELS[0])
 
     def test_invalid_glossary_only_disables_on_confirm(self):
         p = self.panel

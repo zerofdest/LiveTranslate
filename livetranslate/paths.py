@@ -20,6 +20,7 @@ ASSET_DIR = DATA_DIR / "assets"
 GLOSSARY_DIR = DATA_DIR / "glossary"
 PLAMO_HISTORY_FILE = DATA_DIR / "plamo_source_history.txt"
 PLAMO_GLOSSARY_FILE = DATA_DIR / "glossary.json"
+HYMT_GLOSSARY_FILE = DATA_DIR / "Hy-MT3_glossary.txt"
 LLAMA_DIR = TOOLS_DIR / "llama.cpp"
 DEFAULT_LLAMA_DIR = LLAMA_DIR
 

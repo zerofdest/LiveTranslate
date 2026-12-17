@@ -202,6 +202,29 @@ class LocalTranslationSettings(QGroupBox):
         self._runtime_edit.textChanged.connect(self._invalidate_build)
         self._runtime_edit.editingFinished.connect(self._check_runtime)
 
+        self._glossary_edit = QLineEdit(settings.get("glossary_path") or "")
+        self._glossary_edit.setPlaceholderText("Optional UTF-8 glossary.txt")
+        self._glossary_browse = QPushButton("Browse...")
+        self._glossary_browse.clicked.connect(self._choose_glossary)
+        self._glossary_open_folder = QPushButton(t("local_open_folder"))
+        self._glossary_open_folder.setToolTip("Open the folder containing the selected glossary file.")
+        self._glossary_open_folder.clicked.connect(self._open_glossary_folder)
+        self._glossary_update = QPushButton("Update")
+        self._glossary_update.setToolTip("Validate and regenerate the selected model glossary when Settings is confirmed.")
+        self._glossary_update.clicked.connect(self._request_glossary_update)
+        self._glossary_edit.textChanged.connect(self._update_glossary_buttons)
+        glossary_controls = QVBoxLayout()
+        glossary_controls.addWidget(self._glossary_edit)
+        glossary_row = QHBoxLayout()
+        glossary_row.addStretch(1)
+        glossary_row.addWidget(self._glossary_browse)
+        glossary_row.addWidget(self._glossary_open_folder)
+        glossary_row.addWidget(self._glossary_update)
+        glossary_controls.addLayout(glossary_row)
+        glossary_form = QFormLayout()
+        glossary_form.addRow("Glossary path", glossary_controls)
+        layout.addLayout(glossary_form)
+
         form = QFormLayout()
         self._model_combo = QComboBox()
         for name in MODEL_ASSETS:
@@ -221,17 +244,6 @@ class LocalTranslationSettings(QGroupBox):
         self._context_turns = self._int_field(
             basic, t("label_context_turns"), 0, 20, settings.get("context_turns", 3),
         )
-        self._glossary_edit = QLineEdit(settings.get("glossary_path") or "")
-        self._glossary_edit.setPlaceholderText("Optional UTF-8 glossary.txt")
-        self._glossary_browse = QPushButton("Browse...")
-        self._glossary_browse.clicked.connect(self._choose_glossary)
-        self._glossary_open_folder = QPushButton(t("local_open_folder"))
-        self._glossary_open_folder.setToolTip("Open the folder containing the selected glossary file.")
-        self._glossary_open_folder.clicked.connect(self._open_glossary_folder)
-        self._glossary_update = QPushButton("Update")
-        self._glossary_update.setToolTip("Validate and regenerate the glossary JSON when Settings is confirmed.")
-        self._glossary_update.clicked.connect(self._request_glossary_update)
-        self._glossary_edit.textChanged.connect(self._update_glossary_buttons)
         self._ctx_size = self._int_field(basic, "--ctx-size", 0, 2**31 - 1, settings.get("ctx_size", SERVER_DEFAULTS["ctx_size"]), step=128)
         self._n_predict = self._int_field(basic, "--n-predict", -2, 2**31 - 1, settings.get("n_predict", SERVER_DEFAULTS["n_predict"]), step=64)
         self._parallel = self._int_field(basic, "--parallel", -1, 2**31 - 1, settings.get("parallel", SERVER_DEFAULTS["parallel"]))
@@ -239,15 +251,6 @@ class LocalTranslationSettings(QGroupBox):
         basic.addRow("--host", self._host)
         self._port = self._int_field(basic, "--port", 1, 65535, settings.get("port", SERVER_DEFAULTS["port"]))
         self._update_context_availability()
-        glossary_controls = QVBoxLayout()
-        glossary_controls.addWidget(self._glossary_edit)
-        glossary_row = QHBoxLayout()
-        glossary_row.addStretch(1)
-        glossary_row.addWidget(self._glossary_browse)
-        glossary_row.addWidget(self._glossary_open_folder)
-        glossary_row.addWidget(self._glossary_update)
-        glossary_controls.addLayout(glossary_row)
-        basic.addRow("Glossary path", glossary_controls)
         layout.addLayout(basic)
 
         toggle = QToolButton()
@@ -351,19 +354,18 @@ class LocalTranslationSettings(QGroupBox):
 
     def _update_context_availability(self):
         supported = self._model in PLAMO_MODELS
-        self._context_turns.setEnabled(supported)
-        self._glossary_edit.setEnabled(supported)
-        self._glossary_browse.setEnabled(supported)
+        self._context_turns.setEnabled(True)
+        self._glossary_edit.setEnabled(True)
+        self._glossary_browse.setEnabled(True)
         self._update_glossary_buttons()
         self._host.setEnabled(not supported)
         self._host.setToolTip("PLaMo uses loopback only (127.0.0.1)." if supported else "")
         self._port.setToolTip("PLaMo Google-style /translate port." if supported else "")
-        self._context_turns.setToolTip(t("context_turns_hint" if supported else "context_unavailable_hymt"))
+        self._context_turns.setToolTip(t("context_turns_hint"))
 
     def _update_glossary_buttons(self):
-        supported = self._model in PLAMO_MODELS
-        self._glossary_open_folder.setEnabled(supported and bool(self._glossary_edit.text().strip()))
-        self._glossary_update.setEnabled(supported)
+        self._glossary_open_folder.setEnabled(bool(self._glossary_edit.text().strip()))
+        self._glossary_update.setEnabled(True)
 
     def _open_glossary_folder(self):
         value = self._glossary_edit.text().strip()
@@ -380,8 +382,7 @@ class LocalTranslationSettings(QGroupBox):
             QMessageBox.warning(self, t("local_open_folder"), t("local_open_failed").format(error=error))
 
     def _request_glossary_update(self):
-        if self._model in PLAMO_MODELS:
-            self.glossary_update_requested.emit(self._glossary_edit.text().strip())
+        self.glossary_update_requested.emit(self._glossary_edit.text().strip())
 
     def _choose_glossary(self):
         path, _ = QFileDialog.getOpenFileName(self, "Select glossary", self._glossary_edit.text(),

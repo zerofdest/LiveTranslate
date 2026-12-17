@@ -19,7 +19,7 @@ from tests.unit.test_source_context_config import load_method
 
 def response(text, prompt_tokens=12, completion_tokens=4):
     return SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content=text))],
+        choices=[SimpleNamespace(message=SimpleNamespace(content=text), text=text)],
         usage=SimpleNamespace(prompt_tokens=prompt_tokens, completion_tokens=completion_tokens),
     )
 
@@ -30,7 +30,7 @@ class CompleteTranslationTests(unittest.TestCase):
         with patch.object(translator, "make_openai_client", return_value=client):
             t = translator.Translator("http://127.0.0.1:9/v1", "", "test",
                                       prompt_profile=profile, thinking_style="off", **kwargs)
-        return t, client.chat.completions.create
+        return t, (client.completions.create if profile == translator.HYMT_PROFILE else client.chat.completions.create)
 
     def test_every_profile_uses_one_complete_response(self):
         for profile in (translator.OPENAI_PROFILE, translator.HYMT_PROFILE):
@@ -49,13 +49,13 @@ class CompleteTranslationTests(unittest.TestCase):
                 self.assertEqual(kwargs["extra_body"]["seed"], 123)
                 self.assertTrue(advanced["stream"])  # Caller settings not mutated.
                 self.assertEqual(t.last_usage, (12, 4))
-                self.assertEqual(t._history, [] if profile == translator.HYMT_PROFILE else ["原文"])
+                self.assertEqual(t._history, ["原文"])
 
                 clone = t.with_target_language("en")
                 self.assertEqual(clone.translate("次の文", "ja"), "譯文")
                 self.assertIs(create.call_args.kwargs["stream"], False)
                 self.assertEqual(create.call_count, 2)
-                self.assertEqual(clone._history, [])
+                self.assertEqual(clone._history, ["原文", "次の文"] if profile == translator.HYMT_PROFILE else [])
 
     def test_plamo_uses_google_reply_and_preserves_usage(self):
         t, create = self.make_translator(translator.PLAMO_PROFILE)
