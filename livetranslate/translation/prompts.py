@@ -33,15 +33,10 @@ LANGUAGE_DISPLAY = {
 }
 
 PROMPT_PRESETS = {
-    "daily": (
-        "You are a real-time subtitle translator for casual conversation. "
-        "Translate {source_lang} into {target_lang}.\n"
-        "Rules:\n"
-        "- Output ONLY one single best translation, nothing else.\n"
-        "- Never include alternatives, parenthetical options, annotations, or explanations.\n"
-        "- Keep proper nouns, names, and brand names untranslated.\n"
-        "- Use natural, casual, everyday language. Keep it conversational and concise.\n"
-        "- Auto-correct likely ASR errors based on context and common sense."
+    "default": (
+    "Please translate the following {source_lang} text into {target_lang}, "
+    "taking the provided background information into consideration."
+    "Note that you must ONLY output the translated result without any additional explanation."
     ),
     "esports": (
         "You are a real-time subtitle translator for esports/gaming live streams. "
@@ -85,11 +80,12 @@ OPENAI_PROFILE = "openai_compatible"
 PLAMO_PROFILE = "plamo3"
 HYMT_PROFILE = "hymt3"
 HYMT_PROMPT = (
-    "Translate the following text from {source_lang} into {target_lang}. Note that you should only "
-    "output the translated result without any additional explanation:"
+    "Please translate the following {source_lang} text into {target_lang}, "
+    "taking the provided background information into consideration."
+    "Note that you must ONLY output the translated result without any additional explanation."
 )
 PROMPT_DEFAULTS = {
-    OPENAI_PROFILE: PROMPT_PRESETS["daily"],
+    OPENAI_PROFILE: PROMPT_PRESETS["default"],
     PLAMO_PROFILE: "",
     HYMT_PROFILE: HYMT_PROMPT,
 }

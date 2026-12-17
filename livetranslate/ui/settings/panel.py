@@ -336,7 +336,7 @@ class ControlPanel(QWidget):
         preset_row.setContentsMargins(0, 0, 0, 0)
         preset_row.addWidget(QLabel(t("label_prompt_preset")))
         self._prompt_preset = QComboBox()
-        for key in ("daily", "esports", "anime", "webid", "custom"):
+        for key in ("default", "esports", "anime", "webid", "custom"):
             self._prompt_preset.addItem(t(f"prompt_{key}"), key)
         self._prompt_preset.currentIndexChanged.connect(self._on_prompt_preset_changed)
         preset_row.addWidget(self._prompt_preset, 1)

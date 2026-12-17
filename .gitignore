@@ -9,7 +9,7 @@ __pycache__/
 models/
 logs/
 transcripts/
-user_settings.json
+data/
 
 # IDE
 .vscode/
@@ -28,4 +28,4 @@ build/
 release/
 *.egg-info/
 livetranslate/1.bat
-data/plamo_source_history.txt
+

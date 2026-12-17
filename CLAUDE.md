@@ -142,7 +142,7 @@ Key overlay features:
 - Audio chunk duration is 32 ms (512 samples at 16 kHz).
 - Settings file uses atomic write (write to `.tmp` then `os.replace`) to prevent corruption on crash
 - `Translator._build_system_prompt` catches format errors in user prompt templates, falls back to the current profile default
-- Translation prompt presets: `PROMPT_PRESETS` in `livetranslate/translation/translator.py` (daily/esports/anime), selectable via control panel combo
+- Translation prompt presets: `PROMPT_PRESETS` in `livetranslate/translation/translator.py` (default/esports/anime), selectable via control panel combo
 - `translate()` waits for the complete response; ASR results are commit-only. The FIFO worker publishes each complete translation once.
 - Overlay UI: `update_translation_signal` → `ChatMessage.set_translation()`; no incremental translation updates.
 - `RepetitionError` raised when model output contains repetition loops (pattern length 8+); caught in `_translate_primary`, shows user-facing warning

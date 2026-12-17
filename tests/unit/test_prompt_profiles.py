@@ -19,11 +19,12 @@ def make_translator(monkeypatch, profile, **kwargs):
 
 def test_current_prompt_defaults():
     assert translation_prompts({}) == PROMPT_DEFAULTS
-    assert PROMPT_DEFAULTS[OPENAI_PROFILE] == PROMPT_PRESETS["daily"]
+    assert PROMPT_DEFAULTS[OPENAI_PROFILE] == PROMPT_PRESETS["default"]
     assert PROMPT_DEFAULTS[PLAMO_PROFILE] == ""
     assert PROMPT_DEFAULTS[HYMT_PROFILE] == (
-        "Translate the following text from {source_lang} into {target_lang}. Note that you should only "
-        "output the translated result without any additional explanation:"
+        "Please translate the following {source_lang} text into {target_lang}, "
+        "taking the provided background information into consideration."
+        "Note that you must ONLY output the translated result without any additional explanation."
     )
     assert translation_prompts({"system_prompt": "unused old prompt"}) == PROMPT_DEFAULTS
     saved = {**PROMPT_DEFAULTS, PLAMO_PROFILE: "custom", HYMT_PROFILE: ""}
@@ -37,11 +38,11 @@ def test_saved_profile_is_not_rewritten():
     assert translation_prompts({"translation_prompts": saved}) == saved
 
 
-def test_openai_daily_messages(monkeypatch):
+def test_openai_default_messages(monkeypatch):
     translator = make_translator(monkeypatch, OPENAI_PROFILE, target_language="en")
     prompt = translator._build_system_prompt("ja")
     assert translator._build_messages(prompt, "こんにちは") == [
-        {"role": "system", "content": PROMPT_PRESETS["daily"].format(source_lang="Japanese", target_lang="English")},
+        {"role": "system", "content": PROMPT_PRESETS["default"].format(source_lang="Japanese", target_lang="English")},
         {"role": "user", "content": "こんにちは"},
     ]
 
