@@ -315,6 +315,12 @@ class Translator:
         self._history = []  # list of raw ASR source texts only
         self._last_prompt_tokens = 0
         self._last_completion_tokens = 0
+        self._last_plamo_warnings = ()
+
+    @property
+    def last_plamo_warnings(self):
+        """Display-only diagnostics from the last PLaMo request."""
+        return self._last_plamo_warnings
 
     @property
     def last_usage(self):
@@ -367,6 +373,7 @@ class Translator:
         t._history = []
         t._last_prompt_tokens = 0
         t._last_completion_tokens = 0
+        t._last_plamo_warnings = ()
         return t
 
     def _build_system_prompt(self, source_lang):
@@ -457,9 +464,13 @@ class Translator:
 
     def translate(self, text: str, source_language: str = "en"):
         """Return one complete translation for one ASR segment."""
+        self._last_plamo_warnings = ()
         if self.uses_plamo_gateway:
             response = request_google(self._api_base, text, source_language,
                                       self._target_language, self._timeout)
+            warnings = response.get("warnings", [])
+            if isinstance(warnings, list):
+                self._last_plamo_warnings = tuple(w for w in warnings if isinstance(w, str) and w)
             usage = response.get("usage") or {}
             self._last_prompt_tokens = usage.get("prompt_tokens") or 0
             self._last_completion_tokens = usage.get("completion_tokens") or 0

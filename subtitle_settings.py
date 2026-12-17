@@ -4,6 +4,7 @@ Configures text lines, background, alignment for the subtitle window.
 """
 
 import os
+from copy import deepcopy
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, pyqtSignal, QTimer
@@ -348,6 +349,7 @@ class SubtitleSettingsWidget(QWidget):
             self._hide_anim_combo.setCurrentIndex(idx)
         self._hide_duration_spin.setValue(self._settings.get("auto_hide_duration", 300))
         self._load_display_timing_settings()
+        self._click_through_check.setChecked(self._settings.get("click_through", False))
         self._refresh_lines_list()
 
     def _load_display_timing_settings(self):
@@ -546,7 +548,10 @@ class SubtitleSettingsWidget(QWidget):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if ret == QMessageBox.StandardButton.Yes:
-            self._settings = dict(DEFAULT_SUBTITLE_WIN_SETTINGS)
+            # Visibility and position are managed by the main window, not this reset.
+            state = {key: self._settings[key] for key in ("enabled", "window_x", "window_y")
+                     if key in self._settings}
+            self._settings = {**DEFAULT_SUBTITLE_WIN_SETTINGS, **state}
             self.update_settings(self._settings)
             self._schedule_emit()
 
@@ -715,11 +720,32 @@ class SubtitleSettingsDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self._widget = SubtitleSettingsWidget(current_settings, self)
-        self._widget.settings_changed.connect(self.settings_changed.emit)
+        self._committed_settings = deepcopy(self._widget.get_settings())
         layout.addWidget(make_scroll_area(self._widget))
+        footer = QHBoxLayout()
+        footer.addStretch()
+        cancel_button = QPushButton(t("subwin_cancel"))
+        cancel_button.clicked.connect(self.reject)
+        footer.addWidget(cancel_button)
+        confirm_button = QPushButton(t("settings_confirm"))
+        confirm_button.clicked.connect(self._confirm)
+        footer.addWidget(confirm_button)
+        layout.addLayout(footer)
         self.setWindowTitle(t("subwin_settings"))
         self.setMinimumSize(520, 400)
         self.resize(560, min(640, available_screen_height(self)))
 
+    def _confirm(self):
+        self._widget._debounce_timer.stop()
+        self._committed_settings = deepcopy(self._widget.get_settings())
+        self.settings_changed.emit(deepcopy(self._committed_settings))
+        self.accept()
+
+    def reject(self):
+        self._widget._debounce_timer.stop()
+        self._widget.update_settings(deepcopy(self._committed_settings))
+        self._widget._debounce_timer.stop()
+        super().reject()
+
     def get_settings(self) -> dict:
-        return self._widget.get_settings()
+        return deepcopy(self._committed_settings)

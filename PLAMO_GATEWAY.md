@@ -63,20 +63,28 @@ An invalid or unreadable source at confirmation displays an error and disables
 the entire glossary, even if an older generated JSON remains on disk. An empty
 path disables the glossary. Use **Open Folder** to open the directory containing
 the selected source file. Use **Update** after editing the file (even when its
-path has not changed). Update validates the text again, regenerates the JSON,
-and immediately saves a new glossary revision without applying other pending
-settings or restarting llama-server. The next translation uses the new glossary;
-an invalid update disables it instead of reusing old entries. Editing the file
-without clicking Update does not refresh it automatically.
+path has not changed). Update stages a forced refresh. Press **Confirm** to validate the text,
+regenerate the JSON and commit the new revision together with other pending
+settings. The next translation uses the new glossary; an invalid confirmed
+update disables it instead of reusing old entries. Closing Settings without
+Confirm discards the staged update. Editing the file without clicking Update
+does not refresh it automatically.
 Old settings with no prepared glossary revision are
 migrated once by the launcher before starting the application. Do not use the
 generated JSON itself as input.
 
 ## Inference
 
-The gateway reads the locally saved PLaMo prompt and constructs PFML with BOS,
-dataset, context (prompt + verified history), optional glossary, input, and
-output. The gateway alone handles language-code aliases and sanitizes PFML
+The gateway reads `translation_prompts.plamo3` from the committed
+`user_settings.json` on every translation request. Leave this prompt empty
+unless a context description is known to improve translation. The prompt is
+literal context text, not a template; language placeholders are not expanded.
+The sanitized prompt is placed before verified source history in the PFML3
+context field, separated by one newline when both are nonempty. If either
+is empty, no extra separator is inserted. The optional glossary remains a
+separate PFML field followed by input and output. The Google-style request
+still carries only the source text and language codes; a caller cannot
+override the saved prompt. The gateway alone handles language-code aliases and sanitizes PFML
 control tokens from external text fields. Unknown source language codes omit
 the input language key; an unsupported target code produces HTTP 400.
 
@@ -102,10 +110,33 @@ and `total_tokens` from the backend usage object, falling back to the sum of
 prompt and completion tokens if the total is absent. Unreported counts are
 displayed as `N/A`. Retries print their own prompt and token statistics, followed
 by request totals across both attempts. Diagnostics are printed to the existing
-terminal only; the Google request and response formats are unchanged.
+terminal only. Successful translations retain the same text and usage fields.
+
+### Overlay diagnostics
+
+A backend completion with `finish_reason=length` keeps any partial translation
+and reports a display-only error. An empty translation still gets one retry;
+if both attempts return empty text, the original source is returned and an
+error is reported. These responses include an optional `warnings` array
+separate from `sentences` and `usage`. LiveTranslate displays those messages in
+the Overlay only; subtitle text, transcript output, and copied/exported
+translations are unchanged. Other finish reasons still return HTTP 502 and
+use the existing Overlay error handling. Additional subtitle target diagnostics
+are labelled by language in the Overlay.
 
 Run the headless gateway tests with:
 
 ```cmd
 python -m unittest discover -s tests -p "test_plamo_google_gateway.py" -v
 ```
+
+
+## Confirm and discard settings
+
+Settings edits are isolated from the active configuration. General, model,
+prompt, local translation, glossary, overlay, subtitle and transcript changes
+only take effect after successful Confirm. Closing or hiding Settings without
+Confirm discards all edits, including reset requests, and reopening restores
+the committed values. Explicit quick controls outside Settings (such as
+changing a target language or moving a window) continue to operate immediately.
+Downloads and other explicit file operations are not undone on cancellation.

@@ -164,7 +164,7 @@ Q8 量化優先。
 
 CrispASR 在伺服器端偵測語音起止，並依靜音區間斷句。
 
-**Max speech（最長語音時長）**：在 `Settings → VAD / ASR → Timing` 中調整，預設 `8.0 s`，範圍 `2.0–30.0 s`，支援運行期間即時變更。收到 `speech_started` 事件後，用戶端依已傳送的音訊長度計算當前語音片段時長。若先偵測到自然語音結束，則由伺服器提交片段；若持續說話直至達到上限，LiveTranslate 會主動發送 `input_audio_buffer.commit`。此參數控制斷句，而非保證端到端延遲。
+**Max speech（最長語音時長）**：在 `Settings → VAD / ASR → Timing` 中調整，預設 `8.0 s`，範圍 `2.0–30.0 s`，可在運行期間按下 Confirm 套用。未按 Confirm 就關閉 Settings 時，所有未確認的設定變更均會捨棄。收到 `speech_started` 事件後，用戶端依已傳送的音訊長度計算當前語音片段時長。若先偵測到自然語音結束，則由伺服器提交片段；若持續說話直至達到上限，LiveTranslate 會主動發送 `input_audio_buffer.commit`。此參數控制斷句，而非保證端到端延遲。
 
 **Commit-only ASR**：用戶端要求 `session.created` 事件包含 `server_vad: true`，並拒絕 `partial_transcription: true`。只處理 `conversation.item.input_audio_transcription.completed`，忽略增量文字事件。只在 ASR 分段完成後發起翻譯請求，並在完整譯文返回後一次顯示。
 

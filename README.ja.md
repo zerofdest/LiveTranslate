@@ -169,7 +169,7 @@ Chat Completions 互換 API を提供し、モデル固有のプロンプト形�
 
 CrispASR がサーバー側で発話を検出し、無音区間に基づいて分割します。
 
-**Max speech（最大発話時間）：** `Settings → VAD / ASR → Timing` で設定できます。既定値は `8.0 s`、設定範囲は `2.0–30.0 s` で、動作中にも変更可能です。`speech_started` イベントを受信すると、クライアントは送信済みの音声データ量から現在の発話区間の長さを計算します。自然な発話終了が先に検出された場合はサーバーが区間を commit します。上限まで発話が続いた場合は LiveTranslate が `input_audio_buffer.commit` を能動的に送信します。この設定は区間分割を制御するものであり、エンドツーエンドの遅延を保証するものではありません。
+**Max speech（最大発話時間）：** `Settings → VAD / ASR → Timing` で設定できます。既定値は `8.0 s`、設定範囲は `2.0–30.0 s` で、動作中にも Settings の Confirm を押すことで変更できます。Confirm を押さずに Settings を閉じると、未確定の設定変更はすべて破棄されます。`speech_started` イベントを受信すると、クライアントは送信済みの音声データ量から現在の発話区間の長さを計算します。自然な発話終了が先に検出された場合はサーバーが区間を commit します。上限まで発話が続いた場合は LiveTranslate が `input_audio_buffer.commit` を能動的に送信します。この設定は区間分割を制御するものであり、エンドツーエンドの遅延を保証するものではありません。
 
 **Commit-only ASR：** クライアントは `session.created` イベントに `server_vad: true` が含まれることを要求し、`partial_transcription: true` を拒否します。`conversation.item.input_audio_transcription.completed` のみを処理し、逐次テキストイベントは無視します。ASR の確定結果のみを翻訳し、翻訳結果がすべて揃ってから字幕に表示します。
 

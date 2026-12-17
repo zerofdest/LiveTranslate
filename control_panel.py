@@ -1,6 +1,8 @@
 import json
 import logging
 import os
+import tempfile
+from copy import deepcopy
 from pathlib import Path
 
 from PyQt6.QtCore import QTimer, pyqtSignal
@@ -44,7 +46,7 @@ from llama_downloads import PLAMO_MODELS
 from translator import (OPENAI_PROFILE, PLAMO_PROFILE, HYMT_PROFILE,
                         PROMPT_DEFAULTS, PROMPT_PRESETS, translation_prompts, translation_extra_body)
 from translation_local_settings import LocalTranslationSettings
-from plamo_bridge import prepare_glossary_settings
+from plamo_bridge import GLOSSARY_JSON_PATH, prepare_glossary_settings
 
 log = logging.getLogger("LiveTranslate.Panel")
 
@@ -91,6 +93,38 @@ def _remove_legacy_stream_options(settings):
                     model.pop("extra_body", None)
 
 
+def _merge_draft_changes(baseline, draft, committed):
+    """Merge edited fields only, preserving independent changes made outside Settings."""
+    result = deepcopy(committed)
+    for key in baseline.keys() - draft.keys():
+        result.pop(key, None)
+    for key, value in draft.items():
+        if key in baseline and value == baseline[key]:
+            continue
+        if isinstance(value, dict) and isinstance(baseline.get(key), dict) and isinstance(committed.get(key), dict):
+            result[key] = _merge_draft_changes(baseline[key], value, committed[key])
+        else:
+            result[key] = deepcopy(value)
+    return result
+
+
+def _restore_glossary_file(previous):
+    """Restore the compiled glossary if committing settings fails."""
+    if previous is None:
+        GLOSSARY_JSON_PATH.unlink(missing_ok=True)
+        return
+    if GLOSSARY_JSON_PATH.exists() and GLOSSARY_JSON_PATH.read_bytes() == previous:
+        return
+    fd, path = tempfile.mkstemp(dir=GLOSSARY_JSON_PATH.parent, prefix="glossary-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(previous)
+        os.replace(path, GLOSSARY_JSON_PATH)
+    finally:
+        if os.path.exists(path):
+            os.unlink(path)
+
+
 class ControlPanel(QWidget):
     """Settings and monitoring panel."""
 
@@ -109,13 +143,12 @@ class ControlPanel(QWidget):
         self.setMinimumSize(480, 420)
         self.resize(520, min(650, available_screen_height(self)))
 
-        self._current_settings = saved_settings if saved_settings is not None else (_load_saved_settings() or {})
+        self._current_settings = deepcopy(saved_settings if saved_settings is not None else (_load_saved_settings() or {}))
         self._startup_server_command = server_command(self._current_settings)
         self._startup_ui_lang = get_lang()
         self._current_settings["translation_prompts"] = translation_prompts(self._current_settings)
         self._current_settings.pop("system_prompt", None)
         _remove_legacy_stream_options(self._current_settings)
-        self._dirty_prompt_profiles = set()
 
         if "models" not in self._current_settings:
             tc = config["translation"]
@@ -134,9 +167,29 @@ class ControlPanel(QWidget):
             self._current_settings.get("target_language", config["translation"]["target_language"]),
             self.get_active_model(),
         )
+        self._confirmation_pending = False
+        self._reload_draft = False
+        self._reset_positions_pending = False
+        self._glossary_update_pending = False
+        self._draft_settings = deepcopy(self._current_settings)
         layout = QVBoxLayout(self)
-        tabs = QTabWidget()
+        self._tabs = self._build_tabs()
+        layout.addWidget(self._tabs)
+        self._collect_draft_settings()
+        self._draft_baseline = deepcopy(self._draft_settings)
+        self._current_settings = deepcopy(self._draft_settings)
 
+        footer = QHBoxLayout()
+        footer.addStretch()
+        self._confirm_button = QPushButton(t("settings_confirm"))
+        self._confirm_button.clicked.connect(self._confirm_settings)
+        footer.addWidget(self._confirm_button)
+        layout.addLayout(footer)
+        self._bench_result.connect(self._on_bench_result)
+        QTimer.singleShot(0, self._fit_height)
+
+    def _build_tabs(self):
+        tabs = QTabWidget()
         tabs.addTab(make_scroll_area(self._create_vad_tab()), t("tab_vad_asr"))
         tabs.addTab(
             make_scroll_area(self._create_translation_tab()), t("tab_translation")
@@ -147,22 +200,50 @@ class ControlPanel(QWidget):
         tabs.addTab(make_scroll_area(self._create_transcript_tab()), t("tab_transcript"))
         tabs.addTab(self._create_changelog_tab(), t("tab_changelog"))
 
-        layout.addWidget(tabs)
-        footer = QHBoxLayout()
-        footer.addStretch()
-        self._confirm_button = QPushButton(t("settings_confirm"))
-        self._confirm_button.clicked.connect(self._confirm_settings)
-        footer.addWidget(self._confirm_button)
-        layout.addLayout(footer)
+        return tabs
 
-        self._bench_result.connect(self._on_bench_result)
+    def _discard_draft(self):
+        self._confirmation_pending = False
+        self._reset_positions_pending = False
+        self._glossary_update_pending = False
+        self._local_translation.cancel_confirmation()
+        self._subtitle_widget._debounce_timer.stop()
+        self._confirm_button.setEnabled(True)
+        self._tabs.setEnabled(True)
+        self._draft_settings = deepcopy(self._current_settings)
+        self._draft_baseline = deepcopy(self._current_settings)
+        self._reload_draft = True
 
-        self._save_timer = QTimer()
-        self._save_timer.setSingleShot(True)
-        self._save_timer.setInterval(300)
-        self._save_timer.timeout.connect(self._do_auto_save)
+    def _reload_settings_controls(self):
+        old = self._tabs
+        current_tab = old.currentIndex()
+        old.hide()
+        self._draft_settings = deepcopy(self._current_settings)
+        self._tabs = self._build_tabs()
+        self.layout().replaceWidget(old, self._tabs)
+        old.setParent(None)
+        old.deleteLater()
+        self._tabs.setCurrentIndex(current_tab)
+        self._tabs.show()
+        self._collect_draft_settings()
+        self._draft_baseline = deepcopy(self._draft_settings)
+        self._reload_draft = False
 
-        QTimer.singleShot(0, self._fit_height)
+    def showEvent(self, event):
+        if self._reload_draft:
+            self._reload_settings_controls()
+        super().showEvent(event)
+
+    def hideEvent(self, event):
+        # A deliberate close/hide discards pending changes. Minimize is not exit.
+        if not event.spontaneous() and not self._reload_draft:
+            self._discard_draft()
+        super().hideEvent(event)
+
+    def closeEvent(self, event):
+        if not self._reload_draft:
+            self._discard_draft()
+        super().closeEvent(event)
 
     def _fit_height(self):
         """Resize to content height, clamped to the screen (issue #39)."""
@@ -174,7 +255,7 @@ class ControlPanel(QWidget):
     def _create_vad_tab(self):
         widget = QWidget()
         layout = QVBoxLayout(widget)
-        s = self._current_settings
+        s = self._draft_settings
 
         asr_group = QGroupBox(t("group_asr_input"))
         asr_layout = QGridLayout(asr_group)
@@ -191,7 +272,6 @@ class ControlPanel(QWidget):
             self._asr_lang.setCurrentIndex(idx)
         asr_layout.addWidget(QLabel(t("label_language_hint")), 0, 0)
         asr_layout.addWidget(self._asr_lang, 0, 1)
-        self._asr_lang.currentIndexChanged.connect(self._auto_save)
 
         self._audio_device = QComboBox()
         self._audio_device.addItem(t("audio_disabled"))
@@ -214,7 +294,6 @@ class ControlPanel(QWidget):
             self._audio_device.setCurrentIndex(1)  # system default
         asr_layout.addWidget(QLabel(t("label_audio")), 1, 0)
         asr_layout.addWidget(self._audio_device, 1, 1)
-        self._audio_device.currentIndexChanged.connect(self._auto_save)
 
         self._mic_device = QComboBox()
         self._mic_device.addItem(t("mic_disabled"))
@@ -236,7 +315,6 @@ class ControlPanel(QWidget):
                     self._mic_device.setCurrentIndex(idx)
         asr_layout.addWidget(QLabel(t("label_mic")), 2, 0)
         asr_layout.addWidget(self._mic_device, 2, 1)
-        self._mic_device.currentIndexChanged.connect(self._auto_save)
 
         self._ui_lang_combo = QComboBox()
         for code, name in UI_LANGUAGES:
@@ -256,7 +334,6 @@ class ControlPanel(QWidget):
         self._crispasr_default_url = self._config["asr"].get("crispasr_url") or DEFAULT_CRISPASR_URL
         self._crispasr_url_edit = QLineEdit(s.get("crispasr_url") or self._crispasr_default_url)
         self._crispasr_url_edit.setPlaceholderText(self._crispasr_default_url)
-        self._crispasr_url_edit.editingFinished.connect(self._auto_save)
         crispasr_layout.addWidget(QLabel(t("crispasr_websocket_url")), 0, 0)
         crispasr_layout.addWidget(self._crispasr_url_edit, 0, 1)
         crispasr_hint = QLabel(t("crispasr_server_hint"))
@@ -270,7 +347,6 @@ class ControlPanel(QWidget):
         self._max_speech.setValue(s.get("max_speech_duration", self._config["asr"]["max_speech_duration"]))
         self._max_speech.setSuffix(" s")
         self._max_speech.setToolTip(t("crispasr_max_speech_hint"))
-        self._max_speech.valueChanged.connect(self._auto_save)
         crispasr_layout.addWidget(QLabel(t("label_max_speech")), 2, 0)
         crispasr_layout.addWidget(self._max_speech, 2, 1)
 
@@ -282,7 +358,7 @@ class ControlPanel(QWidget):
     def _create_translation_tab(self):
         widget = QWidget()
         layout = QVBoxLayout(widget)
-        s = self._current_settings
+        s = self._draft_settings
 
         backend_row = QHBoxLayout()
         backend_label = QLabel(t("translation_backend"))
@@ -338,6 +414,9 @@ class ControlPanel(QWidget):
         self._prompt_preset.currentIndexChanged.connect(self._on_prompt_preset_changed)
         preset_row.addWidget(self._prompt_preset, 1)
         prompt_layout.addWidget(self._prompt_preset_row)
+        self._plamo_prompt_hint = QLabel(t("plamo_prompt_hint"))
+        self._plamo_prompt_hint.setWordWrap(True)
+        prompt_layout.addWidget(self._plamo_prompt_hint)
         self._prompt_edit = QTextEdit()
         self._prompt_edit.setFont(QFont("Consolas", 9))
         self._prompt_edit.setMaximumHeight(100)
@@ -345,10 +424,6 @@ class ControlPanel(QWidget):
         restore = QPushButton(t("btn_restore_default"))
         restore.clicked.connect(self._restore_prompt_default)
         prompt_layout.addWidget(restore)
-        self._prompt_debounce = QTimer()
-        self._prompt_debounce.setSingleShot(True)
-        self._prompt_debounce.setInterval(600)
-        self._prompt_debounce.timeout.connect(self._apply_prompt)
         self._prompt_profile = None
         self._prompt_edit.textChanged.connect(self._on_prompt_text_changed)
         layout.addWidget(self._prompt_group)
@@ -373,9 +448,8 @@ class ControlPanel(QWidget):
         self._timeout_spin.setValue(s.get("timeout", 5))
         self._timeout_spin.setSuffix(" s")
         self._timeout_spin.valueChanged.connect(
-            lambda v: self._current_settings.update({"timeout": v})
+            lambda v: self._draft_settings.update({"timeout": v})
         )
-        self._timeout_spin.valueChanged.connect(self._auto_save)
         net_layout.addWidget(self._timeout_spin, 0, 1)
         layout.addWidget(net_group)
 
@@ -389,7 +463,7 @@ class ControlPanel(QWidget):
 
         widget = QWidget()
         layout = QVBoxLayout(widget)
-        s = self._current_settings.get("style", dict(DEFAULT_STYLE))
+        s = self._draft_settings.get("style", dict(DEFAULT_STYLE))
 
         # Preset group
         preset_group = QGroupBox(t("group_preset"))
@@ -426,7 +500,7 @@ class ControlPanel(QWidget):
         reset_btn.clicked.connect(self._reset_style)
         preset_layout.addWidget(reset_btn)
         reset_pos_btn = QPushButton(t("btn_reset_positions"))
-        reset_pos_btn.clicked.connect(self.reset_positions.emit)
+        reset_pos_btn.clicked.connect(self._stage_reset_positions)
         preset_layout.addWidget(reset_pos_btn)
         layout.addWidget(preset_group)
 
@@ -449,7 +523,6 @@ class ControlPanel(QWidget):
         self._bg_opacity.setSuffix("%")
         self._bg_opacity.setValue(round(s.get("bg_opacity", DEFAULT_STYLE["bg_opacity"]) / 255 * 100))
         self._bg_opacity.valueChanged.connect(self._on_style_value_changed)
-        self._bg_opacity.valueChanged.connect(self._auto_save)
         bg_layout.addWidget(self._bg_opacity, 1, 1)
 
         bg_layout.addWidget(QLabel(t("label_header_color")), 2, 0)
@@ -467,7 +540,6 @@ class ControlPanel(QWidget):
         self._header_opacity.setSuffix("%")
         self._header_opacity.setValue(round(s.get("header_opacity", DEFAULT_STYLE["header_opacity"]) / 255 * 100))
         self._header_opacity.valueChanged.connect(self._on_style_value_changed)
-        self._header_opacity.valueChanged.connect(self._auto_save)
         bg_layout.addWidget(self._header_opacity, 3, 1)
 
         bg_layout.addWidget(QLabel(t("label_border_radius")), 4, 0)
@@ -478,7 +550,6 @@ class ControlPanel(QWidget):
         )
         self._border_radius.setSuffix(" px")
         self._border_radius.valueChanged.connect(self._on_style_value_changed)
-        self._border_radius.valueChanged.connect(self._auto_save)
         bg_layout.addWidget(self._border_radius, 4, 1)
 
         layout.addWidget(bg_group)
@@ -495,7 +566,6 @@ class ControlPanel(QWidget):
             QFont(s.get("original_font_family", DEFAULT_STYLE["original_font_family"]))
         )
         self._orig_font_combo.currentFontChanged.connect(self._on_style_value_changed)
-        self._orig_font_combo.currentFontChanged.connect(self._auto_save)
         text_layout.addWidget(self._orig_font_combo, 0, 1)
 
         text_layout.addWidget(QLabel(t("label_original_font_size")), 1, 0)
@@ -506,7 +576,6 @@ class ControlPanel(QWidget):
         )
         self._orig_font_size.setSuffix(" pt")
         self._orig_font_size.valueChanged.connect(self._on_style_value_changed)
-        self._orig_font_size.valueChanged.connect(self._auto_save)
         text_layout.addWidget(self._orig_font_size, 1, 1)
 
         text_layout.addWidget(QLabel(t("label_original_color")), 2, 0)
@@ -528,7 +597,6 @@ class ControlPanel(QWidget):
             )
         )
         self._trans_font_combo.currentFontChanged.connect(self._on_style_value_changed)
-        self._trans_font_combo.currentFontChanged.connect(self._auto_save)
         text_layout.addWidget(self._trans_font_combo, 3, 1)
 
         text_layout.addWidget(QLabel(t("label_translation_font_size")), 4, 0)
@@ -539,7 +607,6 @@ class ControlPanel(QWidget):
         )
         self._trans_font_size.setSuffix(" pt")
         self._trans_font_size.valueChanged.connect(self._on_style_value_changed)
-        self._trans_font_size.valueChanged.connect(self._auto_save)
         text_layout.addWidget(self._trans_font_size, 4, 1)
 
         text_layout.addWidget(QLabel(t("label_translation_color")), 5, 0)
@@ -571,7 +638,6 @@ class ControlPanel(QWidget):
         self._window_opacity.setSuffix("%")
         self._window_opacity.setValue(s.get("window_opacity", DEFAULT_STYLE["window_opacity"]))
         self._window_opacity.valueChanged.connect(self._on_style_value_changed)
-        self._window_opacity.valueChanged.connect(self._auto_save)
         win_layout.addWidget(self._window_opacity, 0, 1)
         layout.addWidget(win_group)
 
@@ -599,7 +665,6 @@ class ControlPanel(QWidget):
                 f"background-color: {hex_c}; border: 1px solid #888; border-radius: 3px;"
             )
             self._on_style_value_changed()
-            self._auto_save()
 
     def _collect_style(self) -> dict:
         return {
@@ -662,7 +727,6 @@ class ControlPanel(QWidget):
         self._block_style_signals(True)
         self._apply_style_to_controls(preset)
         self._block_style_signals(False)
-        self._auto_save()
 
     def _on_style_value_changed(self, *_args):
         """When any style control changes manually, switch preset to Custom."""
@@ -671,7 +735,6 @@ class ControlPanel(QWidget):
             self._style_preset.blockSignals(True)
             self._style_preset.setCurrentIndex(custom_idx)
             self._style_preset.blockSignals(False)
-        self._auto_save()
 
     def _reset_style(self):
         from subtitle_overlay import DEFAULT_STYLE
@@ -682,7 +745,6 @@ class ControlPanel(QWidget):
         self._block_style_signals(True)
         self._apply_style_to_controls(DEFAULT_STYLE)
         self._block_style_signals(False)
-        self._auto_save()
 
     def _block_style_signals(self, block: bool):
         for w in (
@@ -701,28 +763,59 @@ class ControlPanel(QWidget):
 
     def _create_subtitle_tab(self):
         subtitle_settings = _merge_settings(
-            DEFAULT_SUBTITLE_WIN_SETTINGS, self._current_settings.get("subtitle_mode"),
+            DEFAULT_SUBTITLE_WIN_SETTINGS, self._draft_settings.get("subtitle_mode"),
         )
-        self._current_settings["subtitle_mode"] = subtitle_settings
+        self._draft_settings["subtitle_mode"] = subtitle_settings
         self._subtitle_widget = SubtitleSettingsWidget(
-            subtitle_settings, model_provider=self.get_active_model,
-            target_language=self._current_settings["target_language"],
+            subtitle_settings, model_provider=self.get_draft_active_model,
+            target_language=self._draft_settings["target_language"],
         )
         self._subtitle_widget.settings_changed.connect(self._on_subtitle_settings_changed)
         return self._subtitle_widget
 
     def _on_subtitle_settings_changed(self, s):
-        self._current_settings["subtitle_mode"] = s
-        self._auto_save()
-        self.subtitle_settings_changed.emit(s)
+        self._draft_settings["subtitle_mode"] = deepcopy(s)
 
     def update_subtitle_settings(self, s):
         s = _merge_settings(DEFAULT_SUBTITLE_WIN_SETTINGS, s)
-        self._current_settings["subtitle_mode"] = s
-        self._subtitle_widget.update_settings(s)
+        self._draft_settings["subtitle_mode"] = deepcopy(s)
+        if not self._reload_draft:
+            self._subtitle_widget.update_settings(s)
 
     def update_subtitle_target_language(self, lang):
-        self._subtitle_widget.set_target_language(lang)
+        # Explicit Overlay/tray actions are already committed and may update
+        # their matching draft field without publishing other pending changes.
+        self._draft_settings["target_language"] = lang
+        self._draft_baseline["target_language"] = lang
+        if not self._reload_draft:
+            self._subtitle_widget.set_target_language(lang)
+
+    def sync_external_asr_language(self, code):
+        self._draft_settings["asr_language"] = code
+        self._draft_baseline["asr_language"] = code
+        if not self._reload_draft:
+            idx = self._asr_lang.findData(code)
+            if idx >= 0:
+                self._asr_lang.blockSignals(True)
+                self._asr_lang.setCurrentIndex(idx)
+                self._asr_lang.blockSignals(False)
+
+    def sync_external_subtitle_click_through(self, checked):
+        self._draft_settings.setdefault("subtitle_mode", {})["click_through"] = checked
+        self._draft_baseline.setdefault("subtitle_mode", {})["click_through"] = checked
+        if not self._reload_draft:
+            w = self._subtitle_widget
+            w._click_through_check.blockSignals(True)
+            w._click_through_check.setChecked(checked)
+            w._click_through_check.blockSignals(False)
+            w._settings["click_through"] = checked
+
+    def sync_external_active_model(self, index):
+        if self._draft_settings.get("models") == self._draft_baseline.get("models"):
+            self._draft_settings["active_model"] = index
+            self._draft_baseline["active_model"] = index
+            if not self._reload_draft:
+                self._refresh_model_list()
 
     # ── Benchmark Tab ──
 
@@ -776,7 +869,7 @@ class ControlPanel(QWidget):
 
         widget = QWidget()
         layout = QVBoxLayout(widget)
-        s = self._current_settings
+        s = self._draft_settings
 
         # Transcript auto-save group
         ts_group = QGroupBox(t("group_transcript"))
@@ -784,7 +877,6 @@ class ControlPanel(QWidget):
         self._auto_save_transcript_cb = QCheckBox(t("label_auto_save_transcript"))
         self._auto_save_transcript_cb.setToolTip(t("auto_save_transcript_tooltip"))
         self._auto_save_transcript_cb.setChecked(s.get("auto_save_transcript", True))
-        self._auto_save_transcript_cb.toggled.connect(self._auto_save)
         ts_layout.addWidget(self._auto_save_transcript_cb, 1)
         ts_open_btn = QPushButton(t("btn_open_transcripts"))
         ts_open_btn.clicked.connect(self._open_transcripts_folder)
@@ -806,8 +898,8 @@ class ControlPanel(QWidget):
 
     def _refresh_model_list(self):
         self._model_list.clear()
-        active = self._current_settings.get("active_model", 0)
-        for i, m in enumerate(self._current_settings.get("models", [])):
+        active = self._draft_settings.get("active_model", 0)
+        for i, m in enumerate(self._draft_settings.get("models", [])):
             prefix = ">>> " if i == active else "    "
             proxy = m.get("proxy", "none")
             proxy_tag = f"  [proxy: {proxy}]" if proxy != "none" else ""
@@ -834,14 +926,12 @@ class ControlPanel(QWidget):
         if dlg.exec():
             data = dlg.get_data()
             if data["name"] and data["model"]:
-                self._current_settings.setdefault("models", []).append(data)
+                self._draft_settings.setdefault("models", []).append(data)
                 self._refresh_model_list()
-                _save_settings(self._current_settings)
-                self._emit_models_list_changed()
 
     def _edit_model(self):
         row = self._model_list.currentRow()
-        models = self._current_settings.get("models", [])
+        models = self._draft_settings.get("models", [])
         if row < 0 or row >= len(models):
             return
         dlg = ModelEditDialog(self, models[row])
@@ -850,54 +940,46 @@ class ControlPanel(QWidget):
             if data["name"] and data["model"]:
                 models[row] = data
                 self._refresh_model_list()
-                _save_settings(self._current_settings)
-                self._emit_models_list_changed()
-                # Re-apply if editing the active model
-                active = self._current_settings.get("active_model", 0)
-                if row == active and self._current_settings.get("translation_backend") != LOCAL_BACKEND:
-                    self.model_changed.emit(data)
 
     def _dup_model(self):
         row = self._model_list.currentRow()
-        models = self._current_settings.get("models", [])
+        models = self._draft_settings.get("models", [])
         if row < 0 or row >= len(models):
             return
-        dup = dict(models[row])
+        dup = deepcopy(models[row])
         dup["name"] = dup["name"] + " (copy)"
         models.append(dup)
         self._refresh_model_list()
-        _save_settings(self._current_settings)
-        self._emit_models_list_changed()
 
     def _remove_model(self):
         row = self._model_list.currentRow()
-        models = self._current_settings.get("models", [])
+        models = self._draft_settings.get("models", [])
         if row < 0 or row >= len(models) or len(models) <= 1:
             return
         models.pop(row)
-        active = self._current_settings.get("active_model", 0)
-        if active >= len(models):
-            self._current_settings["active_model"] = len(models) - 1
+        active = self._draft_settings.get("active_model", 0)
+        if row < active:
+            self._draft_settings["active_model"] = active - 1
+        elif active >= len(models):
+            self._draft_settings["active_model"] = len(models) - 1
         self._refresh_model_list()
         self._model_list.setCurrentRow(min(row, len(models) - 1))
-        _save_settings(self._current_settings)
-        self._emit_models_list_changed()
 
     def _on_model_double_clicked(self, item):
         row = self._model_list.row(item)
-        models = self._current_settings.get("models", [])
+        models = self._draft_settings.get("models", [])
         if 0 <= row < len(models):
             self._model_list.setCurrentRow(row)
             self._edit_model()
 
     def _run_benchmark(self):
-        models = self._current_settings.get("models", [])
+        models = self._draft_settings.get("models", [])
         if not models:
             return
 
         source_lang = self._bench_lang.currentText()
         target_lang = self._bench_target.currentText()
-        timeout_s = self._current_settings.get("timeout", 5)
+        timeout_s = self._draft_settings.get("timeout", 5)
 
         self._bench_btn.setEnabled(False)
         self._bench_btn.setText(t("testing"))
@@ -907,7 +989,7 @@ class ControlPanel(QWidget):
 
         src = LANGUAGE_DISPLAY.get(source_lang, source_lang)
         tgt = LANGUAGE_DISPLAY.get(target_lang, target_lang)
-        prompt = self._current_settings["translation_prompts"][OPENAI_PROFILE]
+        prompt = self._draft_settings["translation_prompts"][OPENAI_PROFILE]
         try:
             prompt = prompt.format(source_lang=src, target_lang=tgt)
         except (KeyError, IndexError, ValueError) as e:
@@ -927,78 +1009,95 @@ class ControlPanel(QWidget):
 
     # ── Shared logic ──
 
-    def _auto_save(self):
-        self._save_timer.start()
-
-    def _do_auto_save(self):
-        self._apply_settings()
-        _save_settings(self._current_settings)
+    def _stage_reset_positions(self):
+        self._reset_positions_pending = True
+        QMessageBox.information(self, self.windowTitle(), "Window positions will reset on Confirm.")
 
     def _confirm_settings(self):
+        if self._confirmation_pending:
+            return
         if self._translation_backend.currentData() == LOCAL_BACKEND:
+            self._confirmation_pending = True
             self._confirm_button.setEnabled(False)
+            self._tabs.setEnabled(False)
             self._local_translation.check_for_confirmation()
         else:
             self._commit_confirmed_settings()
 
     def _local_confirmation_checked(self, ready):
+        if not self._confirmation_pending:
+            return
+        self._confirmation_pending = False
         self._confirm_button.setEnabled(True)
+        self._tabs.setEnabled(True)
         if ready and self._translation_backend.currentData() == LOCAL_BACKEND:
             self._commit_confirmed_settings()
 
     def _update_glossary(self, path):
-        """Commit only glossary settings; never restart the local model."""
-        previous = self._current_settings.get(LOCAL_BACKEND) or {}
-        local = {**previous, "glossary_path": path}
-        error = prepare_glossary_settings(local, previous, force=True)
-        proposed = {**self._current_settings, LOCAL_BACKEND: local}
-        if not _save_settings(proposed):
-            QMessageBox.warning(self, self.windowTitle(), t("settings_save_failed"))
-            return
-
-        self._current_settings.update(proposed)
-        if error:
-            QMessageBox.warning(self, "Glossary error",
-                                f"{error}\nTranslation will continue without glossary.")
-        elif local["glossary_enabled"]:
-            QMessageBox.information(self, "Glossary updated",
-                                    "Glossary validated and JSON regenerated.")
-        else:
-            QMessageBox.information(self, "Glossary updated",
-                                    "Glossary is disabled (empty path or no entries).")
+        """Stage a forced glossary refresh, including when the path is unchanged."""
+        self._glossary_update_pending = True
+        QMessageBox.information(self, "Glossary update", "Glossary will be updated on Confirm.")
 
     def _commit_confirmed_settings(self):
-        self._save_timer.stop()
-        if self._prompt_debounce.isActive():
-            self._prompt_debounce.stop()
-            self._apply_prompt()
-        self._apply_settings()
-        proposed = {
-            **self._current_settings,
-            "translation_backend": self._translation_backend.currentData(),
-            "ui_lang": self._ui_lang_combo.currentData() or self._startup_ui_lang,
-            LOCAL_BACKEND: self._local_translation.get_settings(),
-        }
+        self._collect_draft_settings()
+        proposed = _merge_draft_changes(self._draft_baseline, self._draft_settings, self._current_settings)
+        # Model-list edits and its selected index form one consistent unit.
+        if self._draft_settings.get("models") != self._draft_baseline.get("models"):
+            proposed["active_model"] = self._draft_settings.get("active_model", 0)
+        active = self._active_model_for(proposed)
+        proposed["target_language"] = target_language_selection(
+            proposed.get("target_language", self._config["translation"]["target_language"]), active)
+        previous_local = self._current_settings.get(LOCAL_BACKEND) or {}
+        glossary_path = str(proposed[LOCAL_BACKEND].get("glossary_path") or "").strip()
+        compile_glossary = bool(glossary_path) and (
+            self._glossary_update_pending
+            or previous_local.get("glossary_prepared_path") != glossary_path
+            or not all(key in previous_local for key in ("glossary_prepared_path", "glossary_revision", "glossary_enabled"))
+        )
+        previous_glossary = None
+        try:
+            if compile_glossary and GLOSSARY_JSON_PATH.exists():
+                previous_glossary = GLOSSARY_JSON_PATH.read_bytes()
+        except OSError as error:
+            log.warning("Unable to snapshot glossary: %s", error)
+            QMessageBox.warning(self, self.windowTitle(), t("settings_save_failed"))
+            return
         glossary_error = prepare_glossary_settings(
-            proposed[LOCAL_BACKEND], self._current_settings.get(LOCAL_BACKEND) or {})
+            proposed[LOCAL_BACKEND], previous_local, force=self._glossary_update_pending)
         if glossary_error:
             QMessageBox.warning(self, "Glossary error",
                                 f"{glossary_error}\nTranslation will continue without glossary.")
         if not _save_settings(proposed):
+            try:
+                if compile_glossary:
+                    _restore_glossary_file(previous_glossary)
+            except OSError as error:
+                log.error("Unable to restore glossary after failed settings save: %s", error)
             QMessageBox.warning(self, self.windowTitle(), t("settings_save_failed"))
             return
 
         previous_model = self.get_active_model()
-        self._current_settings.update(proposed)
+        previous_prompts = self._current_settings.get("translation_prompts", {})
+        self._current_settings = deepcopy(proposed)
+        self._draft_baseline = deepcopy(self._draft_settings)
+        self._glossary_update_pending = False
+        if self._reset_positions_pending:
+            self._reset_positions_pending = False
+            self.reset_positions.emit()
+
         if (
             server_command(proposed) != self._startup_server_command
             or proposed["ui_lang"] != self._startup_ui_lang
         ):
             self.restart_requested.emit()
         else:
+            self._apply_settings()
+            self._emit_models_list_changed()
             active = self.get_active_model()
-            if active and active != previous_model:
-                self.model_changed.emit(active)
+            if active:
+                profile = active.get("prompt_profile", OPENAI_PROFILE)
+                if active != previous_model or previous_prompts.get(profile) != proposed["translation_prompts"].get(profile):
+                    self.model_changed.emit(active)
             self.hide()
 
     def _show_prompt_profile(self):
@@ -1013,8 +1112,9 @@ class ControlPanel(QWidget):
         title_key = {OPENAI_PROFILE: "group_system_prompt", PLAMO_PROFILE: "group_plamo_prompt", HYMT_PROFILE: "group_hymt_prompt"}[profile]
         self._prompt_group.setTitle(f"{titles[profile]} — {t(title_key)}")
         self._prompt_preset_row.setVisible(profile == OPENAI_PROFILE)
+        self._plamo_prompt_hint.setVisible(profile == PLAMO_PROFILE)
         self._prompt_edit.blockSignals(True)
-        self._prompt_edit.setPlainText(self._current_settings["translation_prompts"][profile])
+        self._prompt_edit.setPlainText(self._draft_settings["translation_prompts"][profile])
         self._prompt_edit.blockSignals(False)
         self._sync_prompt_preset()
 
@@ -1041,68 +1141,73 @@ class ControlPanel(QWidget):
         profile = self._prompt_profile
         if profile is None:
             return
-        # Save in memory immediately so a backend/model switch cannot lose edits.
-        self._current_settings["translation_prompts"][profile] = self._prompt_edit.toPlainText()
-        self._dirty_prompt_profiles.add(profile)
+        # Keep profile edits in the draft even when switching backend/model.
+        self._draft_settings["translation_prompts"][profile] = self._prompt_edit.toPlainText()
         self._sync_prompt_preset()
-        self._prompt_debounce.start()
 
-    def _apply_prompt(self):
-        if not self._dirty_prompt_profiles:
-            return
-        active = self.get_active_model()
-        if active and active.get("prompt_profile", OPENAI_PROFILE) in self._dirty_prompt_profiles:
-            self.model_changed.emit(active)
-        self._dirty_prompt_profiles.clear()
-        _save_settings(self._current_settings)
-        log.info("Translation prompts updated")
-
-    def _apply_settings(self):
-        self._current_settings["asr_language"] = self._get_asr_lang_code()
-        self._current_settings["crispasr_url"] = (
+    def _collect_draft_settings(self):
+        self._draft_settings["asr_language"] = self._get_asr_lang_code()
+        self._draft_settings["crispasr_url"] = (
             self._crispasr_url_edit.text().strip() or self._crispasr_default_url
         )
         audio_idx = self._audio_device.currentIndex()
         if audio_idx == 0:
-            self._current_settings["audio_device"] = "__disabled__"
+            self._draft_settings["audio_device"] = "__disabled__"
         elif audio_idx == 1:
-            self._current_settings["audio_device"] = None
+            self._draft_settings["audio_device"] = None
         else:
-            self._current_settings["audio_device"] = self._audio_device.currentText()
+            self._draft_settings["audio_device"] = self._audio_device.currentText()
         mic_idx = self._mic_device.currentIndex()
         if mic_idx == 0:
-            self._current_settings["mic_device"] = None
+            self._draft_settings["mic_device"] = None
         elif mic_idx == 1:
-            self._current_settings["mic_device"] = "__default__"
+            self._draft_settings["mic_device"] = "__default__"
         else:
-            self._current_settings["mic_device"] = self._mic_device.currentText()
-        self._current_settings["max_speech_duration"] = round(self._max_speech.value(), 2)
-        self._current_settings["timeout"] = self._timeout_spin.value()
+            self._draft_settings["mic_device"] = self._mic_device.currentText()
+        self._draft_settings["max_speech_duration"] = round(self._max_speech.value(), 2)
+        self._draft_settings["timeout"] = self._timeout_spin.value()
         if hasattr(self, "_auto_save_transcript_cb"):
-            self._current_settings["auto_save_transcript"] = (
+            self._draft_settings["auto_save_transcript"] = (
                 self._auto_save_transcript_cb.isChecked()
             )
         if hasattr(self, "_style_preset"):
-            self._current_settings["style"] = self._collect_style()
-        safe = {
-            k: v
-            for k, v in self._current_settings.items()
-            if k not in ("models", "system_prompt", "translation_prompts")
+            self._draft_settings["style"] = self._collect_style()
+        self._draft_settings["translation_backend"] = self._translation_backend.currentData()
+        self._draft_settings["ui_lang"] = self._ui_lang_combo.currentData() or self._startup_ui_lang
+        self._draft_settings[LOCAL_BACKEND] = {
+            **(self._draft_settings.get(LOCAL_BACKEND) or {}), **self._local_translation.get_settings()
         }
+        self._subtitle_widget._debounce_timer.stop()
+        self._draft_settings["subtitle_mode"] = deepcopy(self._subtitle_widget.get_settings())
+
+    def _apply_settings(self):
+        """Publish committed settings only, including initial startup."""
+        safe = {k: v for k, v in self._current_settings.items()
+                if k not in ("models", "system_prompt", "translation_prompts")}
         log.info(f"Settings applied: {safe}")
-        self.settings_changed.emit(dict(self._current_settings))
+        self.settings_changed.emit(self.get_settings())
+        self.subtitle_settings_changed.emit(deepcopy(self._current_settings["subtitle_mode"]))
 
     def get_settings(self):
-        return dict(self._current_settings)
+        return deepcopy(self._current_settings)
+
+    @staticmethod
+    def _active_model_for(settings):
+        if settings.get("translation_backend") == LOCAL_BACKEND:
+            return local_model_config(settings)
+        models = settings.get("models", [])
+        idx = settings.get("active_model", 0)
+        if 0 <= idx < len(models):
+            return deepcopy(models[idx])
+        return None
 
     def get_active_model(self) -> dict | None:
-        if self._current_settings.get("translation_backend") == LOCAL_BACKEND:
-            return local_model_config(self._current_settings)
-        models = self._current_settings.get("models", [])
-        idx = self._current_settings.get("active_model", 0)
-        if 0 <= idx < len(models):
-            return models[idx]
-        return None
+        return self._active_model_for(self._current_settings)
+
+    def get_draft_active_model(self) -> dict | None:
+        proposed = {**self._draft_settings, "translation_backend": self._translation_backend.currentData(),
+                    LOCAL_BACKEND: self._local_translation.get_settings()}
+        return self._active_model_for(proposed)
 
     def has_saved_settings(self) -> bool:
         return SETTINGS_FILE.exists()

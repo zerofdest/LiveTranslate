@@ -241,6 +241,17 @@ class ChatMessage(QWidget):
         self._trans_label.setStyleSheet("background: transparent;")
         self._layout.addWidget(self._trans_label)
 
+        # Keep diagnostics separate from the translation used for copy/export.
+        self._diagnostic_label = QLabel("")
+        self._diagnostic_label.setTextFormat(Qt.TextFormat.PlainText)
+        self._diagnostic_label.setFont(
+            QFont(s["translation_font_family"], s["translation_font_size"])
+        )
+        self._diagnostic_label.setWordWrap(True)
+        self._diagnostic_label.setStyleSheet("background: transparent; color: #e88;")
+        self._diagnostic_label.hide()
+        self._layout.addWidget(self._diagnostic_label)
+
     def _build_header_html(self, s):
         if not self._source_lang:
             return f'<span style="color:{s["original_color"]};">{_escape(self._original)}</span>'
@@ -275,12 +286,19 @@ class ChatMessage(QWidget):
                 f'<span style="color:#aaa; font-style:italic;">&gt; {t("same_language")}</span>'
             )
 
+    def set_translation_diagnostics(self, diagnostics: str):
+        self._diagnostic_label.setText(diagnostics)
+        self._diagnostic_label.setVisible(bool(diagnostics))
+
     def apply_style(self, s: dict):
         self._header_label.setText(self._build_header_html(s))
         self._header_label.setFont(
             QFont(s["original_font_family"], s["original_font_size"])
         )
         self._trans_label.setFont(
+            QFont(s["translation_font_family"], s["translation_font_size"])
+        )
+        self._diagnostic_label.setFont(
             QFont(s["translation_font_family"], s["translation_font_size"])
         )
         if self._translated:
@@ -883,6 +901,7 @@ class SubtitleOverlay(QWidget):
 
     add_message_signal = pyqtSignal(int, str, str, str, float)
     update_translation_signal = pyqtSignal(int, str, float)
+    update_translation_diagnostics_signal = pyqtSignal(int, str)
     clear_signal = pyqtSignal()
     # Monitor signals (thread-safe)
     update_monitor_signal = pyqtSignal(float, object, object)
@@ -918,6 +937,7 @@ class SubtitleOverlay(QWidget):
 
         self.add_message_signal.connect(self._on_add_message)
         self.update_translation_signal.connect(self._on_update_translation)
+        self.update_translation_diagnostics_signal.connect(self._on_update_translation_diagnostics)
         self.clear_signal.connect(self._on_clear)
         self.update_monitor_signal.connect(self._on_update_monitor)
         self.update_stats_signal.connect(self._on_update_stats)
@@ -1162,6 +1182,13 @@ class SubtitleOverlay(QWidget):
             msg.set_translation(translated, translate_ms)
             QTimer.singleShot(50, self._scroll_to_bottom)
 
+    @pyqtSlot(int, str)
+    def _on_update_translation_diagnostics(self, msg_id, diagnostics):
+        msg = self._messages.get(msg_id)
+        if msg:
+            msg.set_translation_diagnostics(diagnostics)
+            QTimer.singleShot(50, self._scroll_to_bottom)
+
     @pyqtSlot()
     def _on_clear(self):
         for msg in self._messages.values():
@@ -1250,6 +1277,9 @@ class SubtitleOverlay(QWidget):
 
     def update_translation(self, msg_id, translated, translate_ms):
         self.update_translation_signal.emit(msg_id, translated, translate_ms)
+
+    def update_translation_diagnostics(self, msg_id, diagnostics):
+        self.update_translation_diagnostics_signal.emit(msg_id, diagnostics)
 
     def update_monitor(self, rms, vad_status, mic_rms=None):
         self.update_monitor_signal.emit(rms, vad_status, mic_rms)

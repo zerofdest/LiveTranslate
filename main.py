@@ -371,9 +371,13 @@ class LiveTranslateApp:
 
     def _translate_primary(self, msg_id, text, source_lang, translator, target_lang, extra_langs):
         """Translate the completed ASR segment and publish its final translation."""
+        plamo = getattr(translator, "uses_plamo_gateway", False) is True
+        diagnostics = []
         try:
             tl_start = time.perf_counter()
             translated = translator.translate(text, source_lang)
+            if plamo:
+                diagnostics = list(translator.last_plamo_warnings)
             tl_ms = (time.perf_counter() - tl_start) * 1000
             self._translate_count += 1
             pt, ct = translator.last_usage
@@ -387,6 +391,9 @@ class LiveTranslateApp:
                 self._transcript.finalize_no_translation(msg_id)
             if self._overlay:
                 self._overlay.update_translation(msg_id, translated, tl_ms)
+                if diagnostics:
+                    self._overlay.update_translation_diagnostics(msg_id, " ".join(
+                        f"[error: {reason}]" for reason in diagnostics))
                 self._overlay.update_stats(
                     self._asr_count,
                     self._translate_count,
@@ -397,7 +404,11 @@ class LiveTranslateApp:
             if self._subwin and self._subwin.isVisible() and translated:
                 tl_dict = {source_lang: text, target_lang: translated, "": translated}
                 if extra_langs:
-                    self._translate_extra_langs(text, source_lang, extra_langs, tl_dict, translator)
+                    extra_diagnostics = self._translate_extra_langs(
+                        text, source_lang, extra_langs, tl_dict, translator)
+                    if extra_diagnostics and self._overlay:
+                        self._overlay.update_translation_diagnostics(msg_id, " ".join(
+                            f"[error: {reason}]" for reason in diagnostics + extra_diagnostics))
                 self._subwin.update_text(text, tl_dict)
         except RepetitionError:
             log.warning("Repetition loop detected, model may not support structured output well")
@@ -406,6 +417,9 @@ class LiveTranslateApp:
                 self._overlay.update_translation(
                     msg_id, f"[{t('error_repetition')}]", 0
                 )
+                if plamo and translator.last_plamo_warnings:
+                    self._overlay.update_translation_diagnostics(msg_id, " ".join(
+                        f"[error: {reason}]" for reason in translator.last_plamo_warnings))
         except Exception as e:
             import openai
             if isinstance(e, (openai.APIConnectionError, openai.APITimeoutError,
@@ -420,9 +434,14 @@ class LiveTranslateApp:
 
     def _translate_extra_langs(self, text, source_lang, extra_langs, tl_dict, translator):
         """Translate each additional subtitle language sequentially."""
+        plamo = getattr(translator, "uses_plamo_gateway", False) is True
+        diagnostics = []
         for lang in sorted(extra_langs):
             try:
-                result = translator.with_target_language(lang).translate(text, source_lang)
+                extra = translator.with_target_language(lang)
+                result = extra.translate(text, source_lang)
+                if plamo:
+                    diagnostics.extend(f"{lang}: {reason}" for reason in extra.last_plamo_warnings)
                 tl_dict[lang] = result
                 log.info(f"Extra translate [{lang}]: {result}")
             except Exception as e:
@@ -433,6 +452,9 @@ class LiveTranslateApp:
                     log.warning(f"Extra translate error: {e}")
                 else:
                     log.error(f"Extra translate error: {e}", exc_info=True)
+                if plamo:
+                    diagnostics.append(f"{lang}: {e}")
+        return diagnostics
 
     def _translate_segment(self, msg_id, text, source_lang):
         # Resolve the active model and target once when this queued segment starts.
@@ -882,11 +904,7 @@ def main():
         settings["subtitle_mode"] = sm
         panel._current_settings["subtitle_mode"] = sm
         _save_settings(settings)
-        w = panel._subtitle_widget
-        w._click_through_check.blockSignals(True)
-        w._click_through_check.setChecked(checked)
-        w._click_through_check.blockSignals(False)
-        w._settings["click_through"] = checked
+        panel.sync_external_subtitle_click_through(checked)
 
     subwin_ct_action.toggled.connect(on_toggle_subwin_ct)
     menu.addAction(subwin_ct_action)
@@ -951,18 +969,22 @@ def main():
         action = QAction(name, ui_lang_group, checkable=True)
         ui_lang_actions[code] = action
         ui_lang_menu.addAction(action)
-        action.triggered.connect(
-            lambda checked=False, lang=code: panel._ui_lang_combo.setCurrentIndex(
-                panel._ui_lang_combo.findData(lang)
-            )
-        )
+        action.triggered.connect(lambda checked=False, lang=code: _stage_ui_language(lang))
 
-    def _sync_ui_language_menu():
-        action = ui_lang_actions.get(panel._ui_lang_combo.currentData())
+    def _sync_ui_language_menu(*_):
+        action = ui_lang_actions.get(panel.get_settings().get("ui_lang", get_lang()))
         if action is not None:
             action.setChecked(True)
 
-    panel._ui_lang_combo.currentIndexChanged.connect(_sync_ui_language_menu)
+    def _stage_ui_language(lang):
+        # This setting needs Confirm (and potentially a restart), even via tray.
+        panel.show()
+        panel.raise_()
+        panel._ui_lang_combo.setCurrentIndex(panel._ui_lang_combo.findData(lang))
+        _sync_ui_language_menu()
+
+    panel.settings_changed.connect(_sync_ui_language_menu)
+    ui_lang_menu.aboutToShow.connect(_sync_ui_language_menu)
     _sync_ui_language_menu()
     menu.addMenu(ui_lang_menu)
     menu.addSeparator()
@@ -1038,7 +1060,7 @@ def main():
             settings["active_model"] = index
             panel._current_settings["active_model"] = index
             _save_settings(settings)
-            panel._refresh_model_list()
+            panel.sync_external_active_model(index)
             live_trans._on_model_changed(models[index])
             overlay.set_models(models, index)
 
@@ -1053,7 +1075,7 @@ def main():
             settings["active_model"] = index
             panel._current_settings["active_model"] = index
             _save_settings(settings)
-            panel._refresh_model_list()
+            panel.sync_external_active_model(index)
             live_trans._on_model_changed(models[index])
         _rebuild_model_menu()
 
@@ -1117,8 +1139,8 @@ def main():
         asr_lang_menu.addAction(action)
         _asr_lang_actions[code] = action
 
-    def _sync_asr_language_controls():
-        code = panel._get_asr_lang_code()
+    def _sync_asr_language_controls(*_):
+        code = panel.get_settings().get("asr_language", "auto")
         overlay.set_source_language(code)
         if code in _asr_lang_actions:
             _asr_lang_actions[code].setChecked(True)
@@ -1128,12 +1150,7 @@ def main():
         settings["asr_language"] = code
         panel._current_settings["asr_language"] = code
         _save_settings(settings)
-        # Sync control panel combo
-        idx = panel._asr_lang.findData(code)
-        if idx >= 0:
-            panel._asr_lang.blockSignals(True)
-            panel._asr_lang.setCurrentIndex(idx)
-            panel._asr_lang.blockSignals(False)
+        panel.sync_external_asr_language(code)
         _sync_asr_language_controls()
 
     menu.addMenu(asr_lang_menu)
@@ -1193,7 +1210,7 @@ def main():
     overlay.target_language_changed.connect(live_trans._on_target_language_changed)
 
     overlay.source_language_changed.connect(_on_tray_asr_lang)
-    panel._asr_lang.currentIndexChanged.connect(_sync_asr_language_controls)
+    panel.settings_changed.connect(_sync_asr_language_controls)
     _sync_asr_language_controls()
     overlay.model_switch_requested.connect(on_overlay_model_switch)
     overlay.start_requested.connect(on_resume)

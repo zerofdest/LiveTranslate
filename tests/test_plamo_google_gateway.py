@@ -121,7 +121,7 @@ class GatewayTests(unittest.TestCase):
             self.assertTrue(body["prompt"].startswith(p.BOS + p.TAG))
             self.assertEqual(body["prompt"],
                 p.BOS + p.TAG + "dataset" + p.MSG + "translation" +
-                p.TAG + "context" + p.MSG + "custom ja to zh-hant\nfirst\nsecond" +
+                p.TAG + "context" + p.MSG + "custom {source_lang} to {target_lang}\nfirst\nsecond" +
                 p.TAG + "glossary" + p.INDEX + "ぶいすぽ" + p.ITEM + "VSPO!" +
                 p.TAG + "input" + p.KEY + "lang" + p.VAL + "ja" + p.MSG + "ぶいすぽ" +
                 p.TAG + "output" + p.KEY + "lang" + p.VAL + "zh-hant" + p.MSG)
@@ -132,6 +132,54 @@ class GatewayTests(unittest.TestCase):
             self.assertNotIn("first", raw)
             self.assertNotIn(p.TAG + "glossary", raw)
             self.assertIn(p.TAG + "input" + p.MSG + "different", raw)
+
+    def test_gateway_reads_literal_context_prompt_on_every_request(self):
+        self.config(glossary=False, prompt="First context")
+        p.record_source("Previous", 2, self.history)
+        p.record_source("Current", 2, self.history)
+        prefix = p.BOS + p.TAG + "dataset" + p.MSG + "translation" + p.TAG + "context" + p.MSG
+        suffix = (p.TAG + "input" + p.KEY + "lang" + p.VAL + "ja" + p.MSG + "Current"
+                  + p.TAG + "output" + p.KEY + "lang" + p.VAL + "zh-hant" + p.MSG)
+        with serving(self.backend()) as backend, serving(self.gateway(backend)) as gateway:
+            for prompt, expected in (
+                ("First context", "First context\nPrevious"),
+                ("New {source_lang} {target_lang} {literal}", "New {source_lang} {target_lang} {literal}\nPrevious"),
+                ("", "Previous"),
+                (None, "Previous"),
+                (p.TAG + "Context", "Context\nPrevious"),
+            ):
+                self.config(glossary=False, prompt=prompt)
+                self.request(gateway, q="Current")
+                self.assertEqual(backend.requests[-1][1]["prompt"], prefix + expected + suffix)
+
+            # An external request cannot replace the committed description.
+            self.config(glossary=False, prompt="Local description")
+            from urllib.parse import urlencode
+            p._request("127.0.0.1", gateway.server_port, "/translate",
+                       urlencode({"q": "Current", "sl": "ja", "tl": "zh-TW",
+                                  "prompt": "External override"}).encode("ascii"),
+                       "application/x-www-form-urlencoded", 3)
+            self.assertEqual(backend.requests[-1][1]["prompt"],
+                             prefix + "Local description\nPrevious" + suffix)
+
+            # No history means no appended newline; both empty keep the context tag.
+            p.reset_history(0, self.history)
+            self.request(gateway, q="Current")
+            self.assertEqual(backend.requests[-1][1]["prompt"], prefix + "Local description" + suffix)
+            self.config(glossary=False, prompt="")
+            self.request(gateway, q="Current")
+            self.assertEqual(backend.requests[-1][1]["prompt"], prefix + suffix)
+
+    def test_plamo_prompt_hint_is_distinct_in_all_ui_languages(self):
+        import yaml
+        for code in ("en", "zh", "zh_TW", "ja"):
+            strings = yaml.safe_load((p.APP_DIR / "i18n" / (code + ".yaml")).read_text(encoding="utf-8"))
+            self.assertNotIn("{source_lang}", strings["group_plamo_prompt"])
+            self.assertNotIn("{target_lang}", strings["group_plamo_prompt"])
+            self.assertTrue(strings["plamo_prompt_hint"])
+            for key in ("group_system_prompt", "group_hymt_prompt"):
+                self.assertIn("{source_lang}", strings[key])
+                self.assertIn("{target_lang}", strings[key])
 
     def test_console_logs_exact_pfml_and_reported_token_usage(self):
         self.glossary.write_text("ぶいすぽ,VSPO!\n", encoding="utf-8")
@@ -179,6 +227,171 @@ class GatewayTests(unittest.TestCase):
             self.assertIn("attempt=1/2 prompt_tokens=42 completion_tokens=1 total_tokens=43", output)
             self.assertIn("attempt=2/2 prompt_tokens=42 completion_tokens=3 total_tokens=45", output)
             self.assertIn("[PLaMo #1] request totals prompt_tokens=84 completion_tokens=4 total_tokens=88", output)
+
+    def test_length_warning_preserves_partial_translation_without_retry(self):
+        self.config(glossary=False)
+        with serving(self.backend()) as backend, serving(self.gateway(backend)) as gateway:
+            backend.responses.append({
+                "choices": [{"text": "Partial", "finish_reason": "length"}],
+                "usage": {"prompt_tokens": 42, "completion_tokens": 64},
+            })
+            result = self.request(gateway)
+            self.assertEqual(result["sentences"], [{"trans": "Partial"}])
+            self.assertEqual(result["usage"], {"prompt_tokens": 42, "completion_tokens": 64})
+            self.assertEqual(result["warnings"], ["PLaMo: generation length limit (finish_reason=length)"])
+            self.assertEqual(len(backend.requests), 1)
+            self.assertNotIn("warnings", self.request(gateway))
+
+    def test_empty_retry_failure_warns_and_preserves_original_fallback(self):
+        self.config(glossary=False)
+        with serving(self.backend()) as backend, serving(self.gateway(backend)) as gateway:
+            backend.responses.extend([
+                {"choices": [{"text": "", "finish_reason": "stop"}],
+                 "usage": {"prompt_tokens": 10, "completion_tokens": 1}},
+                {"choices": [{"text": p.TAG + " ", "finish_reason": "stop"}],
+                 "usage": {"prompt_tokens": 10, "completion_tokens": 2}},
+            ])
+            result = self.request(gateway, q="Original")
+            self.assertEqual(result["sentences"], [{"trans": "Original"}])
+            self.assertEqual(result["usage"], {"prompt_tokens": 20, "completion_tokens": 3})
+            self.assertEqual(result["warnings"], ["PLaMo: empty translation after retry"])
+            self.assertEqual(len(backend.requests), 2)
+
+    def test_combined_length_and_empty_warnings_are_request_local(self):
+        self.config(glossary=False)
+        with serving(self.backend()) as backend, serving(self.gateway(backend)) as gateway:
+            backend.responses.extend([
+                {"choices": [{"text": "", "finish_reason": "length"}]},
+                {"choices": [{"text": "", "finish_reason": "length"}]},
+            ])
+            result = self.request(gateway)
+            self.assertEqual(result["sentences"], [{"trans": "ぶいすぽ"}])
+            self.assertEqual(result["warnings"], [
+                "PLaMo: generation length limit (finish_reason=length)",
+                "PLaMo: empty translation after retry",
+            ])
+            self.assertNotIn("warnings", self.request(gateway))
+
+    def test_unknown_finish_reason_preserves_error_with_concise_message(self):
+        self.config(glossary=False)
+        with serving(self.backend()) as backend, serving(self.gateway(backend)) as gateway:
+            for reason in ("content_filter", None):
+                backend.responses.append({"choices": [{"text": "Ignored", "finish_reason": reason}]})
+                with self.assertRaises(RuntimeError) as error:
+                    self.request(gateway)
+                self.assertEqual(str(error.exception),
+                                 f"HTTP 502: Unexpected PLaMo finish_reason: {reason!r}")
+            self.assertEqual(len(backend.requests), 2)
+
+    def test_overlay_diagnostics_keep_translation_and_subtitle_unchanged(self):
+        import ast
+        import importlib.util
+        import logging
+        import sys
+        import time
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        # Use the real translator and application methods with mock UI objects.
+        sdk = SimpleNamespace(OpenAI=Mock(), **{
+            name: type(name, (Exception,), {}) for name in (
+                "APIConnectionError", "APITimeoutError", "AuthenticationError", "APIStatusError")
+        })
+        with patch.dict(sys.modules, {"openai": sdk}):
+            spec = importlib.util.spec_from_file_location("_test_plamo_translator", p.APP_DIR / "translator.py")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            tree = ast.parse((p.APP_DIR / "main.py").read_text(encoding="utf-8"))
+            cls = next(node for node in tree.body if isinstance(node, ast.ClassDef)
+                       and node.name == "LiveTranslateApp")
+            methods = [node for node in cls.body if isinstance(node, ast.FunctionDef)
+                       and node.name in ("_translate_primary", "_translate_extra_langs")]
+            ns = dict(time=time, log=logging.getLogger(__name__),
+                      RepetitionError=module.RepetitionError, t=lambda key: key)
+            exec(compile(ast.Module(body=methods, type_ignores=[]), "main.py", "exec"), ns)
+            app = SimpleNamespace(_overlay=Mock(), _subwin=Mock(), _transcript=Mock(),
+                                  _translate_count=0, _asr_count=0, _total_prompt_tokens=0,
+                                  _total_completion_tokens=0, _compute_cost=lambda: 0)
+            app._subwin.isVisible.return_value = True
+            app._translate_extra_langs = lambda *args: ns["_translate_extra_langs"](app, *args)
+            self.config(glossary=False)
+            with serving(self.backend()) as backend, serving(self.gateway(backend)) as gateway:
+                translator = module.Translator(f"http://127.0.0.1:{gateway.server_port}/translate",
+                                               "", "test", prompt_profile=module.PLAMO_PROFILE,
+                                               target_language="zh-hant", thinking_style="off")
+                def run(msg, extra=()):
+                    ns["_translate_primary"](app, msg, "Original", "ja", translator, "zh-hant", set(extra))
+
+                backend.responses.append({"choices": [{"text": "Partial", "finish_reason": "length"}]})
+                run(1)
+                self.assertEqual(app._overlay.update_translation.call_args.args[:2], (1, "Partial"))
+                app._overlay.update_translation_diagnostics.assert_called_once_with(
+                    1, "[error: PLaMo: generation length limit (finish_reason=length)]")
+                app._transcript.write_translation.assert_called_once_with(1, "Partial")
+                app._subwin.update_text.assert_called_once_with(
+                    "Original", {"ja": "Original", "zh-hant": "Partial", "": "Partial"})
+
+                app._overlay.reset_mock()
+                app._subwin.reset_mock()
+                app._transcript.reset_mock()
+                backend.responses.extend([
+                    {"choices": [{"text": "", "finish_reason": "stop"}]},
+                    {"choices": [{"text": "", "finish_reason": "stop"}]},
+                    {"choices": [{"text": "Extra partial", "finish_reason": "length"}]},
+                ])
+                run(2, ("en",))
+                self.assertEqual(app._overlay.update_translation.call_args.args[:2], (2, "Original"))
+                self.assertIn("empty translation after retry", app._overlay.update_translation_diagnostics.call_args.args[1])
+                self.assertIn("en: PLaMo: generation length limit", app._overlay.update_translation_diagnostics.call_args.args[1])
+                app._transcript.write_translation.assert_called_once_with(2, "Original")
+                app._subwin.update_text.assert_called_once_with(
+                    "Original", {"ja": "Original", "zh-hant": "Original", "": "Original", "en": "Extra partial"})
+
+                app._overlay.reset_mock()
+                app._transcript.reset_mock()
+                app._subwin.reset_mock()
+                run(3)
+                app._overlay.update_translation_diagnostics.assert_not_called()
+                self.assertEqual(translator.last_plamo_warnings, ())
+
+                backend.responses.append({"choices": [{"text": "Ignored", "finish_reason": "other"}]})
+                run(4)
+                self.assertEqual(app._overlay.update_translation.call_args.args,
+                                 (4, "[error: HTTP 502: Unexpected PLaMo finish_reason: 'other']", 0))
+                app._transcript.finalize_no_translation.assert_called_once_with(4)
+                self.assertEqual(app._subwin.update_text.call_count, 1)
+
+                app._overlay.reset_mock()
+                app._subwin.reset_mock()
+                backend.responses.extend([
+                    {"choices": [{"text": "Complete", "finish_reason": "stop"}]},
+                    {"choices": [{"text": "", "finish_reason": "content_filter"}]},
+                ])
+                run(5, ("en",))
+                self.assertEqual(app._overlay.update_translation.call_args.args[:2], (5, "Complete"))
+                app._overlay.update_translation_diagnostics.assert_called_once_with(
+                    5, "[error: en: HTTP 502: Unexpected PLaMo finish_reason: 'content_filter']")
+                app._subwin.update_text.assert_called_once_with(
+                    "Original", {"ja": "Original", "zh-hant": "Complete", "": "Complete"})
+
+    def test_overlay_diagnostic_label_does_not_change_copied_translation(self):
+        import ast
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        tree = ast.parse((p.APP_DIR / "subtitle_overlay.py").read_text(encoding="utf-8"))
+        cls = next(node for node in tree.body if isinstance(node, ast.ClassDef)
+                   and node.name == "ChatMessage")
+        method = next(node for node in cls.body if isinstance(node, ast.FunctionDef)
+                      and node.name == "set_translation_diagnostics")
+        ns = {}
+        exec(compile(ast.Module(body=[method], type_ignores=[]), "subtitle_overlay.py", "exec"), ns)
+        msg = SimpleNamespace(_diagnostic_label=Mock(), _translated="Partial")
+        ns["set_translation_diagnostics"](msg, "[error: test]")
+        msg._diagnostic_label.setText.assert_called_once_with("[error: test]")
+        msg._diagnostic_label.setVisible.assert_called_once_with(True)
+        self.assertEqual(msg._translated, "Partial")
+        ns["set_translation_diagnostics"](msg, "")
+        msg._diagnostic_label.setVisible.assert_called_with(False)
 
     def test_console_does_not_invent_missing_usage(self):
         self.config(glossary=False)

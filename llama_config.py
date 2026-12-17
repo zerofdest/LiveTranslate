@@ -30,8 +30,8 @@ PLAMO_OPTIONS = {
     "no_prefill_assistant": True,
 }
 SERVER_DEFAULTS = {
-    "ctx_size": 768,
-    "n_predict": 384,
+    "ctx_size": 192,
+    "n_predict": 64,
     "parallel": 1,
     "host": "127.0.0.1",
     "port": 9999,

@@ -232,7 +232,7 @@ class LocalTranslationSettings(QGroupBox):
         self._glossary_open_folder.setToolTip("Open the folder containing the selected glossary file.")
         self._glossary_open_folder.clicked.connect(self._open_glossary_folder)
         self._glossary_update = QPushButton("Update")
-        self._glossary_update.setToolTip("Validate and regenerate the glossary JSON immediately.")
+        self._glossary_update.setToolTip("Validate and regenerate the glossary JSON when Settings is confirmed.")
         self._glossary_update.clicked.connect(self._request_glossary_update)
         self._glossary_edit.textChanged.connect(self._update_glossary_buttons)
         self._ctx_size = self._int_field(basic, "--ctx-size", 0, 2**31 - 1, settings.get("ctx_size", SERVER_DEFAULTS["ctx_size"]), step=128)
@@ -478,9 +478,12 @@ class LocalTranslationSettings(QGroupBox):
         self._check_runtime()
         self._check_model()
 
-    def hideEvent(self, event):
+    def cancel_confirmation(self):
         self._discard_probe()
         self._complete_confirmation(False)
+
+    def hideEvent(self, event):
+        self.cancel_confirmation()
         super().hideEvent(event)
 
     def _discard_probe(self):

@@ -123,8 +123,8 @@ def build_pfml3_prompt(source, target_lang, *, source_lang=None, prompt="",
     source_lang = normalize_language_code(source_lang)
 
     bits = [BOS, TAG, "dataset", MSG, "translation"]
-    # History is an optional local-only text placeholder, not an API field.
-    # When empty, it adds neither history content nor an extra separator.
+    # The locally saved description precedes verified source history.
+    # An empty description or history contributes no separator.
     context = "\n".join(part for part in
                         (sanitize(prompt), sanitize(source_history)) if part)
     bits.extend((TAG, "context", MSG, context))
@@ -288,15 +288,18 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         try:
-            translated, usage = self.server.service.translate(text, source_lang, target_lang)
+            translated, usage, warnings = self.server.service.translate(text, source_lang, target_lang)
         except Exception as exc:
             print(f"Translation failed: {exc}", flush=True)
             self.send_json(502, {"error": str(exc)})
             return
 
         # "auto" denotes an unspecified source, not a detected language.
-        self.send_json(200, {"sentences": [{"trans": translated}],
-                             "src": source_lang or "auto", "usage": usage})
+        payload = {"sentences": [{"trans": translated}],
+                   "src": source_lang or "auto", "usage": usage}
+        if warnings:
+            payload["warnings"] = warnings
+        self.send_json(200, payload)
 
     def do_GET(self) -> None:
         parts = urllib.parse.urlsplit(self.path)
@@ -476,7 +479,16 @@ def _request(host, port, path, body, content_type, timeout):
         with connection.getresponse() as response:
             raw = response.read()
             if response.status != 200:
-                raise RuntimeError(f"HTTP {response.status}: {raw.decode('utf-8', 'replace')[:1200]}")
+                detail = raw.decode("utf-8", "replace")
+                # Keep gateway errors concise without altering backend HTTP errors.
+                if path == "/translate":
+                    try:
+                        error = json.loads(detail)
+                        if isinstance(error, dict) and isinstance(error.get("error"), str):
+                            detail = error["error"]
+                    except ValueError:
+                        pass
+                raise RuntimeError(f"HTTP {response.status}: {detail[:1200]}")
             return json.loads(raw)
     finally:
         connection.close()
@@ -541,15 +553,17 @@ class PlamoService:
         # Settings are committed locally, never accepted from a Google request.
         try:
             settings = json.loads(Path(self.settings_path).read_text(encoding="utf-8-sig"))
+            if not isinstance(settings, dict):
+                raise ValueError("PLaMo settings must be a JSON object")
         except (OSError, ValueError) as error:
             log.error("Could not read PLaMo settings: %s", error)
             settings = {}
-        prompt = (settings.get("translation_prompts") or {}).get("plamo3", "")
-        # Preserve the existing editable prompt placeholders.
-        try:
-            prompt = prompt.format(source_lang=source_lang or "auto", target_lang=target_lang)
-        except (AttributeError, KeyError, IndexError, ValueError) as error:
-            log.error("Invalid PLaMo prompt: %s", error)
+        # PLaMo accepts a context description, not a language-instruction template.
+        # Read it from the committed settings on every request and keep it literal.
+        prompts = settings.get("translation_prompts")
+        prompt = prompts.get("plamo3", "") if isinstance(prompts, dict) else ""
+        if not isinstance(prompt, str):
+            log.warning("Ignoring invalid PLaMo context description")
             prompt = ""
         local = settings.get("llama_cpp_local") or {}
         glossary = load_matching_glossary(sanitize(text), self._prepared_glossary(local))
@@ -561,6 +575,7 @@ class PlamoService:
         usage = {"prompt_tokens": 0, "completion_tokens": 0}
         request_label = f"[PLaMo #{next(self._request_ids)}]"
         attempt_counts = []
+        warnings = []
         translated = ""
         for attempt in range(2):
             attempt_label = f"{request_label} attempt={attempt + 1}/2"
@@ -584,8 +599,14 @@ class PlamoService:
             for key in usage:
                 usage[key] += reported.get(key) or 0
             choice = result["choices"][0]
-            if choice.get("finish_reason") not in ("stop", "length"):
-                raise RuntimeError(f"Unexpected PLaMo finish_reason: {choice.get('finish_reason')!r}")
+            finish_reason = choice.get("finish_reason")
+            if finish_reason not in ("stop", "length"):
+                raise RuntimeError(f"Unexpected PLaMo finish_reason: {finish_reason!r}")
+            if finish_reason == "length":
+                warning = "PLaMo: generation length limit (finish_reason=length)"
+                if warning not in warnings:
+                    warnings.append(warning)
+                log.warning("%s", warning)
             translated = sanitize(choice["text"]).strip()
             if translated:
                 break
@@ -594,7 +615,11 @@ class PlamoService:
             totals = tuple(sum(values) if all(value is not None for value in values) else None
                            for values in zip(*attempt_counts))
             self._console_token_usage(f"{request_label} request totals", totals)
-        return translated or text, usage
+        if not translated:
+            warning = "PLaMo: empty translation after retry"
+            warnings.append(warning)
+            log.warning("%s", warning)
+        return translated or text, usage, warnings
 
 
 def make_server(port, service):
