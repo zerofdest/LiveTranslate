@@ -33,7 +33,7 @@ def make_openai_client(
 
 
 def translation_extra_body(extra_body):
-    """Keep advanced API options, excluding removed incremental-output options."""
+    """Prevent advanced API options from overriding complete-response mode."""
     return {k: v for k, v in dict(extra_body or {}).items() if k not in ("stream", "stream_options")}
 
 
@@ -143,18 +143,17 @@ class Translator:
         api_base,
         api_key,
         model,
-        target_language="zh",
+        target_language="zh-hans",
         max_tokens=256,
         temperature=0.3,
         system_prompt=None,
         proxy="none",
         no_system_role=False,
-        no_think=False,
         json_response=False,
         timeout=10,
         overrides=None,
         extra_body=None,
-        thinking_style=None,
+        thinking_style="off",
         prompt_profile=OPENAI_PROFILE,
     ):
         self._client = (None if prompt_profile == PLAMO_PROFILE else
@@ -162,9 +161,6 @@ class Translator:
         self._timeout = timeout
         self._api_base = api_base or ""
         self._no_system_role = prompt_profile == OPENAI_PROFILE and no_system_role
-        if thinking_style is None:
-            # Legacy configs only carry the no_think bool
-            thinking_style = "auto" if no_think else "off"
         self._thinking_style = resolve_thinking_style(
             thinking_style, api_base, model
         )

@@ -1,4 +1,4 @@
-"""Complete-response translation, migration, and benchmark regressions."""
+"""Complete-response translation, advanced options, and benchmark regressions."""
 import ast
 import json
 import threading
@@ -102,32 +102,14 @@ class CompleteTranslationTests(unittest.TestCase):
             }))
 
 
-class SettingsMigrationTests(unittest.TestCase):
-    def test_legacy_model_config_is_cleaned(self):
-        path = PACKAGE_DIR / "config/migrations.py"
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        node = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
-                    and n.name == "_remove_legacy_stream_options")
-        ns = {"translation_extra_body": translator.translation_extra_body}
-        exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), "exec"), ns)
-        settings = {"models": [
-            {"name": "one", "streaming": True, "extra_body": {
-                "stream": True, "stream_options": {"include_usage": True}, "seed": 4}},
-            {"name": "two", "streaming": False, "extra_body": {"stream": False}},
-            {"name": "three", "context_turns": 5},
-        ]}
-        ns["_remove_legacy_stream_options"](settings)
-        self.assertEqual(settings["models"], [
-            {"name": "one", "extra_body": {"seed": 4}},
-            {"name": "two"},
-            {"name": "three", "context_turns": 5},
-        ])
-
+class AdvancedOptionsTests(unittest.TestCase):
     def test_advanced_json_cannot_restore_removed_output_mode(self):
         parse = load_method("ui/dialogs.py", "ModelEditDialog", "_parse_extra_body",
-                            {"json": json, "translation_extra_body": translator.translation_extra_body})
+                            {"json": json})
         dialog = Mock()
         dialog._adv_extra_body.toPlainText.return_value = '{"stream":true,"stream_options":{},"seed":42}'
+        self.assertFalse(parse(dialog)[0])
+        dialog._adv_extra_body.toPlainText.return_value = '{"seed":42}'
         self.assertEqual(parse(dialog), (True, {"seed": 42}))
 
 

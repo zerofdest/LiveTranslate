@@ -762,15 +762,12 @@ class SubtitleWindow(QWidget):
         super().paintEvent(event)
 
     # --- Text updates ---
-    def update_text(self, original: str, translations: dict | str):
+    def update_text(self, original: str, translations: dict):
         """Thread-safe text update.
 
         translations: dict mapping language codes to text, with the empty
-                      key reserved for the primary translation; or a plain string.
+                      key reserved for the primary translation.
         """
-        if isinstance(translations, str):
-            # Backward compat: wrap in dict with empty key
-            translations = {"": translations}
         self.update_text_signal.emit(original, json.dumps(translations, ensure_ascii=False))
 
     def _translation_length(self, translations: dict) -> int:

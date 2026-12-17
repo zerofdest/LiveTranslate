@@ -1,6 +1,8 @@
-"""Portable path resolution and backwards-compatible layout migration."""
+"""Canonical portable path resolution."""
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -15,13 +17,13 @@ from livetranslate.translation.local import config
 def layout(tmp_path, monkeypatch):
     root = tmp_path / "Portable app 字幕"
     root.mkdir()
-    # A separate app root keeps migrated files isolated from the repository.
+    # A separate app root keeps test files isolated from the repository.
     data = root / "data"
-    runtime = root / "runtime" / "plamo"
+    resources = root / "livetranslate" / "resources"
     mapping = {
         "APP_DIR": root,
         "DATA_DIR": data,
-        "RUNTIME_DIR": runtime.parent,
+        "PYCACHE_DIR": root / "__pycache__",
         "TOOLS_DIR": root / "tools",
         "MODEL_DIR": root / "models",
         "SETTINGS_FILE": data / "user_settings.json",
@@ -29,9 +31,9 @@ def layout(tmp_path, monkeypatch):
         "TRANSCRIPT_DIR": data / "transcripts",
         "ASSET_DIR": data / "assets",
         "GLOSSARY_DIR": data / "glossary",
-        "PLAMO_RUNTIME_DIR": runtime,
-        "PLAMO_GLOSSARY_FILE": runtime / "glossary.json",
-        "PLAMO_HISTORY_FILE": runtime / "source_history.txt",
+        "PLAMO_GLOSSARY_FILE": data / "glossary.json",
+        "PLAMO_HISTORY_FILE": data / "plamo_source_history.txt",
+        "RESOURCE_DIR": resources,
     }
     for name, value in mapping.items():
         monkeypatch.setattr(paths, name, value)
@@ -42,6 +44,9 @@ def test_all_production_modules_share_one_layout():
     assert settings.SETTINGS_FILE == paths.SETTINGS_FILE == gateway.SETTINGS_PATH
     assert glossary.GLOSSARY_JSON_PATH == paths.PLAMO_GLOSSARY_FILE == gateway.GLOSSARY_JSON_PATH
     assert history.HISTORY_PATH == paths.PLAMO_HISTORY_FILE == gateway.HISTORY_PATH
+    assert paths.PLAMO_HISTORY_FILE == paths.DATA_DIR / "plamo_source_history.txt"
+    assert paths.PLAMO_GLOSSARY_FILE == paths.DATA_DIR / "glossary.json"
+    assert paths.PYCACHE_DIR == paths.APP_DIR / "__pycache__"
     assert config.DEFAULT_MODEL_DIR == paths.MODEL_DIR
     assert paths.DEFAULT_CONFIG_FILE.is_file()
     assert (paths.LOCALE_DIR / "zh_TW.yaml").is_file()
@@ -63,44 +68,47 @@ def test_paths_ignore_working_directory(layout, tmp_path, monkeypatch):
     assert Path(cmd[2]).parent == layout / "models"
 
 
-def test_migrate_legacy_settings_and_glossary_once(layout):
-    old_settings = {"models": [{"name": "custom"}],
-                    "llama_cpp_local": {"glossary_path": "terms.txt",
-                        "glossary_enabled": True, "glossary_revision": "old"}}
-    (layout / "user_settings.json").write_text(json.dumps(old_settings), encoding="utf-8")
-    (layout / "glossary.json").write_text('[{"source":"a","target":"b"}]', encoding="utf-8")
-    (layout / "plamo_source_history.txt").write_text("3\nprivate\n", encoding="utf-8")
+def test_initialize_layout_ignores_old_locations(layout):
+    root_files = {
+        "user_settings.json": '{"models": []}',
+        "glossary.json": '[]',
+        "plamo_source_history.txt": "3\nprivate\n",
+        "config.yaml": "audio: {}",
+    }
+    for name, content in root_files.items():
+        (layout / name).write_text(content, encoding="utf-8")
     for name in ("logs", "transcripts"):
         (layout / name).mkdir()
         (layout / name / "old.txt").write_text("keep", encoding="utf-8")
-
+    old_runtime = layout / "runtime" / "plamo"
+    old_runtime.mkdir(parents=True)
+    runtime_history = old_runtime / "source_history.txt"
+    runtime_history.write_text("7\nold\n", encoding="utf-8")
+    old_glossary = old_runtime / "glossary.json"
+    old_glossary.write_text("[]", encoding="utf-8")
+    old_history = paths.RESOURCE_DIR / "plamo_source_history.txt"
+    old_history.parent.mkdir(parents=True)
+    old_history.write_text("6\nold source\n", encoding="utf-8")
     paths.initialize_layout()
-    assert json.loads(paths.SETTINGS_FILE.read_text()) == old_settings
-    assert json.loads(paths.PLAMO_GLOSSARY_FILE.read_text()) == [{"source": "a", "target": "b"}]
+    assert not paths.SETTINGS_FILE.exists()
+    assert not paths.PLAMO_GLOSSARY_FILE.exists()
     assert not paths.PLAMO_HISTORY_FILE.exists()
-    assert (paths.LOG_DIR / "old.txt").read_text() == "keep"
-    assert (paths.TRANSCRIPT_DIR / "old.txt").read_text() == "keep"
-    assert (layout / "user_settings.json").exists()
-
-    paths.SETTINGS_FILE.write_text('{"updated": true}', encoding="utf-8")
-    paths.PLAMO_GLOSSARY_FILE.write_text("[]", encoding="utf-8")
-    paths.initialize_layout()
-    assert json.loads(paths.SETTINGS_FILE.read_text()) == {"updated": True}
-    assert paths.PLAMO_GLOSSARY_FILE.read_text() == "[]"
+    assert list(paths.LOG_DIR.iterdir()) == []
+    assert list(paths.TRANSCRIPT_DIR.iterdir()) == []
+    for name, content in root_files.items():
+        assert (layout / name).read_text() == content
+    assert runtime_history.read_text() == "7\nold\n"
+    assert old_glossary.read_text() == "[]"
+    assert old_history.read_text() == "6\nold source\n"
+    assert paths.DEFAULT_LLAMA_DIR == paths.LLAMA_DIR
 
 
 def test_fresh_layout_does_not_create_user_settings_before_first_run(layout):
     paths.initialize_layout()
     assert paths.LOG_DIR.is_dir()
-    assert paths.PLAMO_RUNTIME_DIR.is_dir()
+    assert not (layout / "runtime").exists()
     assert not paths.SETTINGS_FILE.exists()
-
-
-def test_legacy_config_remains_optional_override(layout):
-    assert paths.config_file() == paths.DEFAULT_CONFIG_FILE
-    legacy = layout / "config.yaml"
-    legacy.write_text("audio: {}\n", encoding="utf-8")
-    assert paths.config_file() == legacy
+    assert not paths.PLAMO_HISTORY_FILE.exists()
 
 
 def test_launcher_rebuilds_missing_committed_glossary(layout, monkeypatch):
@@ -117,12 +125,65 @@ def test_launcher_rebuilds_missing_committed_glossary(layout, monkeypatch):
     paths.SETTINGS_FILE.write_text(json.dumps(saved), encoding="utf-8")
     monkeypatch.setattr(launcher, "SETTINGS_FILE", paths.SETTINGS_FILE)
     monkeypatch.setattr(launcher, "PLAMO_GLOSSARY_FILE", paths.PLAMO_GLOSSARY_FILE)
-    monkeypatch.setattr(launcher, "reset_history", lambda turns: history.reset_history(turns, paths.PLAMO_HISTORY_FILE))
+    paths.PLAMO_HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
+    paths.PLAMO_HISTORY_FILE.write_text("5\nold source\n", encoding="utf-8")
+    monkeypatch.setattr(launcher, "clear_history", lambda **kw: history.clear_history(paths.PLAMO_HISTORY_FILE, **kw))
     launcher._prepare_committed_plamo()
     after = json.loads(paths.SETTINGS_FILE.read_text())[config.LOCAL_BACKEND]
     assert after["glossary_enabled"]
     assert after["glossary_revision"] != "old"
     assert json.loads(paths.PLAMO_GLOSSARY_FILE.read_text()) == [{"source": "a", "target": "b"}]
-    assert paths.PLAMO_HISTORY_FILE.read_text() == "2\n"
+    assert paths.PLAMO_HISTORY_FILE.read_text() == "5\n"
     launcher._prepare_committed_plamo()
     assert json.loads(paths.SETTINGS_FILE.read_text())[config.LOCAL_BACKEND] == after
+
+
+
+def test_current_history_is_left_to_activation_and_exit(layout):
+    paths.PLAMO_HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
+    paths.PLAMO_HISTORY_FILE.write_text("4\ncurrent session\n", encoding="utf-8")
+    paths.initialize_layout()
+    assert paths.PLAMO_HISTORY_FILE.read_text() == "4\ncurrent session\n"
+
+
+def test_launcher_creates_history_from_committed_context(layout, monkeypatch):
+    from livetranslate import launcher
+
+    paths.initialize_layout()
+    paths.SETTINGS_FILE.write_text(json.dumps({config.LOCAL_BACKEND: {
+        "context_turns": 6, "glossary_path": "uncommitted.txt",
+    }}), encoding="utf-8")
+    monkeypatch.setattr(launcher, "SETTINGS_FILE", paths.SETTINGS_FILE)
+    monkeypatch.setattr(launcher, "PLAMO_GLOSSARY_FILE", paths.PLAMO_GLOSSARY_FILE)
+    monkeypatch.setattr(launcher, "clear_history",
+                        lambda **kw: history.clear_history(paths.PLAMO_HISTORY_FILE, **kw))
+    launcher._prepare_committed_plamo()
+    assert paths.PLAMO_HISTORY_FILE.read_text() == "6\n"
+    assert not paths.PLAMO_GLOSSARY_FILE.exists()
+
+
+def test_launcher_python_processes_use_project_cache():
+    from livetranslate import launcher
+
+    prefix = f"pycache_prefix={paths.PYCACHE_DIR}"
+    assert launcher._python_module_command("livetranslate.app") == [
+        sys.executable, "-X", prefix, "-m", "livetranslate.app",
+    ]
+    terminal = launcher._terminal_tab("wt.exe", "window", "llama.cpp", "--server-tab", "123", "token")
+    assert terminal[-8:] == [
+        sys.executable, "-X", prefix, "-m", "livetranslate",
+        "--server-tab", "123", "token",
+    ]
+
+
+def test_python_cache_is_generated_under_one_directory(tmp_path):
+    prefix = tmp_path / "cache root" / "__pycache__"
+    probe = tmp_path / "probe"
+    probe.mkdir()
+    (probe / "cache_probe.py").write_text("value = 42\n", encoding="utf-8")
+    subprocess.run([
+        sys.executable, "-X", f"pycache_prefix={prefix}", "-c",
+        "import cache_probe; assert cache_probe.value == 42",
+    ], cwd=probe, check=True)
+    assert not (probe / "__pycache__").exists()
+    assert list(prefix.rglob("cache_probe.*.pyc"))

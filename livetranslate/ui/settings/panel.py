@@ -50,7 +50,6 @@ log = logging.getLogger("LiveTranslate.Panel")
 from livetranslate.config.settings import (
     _load_saved_settings, _save_settings, _merge_draft_changes,
 )
-from livetranslate.config.migrations import _remove_legacy_stream_options
 from livetranslate.paths import SETTINGS_FILE, TRANSCRIPT_DIR
 from livetranslate.translation.plamo.glossary import _restore_glossary_file
 
@@ -77,8 +76,6 @@ class ControlPanel(QWidget):
         self._startup_server_command = server_command(self._current_settings)
         self._startup_ui_lang = get_lang()
         self._current_settings["translation_prompts"] = translation_prompts(self._current_settings)
-        self._current_settings.pop("system_prompt", None)
-        _remove_legacy_stream_options(self._current_settings)
 
         if "models" not in self._current_settings:
             tc = config["translation"]
@@ -88,7 +85,7 @@ class ControlPanel(QWidget):
                     "api_base": tc["api_base"],
                     "api_key": tc["api_key"],
                     "model": tc["model"],
-                    "context_turns": tc.get("context_window", 0),
+                    "context_turns": tc.get("context_turns", 0),
                 }
             ]
             self._current_settings["active_model"] = 0
@@ -237,7 +234,7 @@ class ControlPanel(QWidget):
             pass
         saved_mic = s.get("mic_device")
         if saved_mic:
-            if saved_mic in ("__default__", "default"):
+            if saved_mic == "__default__":
                 self._mic_device.setCurrentIndex(1)
             else:
                 idx = self._mic_device.findText(saved_mic)
@@ -1111,8 +1108,13 @@ class ControlPanel(QWidget):
 
     def _apply_settings(self):
         """Publish committed settings only, including initial startup."""
-        safe = {k: v for k, v in self._current_settings.items()
-                if k not in ("models", "system_prompt", "translation_prompts")}
+        safe_keys = (
+            "asr_language", "crispasr_url", "audio_device", "mic_device",
+            "max_speech_duration", "timeout", "auto_save_transcript", "style",
+            "translation_backend", "ui_lang", LOCAL_BACKEND, "subtitle_mode",
+            "target_language", "active_model",
+        )
+        safe = {k: self._current_settings[k] for k in safe_keys if k in self._current_settings}
         log.info(f"Settings applied: {safe}")
         self.settings_changed.emit(self.get_settings())
         self.subtitle_settings_changed.emit(deepcopy(self._current_settings["subtitle_mode"]))

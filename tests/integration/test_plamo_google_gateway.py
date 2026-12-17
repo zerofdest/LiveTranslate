@@ -507,6 +507,7 @@ class GatewayTests(unittest.TestCase):
             calls.extend(("extra", text, source, lang) for lang in sorted(extra))
         translator = SimpleNamespace(uses_plamo_gateway=True, record_plamo_source=record)
         app = SimpleNamespace(_translator=translator, _target_language="ja",
+                              _translation_lock=threading.Lock(),
                               _subwin=Mock(), _translate_primary=primary)
         app._subwin.isVisible.return_value = True
         app._subwin.get_target_languages.return_value = {"ja", "en", "zh-hant"}

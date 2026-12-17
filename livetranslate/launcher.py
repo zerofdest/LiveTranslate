@@ -17,10 +17,10 @@ from pathlib import Path
 import psutil
 
 from livetranslate.translation.local.config import LOCAL_BACKEND, server_command
-from livetranslate.paths import APP_DIR, SETTINGS_FILE, PLAMO_GLOSSARY_FILE, initialize_layout
+from livetranslate.paths import APP_DIR, PYCACHE_DIR, SETTINGS_FILE, PLAMO_GLOSSARY_FILE, initialize_layout
 from livetranslate.translation.local.catalog import PLAMO_MODELS
 from livetranslate.translation.plamo.gateway import PlamoService, make_server
-from livetranslate.translation.plamo.history import reset_history
+from livetranslate.translation.plamo.history import clear_history
 from livetranslate.translation.plamo.glossary import prepare_glossary_settings
 from livetranslate.storage.atomic import atomic_text as _atomic_text
 
@@ -40,10 +40,14 @@ def _saved_command():
         return None
 
 
+def _python_module_command(module, *args):
+    return [sys.executable, "-X", f"pycache_prefix={PYCACHE_DIR}", "-m", module, *args]
+
+
 def _terminal_tab(terminal, window, title, *args):
     return [
         terminal, "-w", window, "new-tab", "-d", str(APP_DIR), "--title", title,
-        "--suppressApplicationTitle", sys.executable, "-m", "livetranslate", *args,
+        "--suppressApplicationTitle", *_python_module_command("livetranslate", *args),
     ]
 
 
@@ -220,13 +224,13 @@ def _prepare_committed_plamo():
     """Recover the committed glossary and start a fresh source-only session."""
     settings = json.loads(SETTINGS_FILE.read_text(encoding="utf-8-sig"))
     local = settings.get(LOCAL_BACKEND) or {}
-    if local.get("glossary_path") and (not local.get("glossary_revision")
-            or (local.get("glossary_enabled") and not PLAMO_GLOSSARY_FILE.is_file())):
+    if (local.get("glossary_path") and local.get("glossary_revision")
+            and local.get("glossary_enabled") and not PLAMO_GLOSSARY_FILE.is_file()):
         error = prepare_glossary_settings(local, dict(local), output=PLAMO_GLOSSARY_FILE, force=True)
         if error:
             print(f"[PLaMo] Glossary error: {error}; translating without glossary.", flush=True)
         _atomic_text(SETTINGS_FILE, json.dumps(settings, ensure_ascii=False, indent=2))
-    reset_history(local.get("context_turns", 3))
+    clear_history(context_turns=local.get("context_turns", 3))
 
 
 def _launch(window):
@@ -244,7 +248,7 @@ def _launch(window):
 
         connection = None
         env = {**os.environ, LAUNCHED_ENV: "1"}
-        app = subprocess.Popen([sys.executable, "-m", "livetranslate.app"], cwd=APP_DIR, env=env)
+        app = subprocess.Popen(_python_module_command("livetranslate.app"), cwd=APP_DIR, env=env)
         try:
             if command is not None and window and terminal:
                 try:
@@ -255,7 +259,12 @@ def _launch(window):
         except KeyboardInterrupt:
             result = app.wait()
         finally:
-            stopped = _stop_server_tab(connection)
+            try:
+                stopped = _stop_server_tab(connection)
+            finally:
+                # Also clean up if the GUI process exited without a graceful shutdown.
+                if app.poll() is not None:
+                    clear_history()
         if not stopped:
             print("[LiveTranslate] Could not confirm that llama-server.exe exited.", flush=True)
             if result == RESTART_EXIT_CODE:
@@ -266,9 +275,9 @@ def _launch(window):
 
 
 def restart_after_exit():
-    """Support restarting main.py when it was launched without start.bat."""
+    """Restart a GUI process launched outside the managed launcher."""
     subprocess.Popen(
-        [sys.executable, "-m", "livetranslate", "--wait-for", str(os.getpid())],
+        _python_module_command("livetranslate", "--wait-for", str(os.getpid())),
         cwd=APP_DIR,
     )
 

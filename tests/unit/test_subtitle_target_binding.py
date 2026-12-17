@@ -1,5 +1,6 @@
 """Regression tests for the primary target subtitle line and extra requests."""
 import ast
+import threading
 from pathlib import Path
 from livetranslate.paths import PACKAGE_DIR, RESOURCE_DIR
 from types import SimpleNamespace
@@ -7,28 +8,16 @@ import unittest
 from unittest.mock import Mock
 
 from livetranslate.subtitles.lines import (
-    PRIMARY_TRANSLATION, EXTRA_TRANSLATION, LINE_LANGUAGE_VERSION,
-    normalize_subtitle_lines, extra_target_languages, subtitle_translation,
+    PRIMARY_TRANSLATION, EXTRA_TRANSLATION,
+    extra_target_languages, subtitle_translation,
 )
 
 ROOT = PACKAGE_DIR
 
 
 def _subtitle_defaults():
-    tree = ast.parse((ROOT / "subtitles/defaults.py").read_text(encoding="utf-8"))
-    nodes = [
-        node for node in tree.body
-        if (isinstance(node, ast.Assign) and any(
-            isinstance(target, ast.Name) and target.id == "DEFAULT_SUBTITLE_WIN_SETTINGS"
-            for target in node.targets
-        )) or (isinstance(node, ast.FunctionDef) and node.name == "_merge_settings")
-    ]
-    ns = {
-        "PRIMARY_TRANSLATION": PRIMARY_TRANSLATION, "LINE_LANGUAGE_VERSION": LINE_LANGUAGE_VERSION,
-        "normalize_subtitle_lines": normalize_subtitle_lines,
-    }
-    exec(compile(ast.Module(body=nodes, type_ignores=[]), "ui/subtitle_window.py", "exec"), ns)
-    return ns["DEFAULT_SUBTITLE_WIN_SETTINGS"], ns["_merge_settings"]
+    from livetranslate.subtitles.defaults import DEFAULT_SUBTITLE_WIN_SETTINGS, _merge_settings
+    return DEFAULT_SUBTITLE_WIN_SETTINGS, _merge_settings
 
 
 def _translate_segment():
@@ -50,7 +39,7 @@ class SubtitleTargetBindingTests(unittest.TestCase):
         self.assertNotIn("lang", lines[1])
         self.assertEqual(extra_target_languages(lines), set())
 
-    def test_legacy_migration_keeps_styles_and_additional_languages(self):
+    def test_saved_line_roles_are_not_rewritten(self):
         old = {
             "lines": [
                 {"type": "original", "font_size": 20},
@@ -60,16 +49,15 @@ class SubtitleTargetBindingTests(unittest.TestCase):
             ],
         }
         new = self.merge(self.defaults, old)
-        self.assertEqual(new["line_language_version"], LINE_LANGUAGE_VERSION)
-        self.assertEqual(new["lines"][1], {"type": PRIMARY_TRANSLATION, "font_size": 32})
+        self.assertNotIn("line_language_version", new)
+        self.assertEqual(new["lines"][1], old["lines"][1])
         self.assertEqual(new["lines"][2:], old["lines"][2:])
-        self.assertEqual(extra_target_languages(new["lines"]), {"en"})
+        self.assertEqual(extra_target_languages(new["lines"]), {"en", "zh-hans"})
         self.assertEqual(old["lines"][1]["lang"], "zh-hans")
         self.assertEqual(self.merge(self.defaults, new), new)
 
-    def test_intentionally_removed_primary_does_not_migrate_extra(self):
+    def test_intentionally_removed_primary_is_not_inferred(self):
         settings = {
-            "line_language_version": LINE_LANGUAGE_VERSION,
             "lines": [{"type": EXTRA_TRANSLATION, "lang": "en"}],
         }
         self.assertEqual(self.merge(self.defaults, settings)["lines"], settings["lines"])
@@ -82,8 +70,8 @@ class SubtitleTargetBindingTests(unittest.TestCase):
             self.assertEqual(subtitle_translation(primary, values), text)
             self.assertEqual(subtitle_translation(extra, values), "English")
             self.assertEqual(subtitle_translation(extra, {"": text, lang: text}), "")
-        self.assertEqual(subtitle_translation(primary, "legacy"), "legacy")
-        self.assertEqual(subtitle_translation(primary, {"ja": "legacy"}), "legacy")
+        self.assertEqual(subtitle_translation(primary, "legacy"), "")
+        self.assertEqual(subtitle_translation(primary, {"ja": "legacy"}), "")
 
     def test_switching_target_does_not_request_old_primary(self):
         lines = self.merge(self.defaults, {})["lines"]
@@ -92,6 +80,7 @@ class SubtitleTargetBindingTests(unittest.TestCase):
         subwin.get_target_languages.side_effect = lambda: extra_target_languages(lines)
         translator = Mock(uses_plamo_gateway=False)
         app = SimpleNamespace(
+            _translation_lock=threading.Lock(),
             _translator=translator, _target_language="zh-hans", _subwin=subwin,
             _translate_primary=Mock(), _translate_extra_langs=Mock(), _transcript=Mock(),
             _overlay=None,
@@ -114,6 +103,7 @@ class SubtitleTargetBindingTests(unittest.TestCase):
         subwin.isVisible.return_value = True
         subwin.get_target_languages.return_value = set()
         app = SimpleNamespace(
+            _translation_lock=threading.Lock(),
             _translator=Mock(uses_plamo_gateway=False), _target_language="ja",
             _subwin=subwin, _translate_extra_langs=Mock(), _transcript=Mock(), _overlay=None,
         )

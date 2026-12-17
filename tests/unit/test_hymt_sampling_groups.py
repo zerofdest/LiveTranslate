@@ -5,7 +5,7 @@ from pathlib import Path
 
 from livetranslate.translation.local.config import (
     HY_MT_OPTIONS, LOCAL_BACKEND, PLAMO_OPTIONS, local_model_config,
-    normalize_model_options, sampling_key, sampling_options, server_command,
+    sampling_key, sampling_options, server_command,
 )
 from livetranslate.translation.local.catalog import HYMT_18B_MODELS, HYMT_7B_MODELS, MODEL_ASSETS, PLAMO_MODEL, PLAMO_08B_MODEL
 
@@ -67,24 +67,12 @@ class HyMTSamplingGroupsTests(unittest.TestCase):
                     self.assertEqual(local_model_config(cfg)["overrides"], {
                         "temperature": wanted["temperature"], "max_tokens": 512})
 
-    def test_legacy_migration_q8_precedes_q4(self):
-        q8 = {"temperature": 0.3, "top_k": 19}
-        q4 = {"temperature": 0.5}
-        old = {Q8_18: q8, Q4_18: q4, PLAMO_MODEL: {"temperature": 0.1}}
-        expected = {"Hy-MT3-1.8B": q8, PLAMO_MODEL: {"temperature": 0.1}}
-        self.assertEqual(normalize_model_options(old), expected)
-        self.assertEqual(normalize_model_options(expected), expected)
-        self.assertEqual(old[Q4_18], q4)
+    def test_quantization_keys_are_not_used_as_size_overrides(self):
+        settings = {Q8_18: {"temperature": 0.3}, Q4_18: {"temperature": 0.5}}
         for model in HYMT_18B_MODELS:
-            self.assertEqual(sampling_options(model, old), {**HY_MT_OPTIONS, **q8})
-        self.assertEqual(sampling_options(Q8_7, old), HY_MT_OPTIONS)
-
-    def test_legacy_q4_only_and_current_size_key_precedence(self):
-        old = {Q4_18: {"temperature": 0.5}}
-        self.assertEqual(sampling_options(Q8_18, old)["temperature"], 0.5)
-        old["Hy-MT3-1.8B"] = {"temperature": 0.1}
-        old[Q8_18] = {"temperature": 0.9}
-        self.assertEqual(sampling_options(Q4_18, old)["temperature"], 0.1)
+            self.assertEqual(sampling_options(model, settings), HY_MT_OPTIONS)
+        settings["Hy-MT3-1.8B"] = {"temperature": 0.1}
+        self.assertEqual(sampling_options(Q4_18, settings)["temperature"], 0.1)
 
     def test_plamo_overrides_remain_independent(self):
         overrides = {PLAMO_MODEL: {"temperature": 0.2}, PLAMO_08B_MODEL: {"temperature": 0.4}}
@@ -92,7 +80,6 @@ class HyMTSamplingGroupsTests(unittest.TestCase):
             self.assertEqual(sampling_key(model), model)
             self.assertEqual(sampling_options(model, overrides), {**PLAMO_OPTIONS, "temperature": value})
             self.assertEqual(local_model_config(config(model, overrides))["prompt_profile"], "plamo3")
-        self.assertEqual(normalize_model_options(overrides), overrides)
 
 
 if __name__ == "__main__":

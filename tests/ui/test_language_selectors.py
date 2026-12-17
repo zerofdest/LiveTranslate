@@ -20,8 +20,8 @@ class LanguageCatalogTests(unittest.TestCase):
             "auto en ja zh ko vi fr de es pt it nl pl el ar".split()
         ))
         self.assertEqual(len(SOURCE_LANGUAGES), 15)
-        self.assertEqual(source_language_selection("zh-TW"), "zh")
-        self.assertEqual(source_language_selection("ja-JP"), "ja")
+        self.assertEqual(source_language_selection("zh-TW"), "auto")
+        self.assertEqual(source_language_selection("ja-JP"), "auto")
         self.assertEqual(source_language_selection("ru"), "auto")
 
     def test_full_target_languages(self):
@@ -47,7 +47,7 @@ class LanguageCatalogTests(unittest.TestCase):
     def test_target_selection(self):
         model = {"prompt_profile": "plamo3"}
         self.assertEqual(target_language_selection("zh"), "zh-hans")
-        self.assertEqual(target_language_selection("zh-TW", model), "zh-hant")
+        self.assertEqual(target_language_selection("zh-TW", model), "zh-hans")
         self.assertEqual(target_language_selection("ja", model), "ja")
         self.assertEqual(target_language_selection("fa"), "fa")
         self.assertEqual(target_language_selection("fa", model), "zh-hans")
@@ -98,7 +98,7 @@ class LanguageWidgetTests(unittest.TestCase):
         from livetranslate.ui.settings.subtitle import LineEditDialog
 
         for model in (None, {"prompt_profile": "plamo3"}):
-            dialog = LineEditDialog({"type": "translation", "lang": "zh-TW"}, model=model)
+            dialog = LineEditDialog({"type": "translation", "lang": "zh-hant"}, model=model)
             try:
                 self.assertEqual(
                     self.combo_codes(dialog._lang_combo), codes(target_languages_for_model(model))

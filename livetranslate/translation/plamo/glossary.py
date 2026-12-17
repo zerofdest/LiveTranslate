@@ -150,7 +150,7 @@ def convert_glossary(value, output=GLOSSARY_JSON_PATH):
 
 
 def prepare_glossary_settings(local, previous, output=GLOSSARY_JSON_PATH, *, force=False):
-    """Compile only a newly committed path, an explicit update, or a migration.
+    """Compile only a newly committed path or an explicit update.
 
     The saved revision is the gateway's cache key. Invalid paths explicitly
     disable glossary injection without trusting an older generated JSON file.

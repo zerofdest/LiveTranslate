@@ -15,7 +15,8 @@ from PyQt6.QtWidgets import QMessageBox
 from livetranslate.asr.crispasr import CrispASREngine, DEFAULT_CRISPASR_URL, SAMPLE_RATE
 from livetranslate.audio.capture import AudioCapture
 from livetranslate.translation.translator import Translator, RepetitionError
-from livetranslate.translation.prompts import OPENAI_PROFILE, translation_prompts
+from livetranslate.translation.prompts import OPENAI_PROFILE, PLAMO_PROFILE, translation_prompts
+from livetranslate.translation.plamo.history import clear_history
 from livetranslate.storage.transcripts import TranscriptWriter
 from livetranslate.paths import TRANSCRIPT_DIR
 from livetranslate.ui.overlay import SubtitleOverlay
@@ -54,7 +55,7 @@ class LiveTranslateApp:
             system_prompt=translation_prompts(config["translation"])[OPENAI_PROFILE],
         )
         self._translator.set_context_turns(
-            config["translation"].get("context_window", 0)
+            config["translation"].get("context_turns", 0)
         )
         self._overlay = None
         self._subwin = None
@@ -63,6 +64,8 @@ class LiveTranslateApp:
         self._asr_thread = None
         self._asr_queue = queue.Queue()
         self._translation_queue = queue.Queue()
+        self._translation_lock = threading.Lock()
+        self._active_translation_model = None
         self._translation_thread = None
 
         self._transcript = TranscriptWriter(TRANSCRIPT_DIR)
@@ -214,7 +217,7 @@ class LiveTranslateApp:
         timeout = 10
         if self._panel:
             timeout = self._panel.get_settings().get("timeout", 10)
-        self._translator = Translator(
+        translator = Translator(
             api_base=model_config["api_base"],
             api_key=model_config["api_key"],
             model=model_config["model"],
@@ -226,16 +229,20 @@ class LiveTranslateApp:
             proxy=model_config.get("proxy", "none"),
             **({"no_system_role": model_config.get("no_system_role", False)}
                if profile == OPENAI_PROFILE else {}),
-            no_think=model_config.get("no_think", True),
-            thinking_style=model_config.get("thinking_style"),
+            thinking_style=model_config.get("thinking_style", "auto"),
             json_response=model_config.get("json_response", False),
             timeout=timeout,
             overrides=model_config.get("overrides"),
             extra_body=model_config.get("extra_body"),
         )
-        # Older API model records omitted this key when the UI showed zero.
         context_turns = model_config.get("context_turns", 0)
-        self._translator.set_context_turns(context_turns)
+        translator.set_context_turns(context_turns)
+        identity = (profile, model_config["api_base"], model_config["model"])
+        with self._translation_lock:
+            if profile == PLAMO_PROFILE and identity != self._active_translation_model:
+                clear_history(context_turns=context_turns)
+            self._translator = translator
+            self._active_translation_model = identity
         self._input_price = model_config.get("input_price", 0)
         self._output_price = model_config.get("output_price", 0)
 
@@ -361,17 +368,18 @@ class LiveTranslateApp:
 
     def _translate_segment(self, msg_id, text, source_lang):
         # Resolve the active model and target once when this queued segment starts.
-        translator = self._translator
-        target_lang = self._target_language
+        # Synchronize the model snapshot and history write with model changes.
+        # Never hold this lock during inference.
+        with self._translation_lock:
+            translator = self._translator
+            target_lang = self._target_language
+            plamo = getattr(translator, "uses_plamo_gateway", False) is True
+            if plamo:
+                text = translator.record_plamo_source(text)
+
         extra_langs = set()
         if self._subwin and self._subwin.isVisible():
             extra_langs = self._subwin.get_target_languages() - {target_lang, source_lang}
-
-        # Write the current source immediately before its first request. Waiting
-        # in the FIFO prevents a newer ASR segment from replacing the last line.
-        plamo = getattr(translator, "uses_plamo_gateway", False) is True
-        if plamo:
-            text = translator.record_plamo_source(text)
 
         if source_lang == target_lang and not plamo:
             log.info(f"Same language ({source_lang}), no translation")
@@ -458,6 +466,8 @@ class LiveTranslateApp:
             self._translation_queue.put(None)
             self._translation_thread.join()
             self._translation_thread = None
+        # Only clear after the last accepted segment has finished translating.
+        clear_history()
         self._transcript.close()
         if self._mem_periodic_timer is not None:
             self._mem_periodic_timer.stop()

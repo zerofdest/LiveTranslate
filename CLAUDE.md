@@ -10,9 +10,9 @@ LiveTranslate is a real-time audio translation system for video players on Windo
 
 ## Running
 
-```bash
-# Must use the project venv (system Python lacks dependencies)
-.venv/Scripts/python.exe -m livetranslate
+```bat
+REM Must use the project venv (system Python lacks dependencies)
+.venv\Scripts\python.exe -X "pycache_prefix=%CD%\__pycache__" -m livetranslate
 ```
 
 Linter: `ruff` (installed globally). Run `python -m ruff check --select F,E,W --ignore E501,E402 livetranslate tests` to lint.
@@ -21,7 +21,7 @@ Install scripts (`scripts/install.ps1` and `scripts/bootstrap.ps1` (configured b
 
 ## Architecture
 
-See [project layout and upgrade guide](docs/project_structure.md). All writable paths are defined by `livetranslate/paths.py`; launch with `python -m livetranslate`.
+See [project layout and upgrade guide](docs/project_structure.md). All writable paths are defined by `livetranslate/paths.py`; launch with `run_livetranslate.bat` or the above Python command from the project root. All Python processes launched by the application use the same root bytecode cache directory.
 
 The capture thread forwards PCM to CrispASR over WebSocket. Final recognition results enter the translation and subtitle pipeline.
 
@@ -55,25 +55,29 @@ livetranslate/pipeline/controller.py (LiveTranslateApp)
 
 - `livetranslate/resources/config.yaml` - Base configuration (audio, ASR, translation, subtitle defaults)
 - `data/user_settings.json` - Runtime settings persisted by control panel (translation models, audio sources, CrispASR URL, and commit duration). Takes priority over config.yaml on load.
+- `data/plamo_source_history.txt` - PLaMo source-only session history. The first line stores the context count; the remaining lines are cleared on PLaMo activation and after the translation queue drains on exit. Activation creates a missing file using the committed context count. Only canonical application paths are used; previous layouts are not read or migrated.
+
+- `data/glossary.json` - Generated PLaMo glossary; created when needed from the committed glossary source.
+- `__pycache__/` - Central Python bytecode cache (mirrors source paths to avoid collisions). Use the startup command with `-X pycache_prefix` so even interpreter-startup imports are redirected. Existing cache directories can be deleted with the application stopped.
 
 ### Model Config
 
 The local model selector includes PLaMo 3 Translate 0.8B, 2B and 8B (Q4_K_M). All three use the `plamo3` prompt profile, the same sampling defaults and server launch flags; custom sampling overrides remain per model.
 
-The four local Hy-MT3 models (1.8B and 7B, each Q8_0/Q4_K_M) share the `hymt3` prompt profile and existing Hy-MT3 sampling defaults. Sampling overrides are keyed by model size (`Hy-MT3-1.8B` and `Hy-MT3-7B`), not quantization. Legacy per-file settings migrate to the size key, preferring Q8_0 when both legacy quantizations have saved settings. PLaMo settings remain independent per model.
+The four local Hy-MT3 models (1.8B and 7B, each Q8_0/Q4_K_M) share the `hymt3` prompt profile and existing Hy-MT3 sampling defaults. Sampling overrides are keyed by model size (`Hy-MT3-1.8B` and `Hy-MT3-7B`), not quantization. PLaMo settings remain independent per model.
 
 Each model in `data/user_settings.json` has: `name`, `api_base`, `api_key`, `model`, `proxy` ("none"/"system"/custom URL), and optional per-model flags:
 
 - `no_system_role` (bool): OpenAI-compatible API only; merges system prompt into user message without disabling source-only history
-- `thinking_style` (str, default "auto"): How to disable reasoning for thinking models — providers use incompatible request shapes (issue #38). Values: `auto` (heuristic: DeepSeek/GLM/Volcano Ark/Zhipu endpoints → nested style; official OpenAI/xAI/Anthropic endpoints → send nothing, they reject unknown params; otherwise Qwen style), `deepseek` (`{"thinking": {"type": "disabled"}}`), `qwen` (`{"enable_thinking": false}`), `vllm` (`{"chat_template_kwargs": {"enable_thinking": false}}`), `openai` (`{"reasoning_effort": "none"}`), `off` (send nothing — non-thinking models, LM Studio, Ollama /v1). Legacy `no_think: false` migrates to `off`; `translator.resolve_thinking_style()`/`thinking_disable_body()` are the single source of truth. An empty completion with completion_tokens > 0 logs a "thinking burned the budget" warning
+- `thinking_style` (str, default "auto"): How to disable reasoning for thinking models — providers use incompatible request shapes (issue #38). Values: `auto` (heuristic: DeepSeek/GLM/Volcano Ark/Zhipu endpoints → nested style; official OpenAI/xAI/Anthropic endpoints → send nothing, they reject unknown params; otherwise Qwen style), `deepseek` (`{"thinking": {"type": "disabled"}}`), `qwen` (`{"enable_thinking": false}`), `vllm` (`{"chat_template_kwargs": {"enable_thinking": false}}`), `openai` (`{"reasoning_effort": "none"}`), `off` (send nothing — non-thinking models, LM Studio, Ollama /v1). `translator.resolve_thinking_style()`/`thinking_disable_body()` are the single source of truth. An empty completion with completion_tokens > 0 logs a "thinking burned the budget" warning
 - `json_response` (bool, default False): Uses `response_format={"type": "json_schema"}` with schema `{"t": "string"}` for structured output
-- `context_turns` (int, default 0): Number of recent raw ASR source segments to use as reference context (no translated text). OpenAI-compatible APIs use a labeled user-message context block; PLaMo uses `chat_template_kwargs.context`; Hy-MT3 does not use history. Zero explicitly disables history.
+- `context_turns` (int, default 0): Number of recent raw ASR source segments to use as reference context (no translated text). OpenAI-compatible APIs use a labeled user-message context block; PLaMo uses the gateway PFML3 context field; Hy-MT3 does not use history. Zero explicitly disables history.
 - `input_price`/`output_price` (float, per 1M tokens): Token pricing for cost estimation displayed in MonitorBar
 - `overrides` (dict, optional): Per-request OpenAI chat-completion params that override defaults — supported keys `temperature`, `top_p`, `max_tokens`, `frequency_penalty`, `presence_penalty`, `seed`. Only keys present in the dict are sent; absent keys fall back to constructor defaults (temperature/max_tokens) or are omitted entirely (others)
-- `extra_body` (dict, optional): Provider-specific params (e.g. `thinking`, `thinking_budget`, `reasoning_effort`) merged into the request's `extra_body`. Explicit values override the automatic `no_think` parameter
+- `extra_body` (dict, optional): Provider-specific params (e.g. `thinking`, `thinking_budget`, `reasoning_effort`) merged into the request's `extra_body`. Explicit values override the automatic thinking-control parameters
 - Proxy handling: `proxy="none"` uses `httpx.Client(trust_env=False)` to bypass system proxy; `proxy="system"` uses default httpx behavior (env vars)
-- `Translator._build_request_kwargs()` is the single assembly point — it injects `overrides`, merges `extra_body` with `no_think`, and stamps `response_format` for `json_response`. The sole translation path (`translate` → `_translate_sync`) goes through it and always sends `stream=False`
-- ModelEditDialog "Advanced Parameters" group uses `[Override] checkbox + value widget` pattern — unchecked rows don't write to the `overrides` dict, preserving backward-compat. `extra_body` is a multi-line JSON text field validated on OK
+- `Translator._build_request_kwargs()` is the single assembly point — it injects `overrides`, merges `extra_body` with thinking-control parameters, and stamps `response_format` for `json_response`. The sole translation path (`translate` → `_translate_sync`) goes through it and always sends `stream=False`
+- ModelEditDialog "Advanced Parameters" group uses `[Override] checkbox + value widget` pattern — unchecked rows don't write to the `overrides` dict. `extra_body` is a multi-line JSON text field validated on OK
 - Editing the active model is staged; Confirm emits `model_changed` when appropriate
 
 ### Subtitle Window (livetranslate/ui/subtitle_window.py)
@@ -103,7 +107,6 @@ Style system:
 - Original and translation text have independent `font_family` fields (`original_font_family`, `translation_font_family`)
 - `SubtitleOverlay.apply_style(style)` updates container/header backgrounds, window opacity, and rebuilds all message HTML
 - Style dict stored in `data/user_settings.json` under `"style"` key; forwarded via `settings_changed` signal → `livetranslate/pipeline/controller.py` → `overlay.apply_style()`
-- Backward compat: old `font_family` key auto-migrated to split fields in `apply_style()`
 
 Key overlay features:
 - **Top-most**: Toggles `WindowStaysOnTopHint`; requires `setWindowFlags()` + `show()` to take effect
@@ -138,7 +141,7 @@ Key overlay features:
 - Log window is created at startup but hidden; shown via tray menu "Show Log"
 - Audio chunk duration is 32 ms (512 samples at 16 kHz).
 - Settings file uses atomic write (write to `.tmp` then `os.replace`) to prevent corruption on crash
-- `Translator._build_system_prompt` catches format errors in user prompt templates, falls back to DEFAULT_PROMPT
+- `Translator._build_system_prompt` catches format errors in user prompt templates, falls back to the current profile default
 - Translation prompt presets: `PROMPT_PRESETS` in `livetranslate/translation/translator.py` (daily/esports/anime), selectable via control panel combo
 - `translate()` waits for the complete response; ASR results are commit-only. The FIFO worker publishes each complete translation once.
 - Overlay UI: `update_translation_signal` → `ChatMessage.set_translation()`; no incremental translation updates.

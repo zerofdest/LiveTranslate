@@ -1,6 +1,8 @@
 """Subtitle layout defaults, independent of Qt."""
 
-from livetranslate.subtitles.lines import PRIMARY_TRANSLATION, LINE_LANGUAGE_VERSION, normalize_subtitle_lines
+from copy import deepcopy
+
+from livetranslate.subtitles.lines import PRIMARY_TRANSLATION
 
 
 # Default subtitle window settings
@@ -22,7 +24,8 @@ DEFAULT_SUBTITLE_WIN_SETTINGS = {
     "min_display_ms_medium": 2000,
     "min_display_ms_long": 4500,
     "click_through": False,
-    "line_language_version": LINE_LANGUAGE_VERSION,
+    "window_x": None,
+    "window_y": None,
     "lines": [
         {
             "type": "original",
@@ -61,14 +64,9 @@ DEFAULT_SUBTITLE_WIN_SETTINGS = {
 
 
 def _merge_settings(base, override):
+    """Load current subtitle settings without rewriting line roles."""
     override = override or {}
-    result = {**base, **override}
-    legacy = isinstance(override.get("lines"), list) and not override.get("line_language_version")
-    lines = result.get("lines")
-    if not isinstance(lines, list):
-        lines = base["lines"]
-    result["lines"] = normalize_subtitle_lines(lines, legacy=legacy)
-    result["line_language_version"] = LINE_LANGUAGE_VERSION
-    # Discard the obsolete single-duration setting; it is not migrated.
-    result.pop("min_display_ms", None)
+    result = {key: deepcopy(override.get(key, value)) for key, value in base.items()}
+    if not isinstance(result["lines"], list):
+        result["lines"] = deepcopy(base["lines"])
     return result

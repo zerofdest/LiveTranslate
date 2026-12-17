@@ -32,7 +32,7 @@ from livetranslate.ui.subtitle_window import SubtitleWindow
 from livetranslate.ui.log_window import LogWindow
 from livetranslate.ui.settings.panel import ControlPanel
 from livetranslate.config.settings import _load_saved_settings, _save_settings
-from livetranslate.paths import SETTINGS_FILE, LOG_DIR, config_file, initialize_layout
+from livetranslate.paths import SETTINGS_FILE, LOG_DIR, DEFAULT_CONFIG_FILE, initialize_layout
 from livetranslate.ui.dialogs import ModelEditDialog
 from livetranslate.launcher import LAUNCHED_ENV, RESTART_EXIT_CODE, restart_after_exit
 from livetranslate.i18n import (
@@ -108,8 +108,7 @@ def create_app_icon() -> QIcon:
 
 
 def load_config():
-    config_path = config_file()
-    with open(config_path, "r", encoding="utf-8") as f:
+    with open(DEFAULT_CONFIG_FILE, "r", encoding="utf-8") as f:
         return yaml.safe_load(f)
 
 
@@ -711,7 +710,12 @@ def main():
     timer.timeout.connect(lambda: None)
     timer.start(200)
 
-    sys.exit(app.exec())
+    try:
+        exit_code = app.exec()
+    finally:
+        if not shutting_down:
+            live_trans.stop()
+    sys.exit(exit_code)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 
 import ast
 import logging
+import threading
 import unittest
 from pathlib import Path
 from livetranslate.paths import PACKAGE_DIR, RESOURCE_DIR
@@ -53,11 +54,13 @@ class SourceContextConfigTests(unittest.TestCase):
                     factory = Mock()
                     method = load_method("pipeline/controller.py", "LiveTranslateApp", "_on_model_changed", {
                         "Translator": factory, "log": logging.getLogger(__name__),
-                        "OPENAI_PROFILE": OPENAI_PROFILE, "translation_prompts": translation_prompts,
+                        "OPENAI_PROFILE": OPENAI_PROFILE, "PLAMO_PROFILE": PLAMO_PROFILE,
+                        "clear_history": Mock(), "translation_prompts": translation_prompts,
                         "target_language_selection": lambda lang, model=None: lang,
                     })
                     app = SimpleNamespace(_overlay=None, _panel=None, _target_language="en",
-                                          _config={"translation": {"context_window": 10, "max_tokens": 256,
+                                          _translation_lock=threading.Lock(), _active_translation_model=None,
+                                          _config={"translation": {"context_turns": 10, "max_tokens": 256,
                                                                    "temperature": 0.3}})
                     model = {"name": "test", "model": "test", "api_base": "http://localhost/v1",
                              "api_key": "", "prompt_profile": profile, "no_system_role": True, "streaming": True}

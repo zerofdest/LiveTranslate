@@ -33,7 +33,7 @@ from livetranslate.paths import resolve_user_path
 from livetranslate.translation.local.config import (
     DEFAULT_LLAMA_DIR, DEFAULT_MODEL_DIR, HY_MT_OPTIONS,
     LLAMA_SERVER_EXECUTABLE, SERVER_DEFAULTS,
-    normalize_model_options, sampling_key, sampling_options, selected_model,
+    sampling_key, sampling_options, selected_model,
 )
 from livetranslate.translation.local.catalog import LLAMA_EXECUTABLE, LLAMA_PACKAGES, LLAMA_RELEASE_URL, MIN_LLAMA_BUILD, MODEL_ASSETS, PLAMO_MODELS
 from livetranslate.translation.local.downloads import DownloadCancelled, download_asset
@@ -186,7 +186,11 @@ class LocalTranslationSettings(QGroupBox):
         self._probe_process = None
         self._confirmation_downloads = None
         self._warned_builds = set()
-        self._model_options = normalize_model_options(settings.get("model_options"))
+        sampling_keys = {sampling_key(model) for model in MODEL_ASSETS}
+        self._model_options = {
+            key: dict(value) for key, value in (settings.get("model_options") or {}).items()
+            if key in sampling_keys and isinstance(value, dict)
+        }
         self._model = selected_model(settings)
         layout = QVBoxLayout(self)
 

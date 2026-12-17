@@ -6,7 +6,7 @@ import livetranslate.translation.translator as translator_module
 
 from livetranslate.translation.local.config import LOCAL_BACKEND, local_model_config, server_command
 from livetranslate.translation.local.catalog import PLAMO_MODEL, PLAMO_08B_MODEL, PLAMO_8B_MODEL, HYMT_18B_MODELS, HYMT_7B_MODELS
-from livetranslate.translation.prompts import (DEFAULT_PROMPT, HYMT_PROFILE, HYMT_PROMPT, OPENAI_PROFILE,
+from livetranslate.translation.prompts import (HYMT_PROFILE, HYMT_PROMPT, OPENAI_PROFILE,
                         PLAMO_PROFILE, PROMPT_DEFAULTS, PROMPT_PRESETS, translation_prompts)
 from livetranslate.translation.translator import Translator
 
@@ -17,7 +17,7 @@ def make_translator(monkeypatch, profile, **kwargs):
                       prompt_profile=profile, thinking_style="off", **kwargs)
 
 
-def test_defaults_and_migration():
+def test_current_prompt_defaults():
     assert translation_prompts({}) == PROMPT_DEFAULTS
     assert PROMPT_DEFAULTS[OPENAI_PROFILE] == PROMPT_PRESETS["daily"]
     assert PROMPT_DEFAULTS[PLAMO_PROFILE] == ""
@@ -25,23 +25,15 @@ def test_defaults_and_migration():
         "Translate the following text from {source_lang} into {target_lang}. Note that you should only "
         "output the translated result without any additional explanation:"
     )
-    assert translation_prompts({"system_prompt": DEFAULT_PROMPT}) == PROMPT_DEFAULTS
-    migrated = translation_prompts({"system_prompt": "legacy"})
-    assert migrated == {**PROMPT_DEFAULTS, OPENAI_PROFILE: "legacy"}
-    saved = {**migrated, PLAMO_PROFILE: "custom", HYMT_PROFILE: ""}
-    assert translation_prompts({"translation_prompts": saved, "system_prompt": "old"}) == saved
+    assert translation_prompts({"system_prompt": "unused old prompt"}) == PROMPT_DEFAULTS
+    saved = {**PROMPT_DEFAULTS, PLAMO_PROFILE: "custom", HYMT_PROFILE: ""}
+    assert translation_prompts({"translation_prompts": saved}) == saved
     assert translation_prompts({}) == PROMPT_DEFAULTS
 
 
-def test_hymt_previous_default_migration():
-    old_default = (
-        "Translate the following text into {target_lang}. Note that you should only "
-        "output the translated result without any additional explanation:\n{source_text}"
-    )
-    saved = {OPENAI_PROFILE: "API custom", PLAMO_PROFILE: "PLaMo custom", HYMT_PROFILE: old_default}
-    assert translation_prompts({"translation_prompts": saved}) == {**saved, HYMT_PROFILE: HYMT_PROMPT}
-    assert saved[HYMT_PROFILE] == old_default
-    saved[HYMT_PROFILE] = "Custom {source_lang} {target_lang}"
+def test_saved_profile_is_not_rewritten():
+    custom = "Translate to {target_lang}: {source_text}"
+    saved = {OPENAI_PROFILE: "API custom", PLAMO_PROFILE: "PLaMo custom", HYMT_PROFILE: custom}
     assert translation_prompts({"translation_prompts": saved}) == saved
 
 

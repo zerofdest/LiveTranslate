@@ -15,7 +15,7 @@ def _make_translator(monkeypatch, api_base, model, **kwargs):
         "make_openai_client",
         lambda *args, **client_kwargs: _DummyClient(),
     )
-    kwargs.setdefault("no_think", True)
+    kwargs.setdefault("thinking_style", "auto")
     return Translator(
         api_base=api_base,
         api_key="test-key",
@@ -69,7 +69,7 @@ def test_glm_model_uses_nested_thinking_toggle(monkeypatch):
     assert _extra_body(translator) == {"thinking": {"type": "disabled"}}
 
 
-def test_non_deepseek_models_keep_legacy_toggle(monkeypatch):
+def test_qwen_models_use_flat_thinking_toggle(monkeypatch):
     translator = _make_translator(monkeypatch, "https://example.com/v1", "qwen3")
 
     assert _extra_body(translator) == {"enable_thinking": False}
@@ -121,17 +121,6 @@ def test_explicit_deepseek_style_overrides_detection(monkeypatch):
     )
 
     assert _extra_body(translator) == {"thinking": {"type": "disabled"}}
-
-
-# ── legacy no_think migration ──
-
-
-def test_legacy_no_think_false_sends_nothing(monkeypatch):
-    translator = _make_translator(
-        monkeypatch, "https://api.deepseek.com/v1", "deepseek-v4", no_think=False
-    )
-
-    assert _extra_body(translator) is None
 
 
 # ── interaction with explicit extra_body ──

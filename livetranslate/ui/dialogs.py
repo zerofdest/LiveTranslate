@@ -24,7 +24,6 @@ from PyQt6.QtWidgets import (
 )
 
 from livetranslate.i18n import t
-from livetranslate.translation.translator import translation_extra_body
 
 
 
@@ -223,10 +222,7 @@ class ModelEditDialog(QDialog):
             else:
                 self._proxy_mode.setCurrentIndex(0)
             self._no_system_role.setChecked(model_data.get("no_system_role", False))
-            style = model_data.get("thinking_style")
-            if style is None:
-                # Migrate the legacy no_think bool
-                style = "auto" if model_data.get("no_think", True) else "off"
+            style = model_data.get("thinking_style", "auto")
             style_idx = self._thinking_style.findData(style)
             if style_idx >= 0:
                 self._thinking_style.setCurrentIndex(style_idx)
@@ -247,7 +243,7 @@ class ModelEditDialog(QDialog):
             if extra_body:
                 try:
                     self._adv_extra_body.setPlainText(
-                        json.dumps(translation_extra_body(extra_body), ensure_ascii=False, indent=2)
+                        json.dumps(extra_body, ensure_ascii=False, indent=2)
                     )
                 except (TypeError, ValueError):
                     pass
@@ -287,7 +283,9 @@ class ModelEditDialog(QDialog):
             return False, f"{e}"
         if not isinstance(data, dict):
             return False, "extra_body must be a JSON object"
-        return True, translation_extra_body(data)
+        if "stream" in data or "stream_options" in data:
+            return False, "Streaming options are not supported"
+        return True, data
 
     def _on_accept(self):
         ok, _ = self._parse_extra_body()

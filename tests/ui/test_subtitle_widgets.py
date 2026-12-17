@@ -26,7 +26,7 @@ def windows(qt):
 def test_final_result_updates_both_subtitle_windows(windows):
     overlay, subtitle = windows
     overlay.add_message(1, "12:00:00", "original", "en", 10)
-    subtitle.update_text("original", {"zh": "原文"})
+    subtitle.update_text("original", {"zh-hans": "原文", "": "原文"})
     assert len(overlay._messages) == len(subtitle._sentences) == 1
 
 

@@ -21,7 +21,7 @@ if errorlevel 1 (
 )
 
 echo Starting LiveTranslate...
-.venv\Scripts\python.exe -m livetranslate
+.venv\Scripts\python.exe -X "pycache_prefix=%~dp0__pycache__" -m livetranslate
 if errorlevel 1 (
     echo.
     echo [ERROR] LiveTranslate exited with an error.

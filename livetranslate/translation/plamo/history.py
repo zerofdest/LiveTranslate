@@ -18,6 +18,36 @@ def reset_history(turns, path=HISTORY_PATH):
     _atomic_text(path, f"{int(turns)}\n")
 
 
+def clear_history(path=HISTORY_PATH, *, context_turns=None):
+    """Keep an existing valid count; create a header on activation if missing."""
+    path = Path(path)
+    try:
+        try:
+            with path.open("rb") as stream:
+                raw_header = stream.readline()
+        except FileNotFoundError:
+            if context_turns is None:
+                return False
+            reset_history(context_turns, path)
+            return True
+
+        try:
+            header = raw_header.decode("utf-8")
+            turns = int(header.strip())
+            if not 0 <= turns <= 20:
+                raise ValueError("Invalid context count")
+        except (UnicodeError, ValueError):
+            log.warning("PLaMo history has an invalid context count; clearing the file")
+            header = "" if context_turns is None else f"{int(context_turns)}\n"
+        else:
+            header = header.rstrip("\r\n") + "\n"
+        _atomic_text(path, header)
+        return True
+    except OSError as error:
+        log.warning("Unable to clear PLaMo history: %s", error)
+        return False
+
+
 def record_source(text, turns, path=HISTORY_PATH):
     """Called once by the FIFO consumer, before any requests for this segment."""
     path = Path(path)

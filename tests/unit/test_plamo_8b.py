@@ -6,7 +6,7 @@ from pathlib import Path
 
 from livetranslate.translation.local.config import (
     LOCAL_BACKEND, PLAMO_OPTIONS, SERVER_DEFAULTS, local_model_config,
-    normalize_model_options, sampling_key, sampling_options, selected_model, server_command,
+    sampling_key, sampling_options, selected_model, server_command,
 )
 from livetranslate.translation.local.catalog import MODEL_ASSETS, PLAMO_08B_MODEL, PLAMO_MODEL, PLAMO_8B_MODEL, PLAMO_MODELS
 
@@ -56,7 +56,6 @@ class Plamo8BTests(unittest.TestCase):
                               "no_prefill_assistant": False},
         }
         saved = json.loads(json.dumps(overrides))
-        self.assertEqual(normalize_model_options(saved), overrides)
         for model, options in overrides.items():
             with self.subTest(model=model):
                 self.assertEqual(sampling_key(model), model)

@@ -10,7 +10,6 @@ models/
 logs/
 transcripts/
 user_settings.json
-1.bat
 
 # IDE
 .vscode/
@@ -28,3 +27,5 @@ dist/
 build/
 release/
 *.egg-info/
+livetranslate/1.bat
+data/plamo_source_history.txt

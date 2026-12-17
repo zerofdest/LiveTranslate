@@ -38,7 +38,6 @@ def selected_model(settings):
     return model if model in MODEL_ASSETS else PLAMO_MODEL
 
 
-# Order of filenames also defines precedence for conflicting legacy overrides.
 SAMPLING_GROUPS = {
     "Hy-MT3-1.8B": HYMT_18B_MODELS,
     "Hy-MT3-7B": HYMT_7B_MODELS,
@@ -52,23 +51,9 @@ def sampling_key(model):
     return SAMPLING_KEYS.get(model, model)
 
 
-def normalize_model_options(overrides):
-    """Migrate per-quantization options to one entry per Hy-MT3 model size."""
-    normalized = dict(overrides or {})
-    for group, models in SAMPLING_GROUPS.items():
-        if group not in normalized:
-            for model in models:
-                if isinstance(normalized.get(model), dict):
-                    normalized[group] = normalized[model].copy()
-                    break
-        for model in models:
-            normalized.pop(model, None)
-    return normalized
-
-
 def sampling_options(model, overrides):
     defaults = PLAMO_OPTIONS if model in PLAMO_MODELS else HY_MT_OPTIONS
-    options = normalize_model_options(overrides)
+    options = overrides or {}
     return {**defaults, **(options.get(sampling_key(model)) or {})}
 
 

@@ -324,11 +324,7 @@ class SubtitleOverlay(QWidget):
         sb.setValue(sb.maximum())
 
     def apply_style(self, style: dict):
-        s = {**DEFAULT_STYLE, **style}
-        # Migrate old single font_family to split fields
-        if "font_family" in s and "original_font_family" not in style:
-            s["original_font_family"] = s["font_family"]
-            s["translation_font_family"] = s["font_family"]
+        s = {key: style.get(key, default) for key, default in DEFAULT_STYLE.items()}
         # Container background
         bg_rgba = _hex_to_rgba(s["bg_color"], s["bg_opacity"])
         self._container.setStyleSheet(

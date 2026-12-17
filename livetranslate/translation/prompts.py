@@ -1,4 +1,4 @@
-"""Translation profiles, prompt presets and legacy prompt migration."""
+"""Translation profiles and prompt presets."""
 
 LANGUAGE_DISPLAY = {
     "en": "English",
@@ -31,17 +31,6 @@ LANGUAGE_DISPLAY = {
     "no": "Norwegian",
     "he": "Hebrew",
 }
-
-DEFAULT_PROMPT = (
-    "You are a real-time subtitle translator. Translate {source_lang} into {target_lang}.\n"
-    "Rules:\n"
-    "- Output ONLY one single best translation, nothing else.\n"
-    "- Never include alternatives, parenthetical options, annotations, or explanations.\n"
-    "- Keep proper nouns, names, and brand names untranslated.\n"
-    "- Translate repeated expressions concisely, not mechanically word-for-word.\n"
-    "- Keep subtitles fluent and natural; avoid overly literal or stiff phrasing.\n"
-    "- Auto-correct likely ASR errors based on context and common sense."
-)
 
 PROMPT_PRESETS = {
     "daily": (
@@ -99,11 +88,6 @@ HYMT_PROMPT = (
     "Translate the following text from {source_lang} into {target_lang}. Note that you should only "
     "output the translated result without any additional explanation:"
 )
-# Migrate only the previous built-in default, not user-customized templates.
-_LEGACY_HYMT_PROMPT = (
-    "Translate the following text into {target_lang}. Note that you should only "
-    "output the translated result without any additional explanation:\n{source_text}"
-)
 PROMPT_DEFAULTS = {
     OPENAI_PROFILE: PROMPT_PRESETS["daily"],
     PLAMO_PROFILE: "",
@@ -112,15 +96,10 @@ PROMPT_DEFAULTS = {
 
 
 def translation_prompts(settings):
-    """Load independent templates; migrate the old shared value to the API only."""
+    """Load current per-profile templates with defaults for missing values."""
     saved = settings.get("translation_prompts") or {}
     result = dict(PROMPT_DEFAULTS)
-    legacy = settings.get("system_prompt")
-    if isinstance(legacy, str) and legacy.strip() and legacy.strip() != DEFAULT_PROMPT.strip():
-        result[OPENAI_PROFILE] = legacy
     for profile in result:
         if isinstance(saved.get(profile), str):
             result[profile] = saved[profile]
-    if result[HYMT_PROFILE] == _LEGACY_HYMT_PROMPT:
-        result[HYMT_PROFILE] = HYMT_PROMPT
     return result

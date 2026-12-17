@@ -124,19 +124,10 @@ def target_languages_for_model(model=None):
 
 
 def source_language_selection(code):
-    """Normalize saved UI selections to the Cohere language catalog."""
-    code = str(code or "").lower().replace("_", "-")
-    code = {"jpn": "ja", "jp": "ja", "eng": "en", "cmn": "zh", "zho": "zh"}.get(code, code)
-    if code not in dict(SOURCE_LANGUAGES):
-        code = code.split("-", 1)[0]
-    return code if code in dict(SOURCE_LANGUAGES) else "auto"
+    """Keep a valid source-language selection from the current catalog."""
+    return code if isinstance(code, str) and code in dict(SOURCE_LANGUAGES) else "auto"
 
 
 def target_language_selection(code, model=None):
-    """Keep a valid UI selection, migrating old Chinese labels if needed."""
-    code = str(code or "").lower().replace("_", "-")
-    code = {
-        "zh": "zh-hans", "zh-cn": "zh-hans", "zh-sg": "zh-hans",
-        "zh-tw": "zh-hant", "zh-tr": "zh-hant", "zh-hk": "zh-hant", "zh-mo": "zh-hant",
-    }.get(code, code)
-    return code if code in dict(target_languages_for_model(model)) else DEFAULT_TARGET_LANGUAGE
+    """Keep a valid target-language selection from the current model catalog."""
+    return code if isinstance(code, str) and code in dict(target_languages_for_model(model)) else DEFAULT_TARGET_LANGUAGE

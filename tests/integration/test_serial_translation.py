@@ -26,7 +26,7 @@ def pipeline(monkeypatch):
     path = PACKAGE_DIR / "pipeline/controller.py"
     tree = ast.parse(path.read_text(encoding="utf-8"))
     node = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "LiveTranslateApp")
-    ns = dict(queue=queue, threading=threading, time=time, datetime=datetime,
+    ns = dict(clear_history=Mock(), queue=queue, threading=threading, time=time, datetime=datetime,
               SubtitleOverlay=object, SubtitleWindow=object, ControlPanel=object,
               log=logging.getLogger(__name__), RepetitionError=type("RepetitionError", (Exception,), {}),
               t=lambda key: key)
@@ -35,6 +35,7 @@ def pipeline(monkeypatch):
     app = cls.__new__(cls)
     app._asr_queue = queue.Queue()
     app._translation_queue = queue.Queue()
+    app._translation_lock = threading.Lock()
     app._asr_lock = threading.RLock()
     app._asr_generation = 1
     app._accept_asr_results = True
@@ -142,3 +143,25 @@ def test_stop_drains_final_asr_and_translation_before_closing(pipeline):
     assert completed == [f"segment{i}" for i in range(30)] + ["final", "closed"]
     assert app._asr_thread is None and app._translation_thread is None
     assert not app._accept_asr_results
+
+
+def test_stop_clears_plamo_history_after_final_segment(pipeline, tmp_path):
+    from livetranslate.translation.plamo import history
+
+    app = pipeline
+    path = tmp_path / "plamo_source_history.txt"
+    path.write_text("4\nold\n", encoding="utf-8")
+    app.stop.__func__.__globals__["clear_history"].side_effect = lambda: history.clear_history(path)
+    app._subwin = None
+    app._translator = Mock(uses_plamo_gateway=True, last_usage=(0, 0), last_plamo_warnings=())
+    app._translator.record_plamo_source.side_effect = lambda text: history.record_source(text, 4, path)
+    app._translator.translate.side_effect = lambda text, source: text
+    app._asr.finish.side_effect = lambda: app._on_crispasr_result(1, "final", 0)
+    app._asr_thread = threading.Thread(target=app._asr_loop, daemon=True)
+    app._translation_thread = threading.Thread(target=app._translation_loop, daemon=True)
+    app._asr_thread.start()
+    app._translation_thread.start()
+    app._on_crispasr_result(1, "segment", 0)
+    app.stop()
+    assert app._translator.record_plamo_source.call_count == 2
+    assert path.read_text() == "4\n"
