@@ -1,0 +1,545 @@
+"""Audio, ASR, serial translation and transcript orchestration."""
+
+import logging
+import os
+import queue
+import threading
+import time
+from datetime import datetime
+
+import numpy as np
+from websockets.exceptions import InvalidURI
+from PyQt6.QtCore import QTimer
+from PyQt6.QtWidgets import QMessageBox
+
+from livetranslate.asr.crispasr import CrispASREngine, DEFAULT_CRISPASR_URL, SAMPLE_RATE
+from livetranslate.audio.capture import AudioCapture
+from livetranslate.translation.translator import Translator, RepetitionError
+from livetranslate.translation.prompts import OPENAI_PROFILE, translation_prompts
+from livetranslate.storage.transcripts import TranscriptWriter
+from livetranslate.paths import TRANSCRIPT_DIR
+from livetranslate.ui.overlay import SubtitleOverlay
+from livetranslate.ui.subtitle_window import SubtitleWindow
+from livetranslate.ui.settings.panel import ControlPanel
+from livetranslate.i18n import t, target_language_selection
+
+
+log = logging.getLogger("LiveTranslate")
+
+
+class LiveTranslateApp:
+    def __init__(self, config):
+        self._config = config
+        self._running = False
+        self._paused = False
+
+        self._audio = AudioCapture(
+            device=config["audio"].get("device"),
+            sample_rate=config["audio"]["sample_rate"],
+            chunk_duration=config["audio"]["chunk_duration"],
+        )
+        self._asr = None
+        self._asr_lock = threading.RLock()
+        self._asr_generation = 0
+        self._accept_asr_results = False
+        self._crispasr_audio_revision = None
+        self._target_language = target_language_selection(config["translation"]["target_language"])
+        self._translator = Translator(
+            api_base=config["translation"]["api_base"],
+            api_key=config["translation"]["api_key"],
+            model=config["translation"]["model"],
+            target_language=self._target_language,
+            max_tokens=config["translation"]["max_tokens"],
+            temperature=config["translation"]["temperature"],
+            system_prompt=translation_prompts(config["translation"])[OPENAI_PROFILE],
+        )
+        self._translator.set_context_turns(
+            config["translation"].get("context_window", 0)
+        )
+        self._overlay = None
+        self._subwin = None
+        self._panel = None
+        self._capture_thread = None
+        self._asr_thread = None
+        self._asr_queue = queue.Queue()
+        self._translation_queue = queue.Queue()
+        self._translation_thread = None
+
+        self._transcript = TranscriptWriter(TRANSCRIPT_DIR)
+
+        # Memory diagnostic state
+        import psutil
+        self._mem_proc = psutil.Process(os.getpid())
+        self._mem_baseline_mb = self._mem_proc.memory_info().rss / 1024 / 1024
+        self._mem_periodic_timer = None
+        self._mem_threshold_mb = 4096
+        self._mem_warned = False
+        self._mem_warning_callback = None
+
+        self._asr_count = 0
+        self._translate_count = 0
+        self._total_prompt_tokens = 0
+        self._total_completion_tokens = 0
+        self._input_price = 0.0
+        self._output_price = 0.0
+        self._msg_id = 0
+
+    def set_overlay(self, overlay: SubtitleOverlay):
+        self._overlay = overlay
+
+    def set_subtitle_window(self, subwin: SubtitleWindow):
+        self._subwin = subwin
+
+    def set_panel(self, panel: ControlPanel):
+        self._panel = panel
+        panel.settings_changed.connect(self._on_settings_changed)
+        panel.model_changed.connect(self._on_model_changed)
+        panel.models_list_changed.connect(self._on_models_list_changed)
+
+    def _on_models_list_changed(self, models: list, active_idx: int):
+        if self._overlay:
+            self._overlay.set_models(models, active_idx)
+
+    def _on_settings_changed(self, settings):
+        if "style" in settings and self._overlay:
+            self._overlay.apply_style(settings["style"])
+        if "audio_device" in settings:
+            self._audio.set_device(settings["audio_device"])
+        if "mic_device" in settings:
+            self._audio.set_mic_device(settings["mic_device"])
+        self._configure_crispasr(settings)
+        if "target_language" in settings:
+            self._target_language = settings["target_language"]
+            if self._translator:
+                self._translator.set_target_language(self._target_language)
+            if self._overlay:
+                self._overlay.set_target_language(self._target_language)
+            if self._panel:
+                self._panel.update_subtitle_target_language(self._target_language)
+        if "timeout" in settings and self._translator:
+            self._translator.set_timeout(settings["timeout"])
+        if "auto_save_transcript" in settings:
+            self._transcript.set_enabled(settings["auto_save_transcript"])
+
+    def _configure_crispasr(self, settings):
+        asr_config = self._config["asr"]
+        url = settings.get("crispasr_url") or asr_config.get("crispasr_url") or DEFAULT_CRISPASR_URL
+        max_seconds = settings.get("max_speech_duration", asr_config["max_speech_duration"])
+
+        try:
+            if self._config["audio"]["sample_rate"] != SAMPLE_RATE:
+                raise ValueError("CrispASR requires audio.sample_rate to be 16000")
+            with self._asr_lock:
+                previous = self._asr
+                if previous is not None and previous.url == url:
+                    previous.set_max_speech_duration(max_seconds)
+                    if self._crispasr_audio_revision != self._audio.source_revision:
+                        self._start_crispasr_session()
+                    return
+
+                self._asr = CrispASREngine(
+                    url, max_seconds, self._on_crispasr_result, self._on_crispasr_connection,
+                )
+                self._asr_generation += 1
+                self._crispasr_audio_revision = None
+                if previous is not None:
+                    previous.suspend()
+                if self._overlay:
+                    self._overlay.update_asr_device(f"CrispASR [{url}]")
+                self._start_crispasr_session()
+        except (InvalidURI, TypeError, ValueError) as error:
+            log.warning(f"CrispASR configuration error: {error}")
+            if self._asr is None and self._overlay:
+                self._overlay.update_asr_device(t("crispasr_disconnected"))
+            QMessageBox.warning(
+                self._panel, t("error_title"), t("error_load_asr").format(error=error),
+            )
+
+    def _start_crispasr_session(self):
+        with self._asr_lock:
+            if self._asr is None or not self._running or self._paused:
+                return
+            self._asr_generation += 1
+            self._crispasr_audio_revision = self._audio.source_revision
+            if self._overlay:
+                self._overlay.update_asr_device(t("crispasr_connecting"))
+                self._overlay.update_monitor(0.0, None)
+            self._asr.start(self._asr_generation)
+
+    def _on_crispasr_connection(self, generation, connected):
+        with self._asr_lock:
+            if self._overlay and self._is_current_crispasr_session(generation):
+                label = "crispasr_connected" if connected else "crispasr_disconnected"
+                self._overlay.update_asr_device(t(label))
+
+    def _is_current_crispasr_session(self, generation):
+        return (
+            self._asr is not None
+            and generation == self._asr_generation
+            and not self._paused
+            and self._crispasr_audio_revision == self._audio.source_revision
+        )
+
+    def _on_crispasr_result(self, generation, text, asr_ms):
+        with self._asr_lock:
+            if self._accept_asr_results and self._is_current_crispasr_session(generation):
+                self._enqueue_asr((generation, text, asr_ms))
+
+    def _on_target_language_changed(self, lang: str):
+        self._target_language = lang
+        log.info(f"Target language: {lang}")
+        if self._translator:
+            self._translator.set_target_language(lang)
+        if self._panel:
+            settings = self._panel.get_settings()
+            settings["target_language"] = lang
+            self._panel._current_settings["target_language"] = lang
+            self._panel.update_subtitle_target_language(lang)
+            from livetranslate.config.settings import _save_settings
+
+            _save_settings(settings)
+
+    def _on_model_changed(self, model_config: dict):
+        log.info(
+            f"Switching translator: {model_config['name']} ({model_config['model']})"
+        )
+        if self._overlay:
+            self._overlay.set_target_model(model_config)
+        selected = target_language_selection(self._target_language, model_config)
+        if selected != self._target_language:
+            self._on_target_language_changed(selected)
+        profile = model_config.get("prompt_profile", OPENAI_PROFILE)
+        settings = self._panel.get_settings() if self._panel else self._config["translation"]
+        prompt = translation_prompts(settings)[profile]
+        timeout = 10
+        if self._panel:
+            timeout = self._panel.get_settings().get("timeout", 10)
+        self._translator = Translator(
+            api_base=model_config["api_base"],
+            api_key=model_config["api_key"],
+            model=model_config["model"],
+            target_language=self._target_language,
+            max_tokens=self._config["translation"]["max_tokens"],
+            temperature=self._config["translation"]["temperature"],
+            system_prompt=prompt,
+            prompt_profile=profile,
+            proxy=model_config.get("proxy", "none"),
+            **({"no_system_role": model_config.get("no_system_role", False)}
+               if profile == OPENAI_PROFILE else {}),
+            no_think=model_config.get("no_think", True),
+            thinking_style=model_config.get("thinking_style"),
+            json_response=model_config.get("json_response", False),
+            timeout=timeout,
+            overrides=model_config.get("overrides"),
+            extra_body=model_config.get("extra_body"),
+        )
+        # Older API model records omitted this key when the UI showed zero.
+        context_turns = model_config.get("context_turns", 0)
+        self._translator.set_context_turns(context_turns)
+        self._input_price = model_config.get("input_price", 0)
+        self._output_price = model_config.get("output_price", 0)
+
+    def _check_memory_threshold(self, rss_mb: float):
+        if self._mem_warned or rss_mb < self._mem_threshold_mb:
+            return
+        self._mem_warned = True
+        log.warning(
+            f"Memory ceiling reached: client RSS={rss_mb:.0f}MB "
+            f"(threshold {self._mem_threshold_mb}MB). "
+            f"Recommend restarting LiveTranslate to free C-side allocator caches."
+        )
+        if self._mem_warning_callback is not None:
+            try:
+                self._mem_warning_callback(rss_mb)
+            except Exception as e:
+                log.warning(f"Memory warning callback failed: {e}")
+
+    def set_memory_warning_callback(self, callback):
+        self._mem_warning_callback = callback
+
+    def _log_mem_periodic(self):
+        rss_mb = self._mem_proc.memory_info().rss / 1024 / 1024
+        delta_mb = rss_mb - self._mem_baseline_mb
+        log.info(
+            f"MEM[tick] RSS={rss_mb:.1f}MB ({delta_mb:+.1f} since start) "
+            f"asr_count={self._asr_count} tl_count={self._translate_count}"
+        )
+        self._check_memory_threshold(rss_mb)
+
+    def _compute_cost(self):
+        if self._input_price > 0 or self._output_price > 0:
+            return (self._total_prompt_tokens * self._input_price +
+                    self._total_completion_tokens * self._output_price) / 1_000_000
+        return 0.0
+
+    def _translate_primary(self, msg_id, text, source_lang, translator, target_lang, extra_langs):
+        """Translate the completed ASR segment and publish its final translation."""
+        plamo = getattr(translator, "uses_plamo_gateway", False) is True
+        diagnostics = []
+        try:
+            tl_start = time.perf_counter()
+            translated = translator.translate(text, source_lang)
+            if plamo:
+                diagnostics = list(translator.last_plamo_warnings)
+            tl_ms = (time.perf_counter() - tl_start) * 1000
+            self._translate_count += 1
+            pt, ct = translator.last_usage
+            self._total_prompt_tokens += pt
+            self._total_completion_tokens += ct
+            cost = self._compute_cost()
+            log.info(f"Translate ({tl_ms:.0f}ms): {translated}")
+            if translated:
+                self._transcript.write_translation(msg_id, translated)
+            else:
+                self._transcript.finalize_no_translation(msg_id)
+            if self._overlay:
+                self._overlay.update_translation(msg_id, translated, tl_ms)
+                if diagnostics:
+                    self._overlay.update_translation_diagnostics(msg_id, " ".join(
+                        f"[error: {reason}]" for reason in diagnostics))
+                self._overlay.update_stats(
+                    self._asr_count,
+                    self._translate_count,
+                    self._total_prompt_tokens,
+                    self._total_completion_tokens,
+                    cost,
+                )
+            if self._subwin and self._subwin.isVisible() and translated:
+                tl_dict = {source_lang: text, target_lang: translated, "": translated}
+                if extra_langs:
+                    extra_diagnostics = self._translate_extra_langs(
+                        text, source_lang, extra_langs, tl_dict, translator)
+                    if extra_diagnostics and self._overlay:
+                        self._overlay.update_translation_diagnostics(msg_id, " ".join(
+                            f"[error: {reason}]" for reason in diagnostics + extra_diagnostics))
+                self._subwin.update_text(text, tl_dict)
+        except RepetitionError:
+            log.warning("Repetition loop detected, model may not support structured output well")
+            self._transcript.finalize_no_translation(msg_id)
+            if self._overlay:
+                self._overlay.update_translation(
+                    msg_id, f"[{t('error_repetition')}]", 0
+                )
+                if plamo and translator.last_plamo_warnings:
+                    self._overlay.update_translation_diagnostics(msg_id, " ".join(
+                        f"[error: {reason}]" for reason in translator.last_plamo_warnings))
+        except Exception as e:
+            import openai
+            if isinstance(e, (openai.APIConnectionError, openai.APITimeoutError,
+                              openai.AuthenticationError, openai.APIStatusError,
+                              TimeoutError, ConnectionError)):
+                log.warning(f"Translate error: {e}")
+            else:
+                log.error(f"Translate error: {e}", exc_info=True)
+            self._transcript.finalize_no_translation(msg_id)
+            if self._overlay:
+                self._overlay.update_translation(msg_id, f"[error: {e}]", 0)
+
+    def _translate_extra_langs(self, text, source_lang, extra_langs, tl_dict, translator):
+        """Translate each additional subtitle language sequentially."""
+        plamo = getattr(translator, "uses_plamo_gateway", False) is True
+        diagnostics = []
+        for lang in sorted(extra_langs):
+            try:
+                extra = translator.with_target_language(lang)
+                result = extra.translate(text, source_lang)
+                if plamo:
+                    diagnostics.extend(f"{lang}: {reason}" for reason in extra.last_plamo_warnings)
+                tl_dict[lang] = result
+                log.info(f"Extra translate [{lang}]: {result}")
+            except Exception as e:
+                import openai
+                if isinstance(e, (openai.APIConnectionError, openai.APITimeoutError,
+                                  openai.AuthenticationError, openai.APIStatusError,
+                                  TimeoutError, ConnectionError)):
+                    log.warning(f"Extra translate error: {e}")
+                else:
+                    log.error(f"Extra translate error: {e}", exc_info=True)
+                if plamo:
+                    diagnostics.append(f"{lang}: {e}")
+        return diagnostics
+
+    def _translate_segment(self, msg_id, text, source_lang):
+        # Resolve the active model and target once when this queued segment starts.
+        translator = self._translator
+        target_lang = self._target_language
+        extra_langs = set()
+        if self._subwin and self._subwin.isVisible():
+            extra_langs = self._subwin.get_target_languages() - {target_lang, source_lang}
+
+        # Write the current source immediately before its first request. Waiting
+        # in the FIFO prevents a newer ASR segment from replacing the last line.
+        plamo = getattr(translator, "uses_plamo_gateway", False) is True
+        if plamo:
+            text = translator.record_plamo_source(text)
+
+        if source_lang == target_lang and not plamo:
+            log.info(f"Same language ({source_lang}), no translation")
+            self._transcript.finalize_no_translation(msg_id)
+            if self._overlay:
+                self._overlay.update_translation(msg_id, "", 0)
+                self._overlay.update_stats(self._asr_count, self._translate_count, self._total_prompt_tokens, self._total_completion_tokens, self._compute_cost())
+            if self._subwin and self._subwin.isVisible():
+                tl_dict = {target_lang: text, "": text}
+                self._translate_extra_langs(text, source_lang, extra_langs, tl_dict, translator)
+                self._subwin.update_text(text, tl_dict)
+        else:
+            self._translate_primary(msg_id, text, source_lang, translator, target_lang, extra_langs)
+
+    def _translation_loop(self):
+        """One FIFO consumer; finish a whole segment before taking the next."""
+        while (job := self._translation_queue.get()) is not None:
+            try:
+                self._translate_segment(*job)
+            except Exception as e:
+                log.error(f"Translation job failed: {e}", exc_info=True)
+                self._transcript.finalize_no_translation(job[0])
+                if self._overlay:
+                    self._overlay.update_translation(job[0], f"[error: {e}]", 0)
+
+    def start(self):
+        if self._running:
+            return
+        self._asr_queue = queue.Queue()
+        self._translation_queue = queue.Queue()
+        self._running = True
+        self._paused = False
+        self._accept_asr_results = True
+        self._audio.start()
+        self._start_crispasr_session()
+        self._capture_thread = threading.Thread(
+            target=self._capture_loop, daemon=True
+        )
+        self._asr_thread = threading.Thread(
+            target=self._asr_loop, daemon=True
+        )
+        self._translation_thread = threading.Thread(
+            target=self._translation_loop, name="LiveTranslate-Translation", daemon=True
+        )
+        self._translation_thread.start()
+        self._capture_thread.start()
+        self._asr_thread.start()
+        # Periodic memory snapshot every 30s
+        if self._mem_periodic_timer is None:
+            self._mem_periodic_timer = QTimer()
+            self._mem_periodic_timer.timeout.connect(self._log_mem_periodic)
+            self._mem_periodic_timer.start(30000)
+        log.info("Pipeline started (capture + ASR + single FIFO translation worker)")
+
+    def stop(self):
+        self._running = False
+        self._audio.stop()
+        if self._capture_thread:
+            self._capture_thread.join(timeout=3)
+            self._capture_thread = None
+
+        client = self._asr
+        if client is not None:
+            if self._overlay:
+                self._overlay.update_monitor(0.0, None)
+            if self._is_current_crispasr_session(self._asr_generation):
+                while (item := self._audio.get_audio(timeout=0)) is not None:
+                    client.feed_audio(item[0])
+                client.finish()
+        with self._asr_lock:
+            self._accept_asr_results = False
+            self._asr_queue.put(None)
+        if self._asr_thread:
+            self._asr_thread.join()
+            self._asr_thread = None
+
+        with self._asr_lock:
+            self._asr_generation += 1
+            self._asr = None
+        if client is not None:
+            client.shutdown()
+        # The ASR producer has finished; drain all accepted translation jobs.
+        if self._translation_thread:
+            self._translation_queue.put(None)
+            self._translation_thread.join()
+            self._translation_thread = None
+        self._transcript.close()
+        if self._mem_periodic_timer is not None:
+            self._mem_periodic_timer.stop()
+            self._mem_periodic_timer = None
+        log.info("Pipeline stopped")
+
+    def pause(self):
+        with self._asr_lock:
+            self._paused = True
+            self._asr_generation += 1
+            if self._asr is not None:
+                self._asr.suspend()
+        if self._overlay:
+            self._overlay.update_monitor(0.0, None)
+        log.info("Pipeline paused")
+
+    def resume(self):
+        with self._asr_lock:
+            if not self._paused:
+                return
+            self._audio.discard_pending_audio()
+            self._paused = False
+            self._start_crispasr_session()
+        log.info("Pipeline resumed")
+
+    def _process_segment_text(
+        self, text: str, source_lang: str, asr_ms: float = 0
+    ):
+        """Send an already transcribed result to the subtitle and translation pipeline."""
+        original_text = text.strip()
+        if not original_text or not any(c.isalnum() for c in original_text):
+            return
+
+        self._asr_count += 1
+        self._msg_id += 1
+        msg_id = self._msg_id
+        timestamp = datetime.now().strftime("%H:%M:%S")
+        log.info(f"CrispASR [{source_lang}] ({asr_ms:.0f}ms): {original_text}")
+
+        if self._overlay:
+            self._overlay.add_message(msg_id, timestamp, original_text, source_lang, asr_ms)
+        self._transcript.write_original(msg_id, timestamp, original_text)
+
+        # Include same-language segments so transcript and subtitle completion
+        # cannot overtake an earlier translation. Never wait for inference here.
+        self._translation_queue.put_nowait((msg_id, original_text, source_lang))
+
+    def _capture_loop(self):
+        sample_rate = self._config["audio"]["sample_rate"]
+        while self._running:
+            generation = self._asr_generation
+            before_capture = time.monotonic()
+            item = self._audio.get_audio(timeout=0.1)
+            with self._asr_lock:
+                if not self._running or self._paused or self._asr is None or generation != self._asr_generation:
+                    continue
+                if self._crispasr_audio_revision != self._audio.source_revision:
+                    self._start_crispasr_session()
+                    continue
+                if item is None:
+                    # Keep the server's audio clock moving through capture underruns.
+                    elapsed = min(0.2, time.monotonic() - before_capture)
+                    item = np.zeros(round(elapsed * sample_rate), dtype=np.float32), None
+                chunk, mic_rms = item
+                if len(chunk):
+                    self._asr.feed_audio(chunk)
+                    if self._overlay:
+                        rms = float(np.sqrt(np.mean(chunk**2)))
+                        self._overlay.update_monitor(rms, self._asr.vad_status, mic_rms)
+
+    def _enqueue_asr(self, result):
+        self._asr_queue.put_nowait(result)
+
+    def _asr_loop(self):
+        while (result := self._asr_queue.get()) is not None:
+            generation, text, asr_ms = result
+            with self._asr_lock:
+                if self._is_current_crispasr_session(generation):
+                    source_lang = (
+                        self._panel.get_settings().get("asr_language", "auto")
+                        if self._panel else self._config["asr"].get("language", "auto")
+                    )
+                    self._process_segment_text(text, source_lang, asr_ms)
+
+

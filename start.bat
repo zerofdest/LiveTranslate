@@ -21,7 +21,7 @@ if errorlevel 1 (
 )
 
 echo Starting LiveTranslate...
-.venv\Scripts\python.exe launch_livetranslate.py
+.venv\Scripts\python.exe -m livetranslate
 if errorlevel 1 (
     echo.
     echo [ERROR] LiveTranslate exited with an error.

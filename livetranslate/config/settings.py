@@ -1,0 +1,48 @@
+"""Committed settings persistence and draft merge, without UI dependencies."""
+
+import json
+import logging
+from copy import deepcopy
+
+from livetranslate.paths import SETTINGS_FILE
+from livetranslate.storage.atomic import atomic_text
+
+log = logging.getLogger("LiveTranslate.Settings")
+
+
+def _load_saved_settings() -> dict | None:
+    try:
+        if SETTINGS_FILE.exists():
+            data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8-sig"))
+            if not isinstance(data, dict):
+                raise ValueError("Settings must be a JSON object")
+            log.info(f"Loaded saved settings from {SETTINGS_FILE}")
+            return data
+    except Exception as e:
+        log.warning(f"Failed to load settings: {e}")
+    return None
+
+
+def _save_settings(settings: dict) -> bool:
+    try:
+        atomic_text(SETTINGS_FILE, json.dumps(settings, indent=2, ensure_ascii=False))
+        log.info(f"Settings saved to {SETTINGS_FILE}")
+        return True
+    except Exception as e:
+        log.warning(f"Failed to save settings: {e}")
+        return False
+
+
+def _merge_draft_changes(baseline, draft, committed):
+    """Merge edited fields only, preserving independent changes made outside Settings."""
+    result = deepcopy(committed)
+    for key in baseline.keys() - draft.keys():
+        result.pop(key, None)
+    for key, value in draft.items():
+        if key in baseline and value == baseline[key]:
+            continue
+        if isinstance(value, dict) and isinstance(baseline.get(key), dict) and isinstance(committed.get(key), dict):
+            result[key] = _merge_draft_changes(baseline[key], value, committed[key])
+        else:
+            result[key] = deepcopy(value)
+    return result

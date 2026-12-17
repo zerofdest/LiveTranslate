@@ -17,7 +17,7 @@
 ## 为什么使用 CrispASR？
 [CrispASR](https://github.com/CrispStrobe/CrispASR)
 One C++ binary, 148 backends — 71 of them TTS engines — plus multilingual text translation, zero Python dependencies.
-- **CrispASR 用户端无须 PyTorch。** 全新安装时仅需 `requirements-crispasr.txt` 中的依赖，极大压缩下载体积，模型外requirements下载大小小于1G（包括CrispASR）。
+- **CrispASR 用户端无须 PyTorch。** 全新安装时仅需 `requirements.txt` 中的依赖，极大压缩下载体积，模型外requirements下载大小小于1G（包括CrispASR）。
 - **独立的 ASR 推理服务。** 模型载入、CPU / GPU 推理及语音活动侦测（VAD）由 CrispASR 负责，LiveTranslate 则专注于音讯撷取、翻译与字幕呈现。主程序无须等待本地 ASR 权重载入。
 - **大量 ASR 后端随时接入各种模型** 可使用相容的 CrispASR 语音辨识后端，包括但不限于cohere、phonon、whisper、parakeet等40多种。只要是支援 Realtime WebSocket、Server VAD 与 commit-only 辨识的后端均可兼容
 - **服务器端断句。** FireRedVAD 负责侦测语音起止；持续说话时，LiveTranslate 可依可调整的最长语音时长主动发送 commit。
@@ -25,7 +25,7 @@ One C++ binary, 148 backends — 71 of them TTS engines — plus multilingual te
 
 
 ## 功能特性
-![LiveTranslate](screenshot/zh.png)
+![LiveTranslate](docs/screenshot/zh.png)
 - Windows WASAPI loopback 撷取默认或指定输出装置的音讯，支援麦克风混音及仅麦克风模式。
 - 可自订的透明悬浮字幕与独立字幕视窗，支援原文、译文、置顶及鼠标穿透等选项。
 - 翻译模型独立设定：ASR 原文历史上下文、JSON 输出、提示词范本、供应商专用思考模式控制与进阶 API 参数。
@@ -75,7 +75,7 @@ LiveTranslate ──── OpenAI 相容翻译 API
 <summary>使用 PowerShell 安装</summary>
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Mode crispasr
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Mode crispasr
 ```
 
 请使用 `install.bat` 或上述安装程序，而非仅执行 `pip install`，因为 `start.bat` 会检查安装完成标记。
@@ -194,7 +194,7 @@ CrispASR 在服务器端侦测语音起止，并按静音区间分段。
 - **系统音讯**：在 `Settings → VAD / ASR → Audio` 中选择系统默认或指定输出装置，透过 WASAPI loopback 撷取该装置的混合音讯。
 - **麦克风**：可独立选择系统默认或指定输入装置，与系统音讯混合；若仅需麦克风，将 Audio 设为 Disabled（停用）并启用麦克风。
 - **音源切换**：支援运行期间切换音讯装置，切换时清除旧音源的待处理音讯伫列。
-- **转录稿**：启用时（默认开启），带时间戳的文字会持续写入 `transcripts/` 下的三个档案。可在 转录稿页面设定持续储存，透过字幕设定调整样式，并使用悬浮窗或系统匣选单汇出历史。
+- **转录稿**：启用时（默认开启），带时间戳的文字会持续写入 `data/transcripts/` 下的三个档案。可在 转录稿页面设定持续储存，透过字幕设定调整样式，并使用悬浮窗或系统匣选单汇出历史。
 
 > 从旧版升级时，请重新确认音讯装置设定。已不支援的旧音源识别值若仍被使用，可能回退至其他 WASAPI loopback 装置；请勿在确认音源前开始撷取。
 
@@ -213,14 +213,15 @@ CrispASR 在服务器端侦测语音起止，并按静音区间分段。
 
 ## 文件与开发
 
-- 原有更新日志：[English](i18n/CHANGELOG_en.md) · [中文](i18n/CHANGELOG_zh.md)
-- 主要模组：`asr_crispasr.py`（WebSocket 用户端）、`audio_capture.py`（WASAPI）、`main.py`（管线）、`translator.py`（翻译）、`subtitle_overlay.py` / `subtitle_window.py`（字幕界面）、`transcript_writer.py`（持续储存）。
+- [项目结构与升级指南](docs/project_structure.md)。
+- 原有更新日志：[English](livetranslate/resources/changelog/en.md) · [中文](livetranslate/resources/changelog/zh.md)
+- 主要模组：`livetranslate/asr/crispasr.py`（WebSocket 用户端）、`livetranslate/audio/capture.py`（WASAPI）、`livetranslate/pipeline/controller.py`（管线）、`livetranslate/translation/translator.py`（翻译）、`livetranslate/ui/overlay.py` / `livetranslate/ui/subtitle_window.py`（字幕界面）、`livetranslate/storage/transcripts.py`（持续储存）。
 
 安装用户端依赖及 pytest 后，可执行针对 CrispASR 的回归测试：
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install pytest
-.\.venv\Scripts\python.exe -m pytest tests/test_crispasr.py
+.\.venv\Scripts\python.exe -m pytest tests/integration/test_crispasr.py
 ```
 
 ## 致谢

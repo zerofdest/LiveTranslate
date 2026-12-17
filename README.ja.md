@@ -21,7 +21,7 @@ CrispASR を介して、最新の [cohere-transcribe-2.0](https://huggingface.co
 
 単一の C++ バイナリで 148 種類のバックエンド（うち 71 種類は TTS エンジン）と多言語テキスト翻訳に対応し、Python への依存はありません。
 
-- **CrispASR クライアントは PyTorch 不要。** 新規インストール時には `requirements-crispasr.txt` に記載された依存パッケージのみが必要で、ダウンロード容量を大幅に削減できます。モデルを除くダウンロード容量は CrispASR 本体を含めて 1 GB 未満です。
+- **CrispASR クライアントは PyTorch 不要。** 新規インストール時には `requirements.txt` に記載された依存パッケージのみが必要で、ダウンロード容量を大幅に削減できます。モデルを除くダウンロード容量は CrispASR 本体を含めて 1 GB 未満です。
 - **独立した ASR 推論サービス。** モデルの読み込み、CPU/GPU 推論、音声区間検出（VAD）は CrispASR が担当し、LiveTranslate は音声キャプチャ、翻訳、字幕表示に専念します。メインアプリケーションはローカル ASR モデルの重みの読み込みを待つ必要がありません。
 - **豊富な ASR バックエンド。** Cohere、Phonon、Whisper、Parakeet など、40 種類以上の対応する CrispASR 音声認識バックエンドを利用できます。Realtime WebSocket、Server VAD、commit-only 認識に対応するバックエンドであれば互換性があります。
 - **サーバー側での音声区間分割。** FireRedVAD が発話の開始と終了を検出します。発話が続く場合は、設定可能な最大発話時間に基づいて LiveTranslate が能動的に commit を送信できます。
@@ -29,7 +29,7 @@ CrispASR を介して、最新の [cohere-transcribe-2.0](https://huggingface.co
 
 ## 主な機能
 
-![LiveTranslate](screenshot/zh.png)
+![LiveTranslate](docs/screenshot/zh.png)
 
 - Windows WASAPI loopback により既定または指定の出力デバイスから音声をキャプチャ。マイクとのミキシングやマイクのみのモードにも対応。
 - カスタマイズ可能な透明字幕オーバーレイと独立した字幕ウィンドウ。原文・翻訳文の表示、最前面表示、クリック透過などに対応。
@@ -80,7 +80,7 @@ LiveTranslate ──── OpenAI 互換翻訳 API
 <summary>PowerShell でインストールする場合</summary>
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Mode crispasr
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Mode crispasr
 ```
 
 `start.bat` はインストール完了マーカーを確認するため、`pip install` のみを実行するのではなく、`install.bat` または上記のインストーラーを使用してください。
@@ -200,7 +200,7 @@ CrispASR がサーバー側で発話を検出し、無音区間に基づいて�
 - **システム音声：** `Settings → VAD / ASR → Audio` でシステムの既定または指定の出力デバイスを選択します。WASAPI loopback により、そのデバイスのミックス音声をキャプチャします。
 - **マイク：** システムの既定または指定の入力デバイスを独立して選択し、システム音声とミキシングできます。マイクのみを使用する場合は Audio を Disabled に設定し、マイクを有効にしてください。
 - **音声ソースの切り替え：** 動作中に音声デバイスを切り替えられます。切り替え時には旧音声ソースの未処理音声キューがクリアされます。
-- **文字起こし：** 有効時（既定で有効）は、タイムスタンプ付きテキストが `transcripts/` 内の 3 ファイルに継続的に書き込まれます。文字起こしページで継続保存を設定し、字幕設定でスタイルを調整できます。オーバーレイまたはシステムトレイのメニューから履歴をエクスポートできます。
+- **文字起こし：** 有効時（既定で有効）は、タイムスタンプ付きテキストが `data/transcripts/` 内の 3 ファイルに継続的に書き込まれます。文字起こしページで継続保存を設定し、字幕設定でスタイルを調整できます。オーバーレイまたはシステムトレイのメニューから履歴をエクスポートできます。
 
 > 旧バージョンからアップグレードする際は音声デバイス設定を再確認してください。サポートされなくなった旧音声ソースの識別子が残っている場合、別の WASAPI loopback デバイスにフォールバックする可能性があります。音声ソースを確認するまでキャプチャを開始しないでください。
 
@@ -219,14 +219,15 @@ CrispASR がサーバー側で発話を検出し、無音区間に基づいて�
 
 ## ドキュメントと開発
 
-- 従来の変更履歴：[English](i18n/CHANGELOG_en.md) · [中文](i18n/CHANGELOG_zh.md)
-- 主要モジュール：`asr_crispasr.py`（WebSocket クライアント）、`audio_capture.py`（WASAPI）、`main.py`（パイプライン）、`translator.py`（翻訳）、`subtitle_overlay.py` / `subtitle_window.py`（字幕 UI）、`transcript_writer.py`（継続保存）。
+- [プロジェクト構成とアップグレードガイド](docs/project_structure.md)。
+- 従来の変更履歴：[English](livetranslate/resources/changelog/en.md) · [中文](livetranslate/resources/changelog/zh.md)
+- 主要モジュール：`livetranslate/asr/crispasr.py`（WebSocket クライアント）、`livetranslate/audio/capture.py`（WASAPI）、`livetranslate/pipeline/controller.py`（パイプライン）、`livetranslate/translation/translator.py`（翻訳）、`livetranslate/ui/overlay.py` / `livetranslate/ui/subtitle_window.py`（字幕 UI）、`livetranslate/storage/transcripts.py`（継続保存）。
 
 クライアントの依存パッケージと pytest のインストール後、CrispASR の回帰テストを実行できます。
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install pytest
-.\.venv\Scripts\python.exe -m pytest tests/test_crispasr.py
+.\.venv\Scripts\python.exe -m pytest tests/integration/test_crispasr.py
 ```
 
 ## 謝辞

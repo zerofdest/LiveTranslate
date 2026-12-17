@@ -21,7 +21,7 @@ CrispASR now provides direct integration with the latest [cohere-transcribe-2.0]
 
 One C++ binary, 148 backends — 71 of them TTS engines — plus multilingual text translation, zero Python dependencies.
 
-- **No PyTorch required for the CrispASR client.** A fresh installation requires only the dependencies listed in `requirements-crispasr.txt`, substantially reducing download size. The total download size, including CrispASR but excluding models, is under 1 GB.
+- **No PyTorch required for the CrispASR client.** A fresh installation requires only the dependencies listed in `requirements.txt`, substantially reducing download size. The total download size, including CrispASR but excluding models, is under 1 GB.
 - **Independent ASR inference service.** CrispASR handles model loading, CPU/GPU inference, and voice activity detection (VAD), while LiveTranslate focuses on audio capture, translation, and subtitle rendering. The main application does not need to wait for local ASR model weights to load.
 - **Extensive ASR backend support.** Choose from over 40 compatible CrispASR speech recognition backends, including Cohere, Phonon, Whisper, and Parakeet. Any backend supporting Realtime WebSocket, Server VAD, and commit-only recognition is compatible.
 - **Server-side segmentation.** FireRedVAD detects speech onset and offset. During continuous speech, LiveTranslate can proactively send a commit based on a configurable maximum speech duration.
@@ -29,7 +29,7 @@ One C++ binary, 148 backends — 71 of them TTS engines — plus multilingual te
 
 ## Features
 
-![LiveTranslate](screenshot/zh.png)
+![LiveTranslate](docs/screenshot/zh.png)
 
 - Windows WASAPI loopback capture from the default or a selected output device, with microphone mixing and microphone-only modes.
 - Customizable transparent subtitle overlay and standalone subtitle window, with options for source text, translations, always-on-top behavior, and mouse click-through.
@@ -80,7 +80,7 @@ The installer detects Python, creates or reuses `.venv`, installs the lightweigh
 <summary>Install using PowerShell</summary>
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Mode crispasr
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Mode crispasr
 ```
 
 Use `install.bat` or the installer above rather than running `pip install` alone, because `start.bat` checks the installation completion marker.
@@ -200,7 +200,7 @@ The minimum display duration only limits subtitle switching; it does not block A
 - **System audio:** Select the system default or a specific output device under `Settings → VAD / ASR → Audio`. WASAPI loopback captures the mixed audio from that device.
 - **Microphone:** Independently select the system default or a specific input device and mix it with system audio. For microphone-only capture, set Audio to Disabled and enable the microphone.
 - **Audio source switching:** Audio devices can be switched while running. Pending audio from the previous source is cleared when switching.
-- **Transcripts:** When enabled (the default), timestamped text is continuously written to three files under `transcripts/`. Configure continuous saving on the Transcripts page, adjust styles in subtitle settings, and export history from the overlay or system tray menu.
+- **Transcripts:** When enabled (the default), timestamped text is continuously written to three files under `data/transcripts/`. Configure continuous saving on the Transcripts page, adjust styles in subtitle settings, and export history from the overlay or system tray menu.
 
 > When upgrading from an older version, verify your audio device settings again. Unsupported legacy audio source identifiers may fall back to another WASAPI loopback device. Do not start capture before confirming the audio source.
 
@@ -219,14 +219,15 @@ The minimum display duration only limits subtitle switching; it does not block A
 
 ## Documentation and Development
 
-- Original changelogs: [English](i18n/CHANGELOG_en.md) · [中文](i18n/CHANGELOG_zh.md)
-- Main modules: `asr_crispasr.py` (WebSocket client), `audio_capture.py` (WASAPI), `main.py` (pipeline), `translator.py` (translation), `subtitle_overlay.py` / `subtitle_window.py` (subtitle interfaces), and `transcript_writer.py` (continuous saving).
+- [Project layout and upgrade guide](docs/project_structure.md).
+- Original changelogs: [English](livetranslate/resources/changelog/en.md) · [中文](livetranslate/resources/changelog/zh.md)
+- Main modules: `livetranslate/asr/crispasr.py` (WebSocket client), `livetranslate/audio/capture.py` (WASAPI), `livetranslate/pipeline/controller.py` (pipeline), `livetranslate/translation/translator.py` (translation), `livetranslate/ui/overlay.py` / `livetranslate/ui/subtitle_window.py` (subtitle interfaces), and `livetranslate/storage/transcripts.py` (continuous saving).
 
 After installing the client dependencies and pytest, run the CrispASR regression tests:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install pytest
-.\.venv\Scripts\python.exe -m pytest tests/test_crispasr.py
+.\.venv\Scripts\python.exe -m pytest tests/integration/test_crispasr.py
 ```
 
 ## Acknowledgments
