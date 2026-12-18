@@ -1,6 +1,5 @@
 """CrispASR settings-only UI regression tests."""
 import os
-from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
@@ -23,14 +22,6 @@ def test_version_parser(value, expected):
     assert version_status(parse_crispasr_version(output)) == expected
 
 
-@pytest.fixture(scope="module")
-def qt():
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    pytest.importorskip("PyQt6")
-    from PyQt6.QtWidgets import QApplication
-    app = QApplication.instance() or QApplication([])
-    app.setQuitOnLastWindowClosed(False)
-    return app
 
 
 def test_defaults_and_model_selection(qt, tmp_path):

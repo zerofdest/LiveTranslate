@@ -28,99 +28,27 @@ def _extra_body(translator):
     return translator._build_request_kwargs("system", "hello").get("extra_body")
 
 
-# ── auto style detection ──
+# Request payloads for automatic and explicitly selected provider styles.
+NESTED = {"thinking": {"type": "disabled"}}
 
 
-def test_deepseek_model_uses_nested_thinking_toggle(monkeypatch):
-    translator = _make_translator(
-        monkeypatch, "https://example.com/v1", "deepseek-v4-pro"
-    )
-
-    assert _extra_body(translator) == {"thinking": {"type": "disabled"}}
-
-
-def test_official_deepseek_endpoint_supports_model_aliases(monkeypatch):
-    translator = _make_translator(
-        monkeypatch, "https://api.deepseek.com/v1", "production-alias"
-    )
-
-    assert _extra_body(translator) == {"thinking": {"type": "disabled"}}
-
-
-def test_deepseek_proxy_endpoint_uses_nested_thinking_toggle(monkeypatch):
-    translator = _make_translator(
-        monkeypatch, "https://deepseek.gateway.example.com/v1", "production-alias"
-    )
-
-    assert _extra_body(translator) == {"thinking": {"type": "disabled"}}
-
-
-def test_volcano_ark_endpoint_uses_nested_thinking_toggle(monkeypatch):
-    translator = _make_translator(
-        monkeypatch, "https://ark.cn-beijing.volces.com/api/v3", "ep-2026-alias"
-    )
-
-    assert _extra_body(translator) == {"thinking": {"type": "disabled"}}
-
-
-def test_glm_model_uses_nested_thinking_toggle(monkeypatch):
-    translator = _make_translator(monkeypatch, "https://example.com/v1", "glm-4.6")
-
-    assert _extra_body(translator) == {"thinking": {"type": "disabled"}}
-
-
-def test_qwen_models_use_flat_thinking_toggle(monkeypatch):
-    translator = _make_translator(monkeypatch, "https://example.com/v1", "qwen3")
-
-    assert _extra_body(translator) == {"enable_thinking": False}
-
-
-def test_official_openai_endpoint_sends_no_thinking_param_to_non_reasoning_models(monkeypatch):
-    translator = _make_translator(
-        monkeypatch, "https://api.openai.com/v1", "gpt-4.1"
-    )
-
-    assert _extra_body(translator) is None
-
-
-# ── explicit styles ──
-
-
-def test_explicit_vllm_style_uses_chat_template_kwargs(monkeypatch):
-    translator = _make_translator(
-        monkeypatch,
-        "https://example.com/v1",
-        "deepseek-r1-distill",
-        thinking_style="vllm",
-    )
-
-    assert _extra_body(translator) == {
-        "chat_template_kwargs": {"enable_thinking": False}
-    }
-
-
-def test_explicit_openai_style_uses_reasoning_effort(monkeypatch):
-    translator = _make_translator(
-        monkeypatch, "https://example.com/v1", "grok-4.3", thinking_style="openai"
-    )
-
-    assert _extra_body(translator) == {"reasoning_effort": "none"}
-
-
-def test_explicit_off_style_sends_nothing(monkeypatch):
-    translator = _make_translator(
-        monkeypatch, "https://example.com/v1", "deepseek-v4", thinking_style="off"
-    )
-
-    assert _extra_body(translator) is None
-
-
-def test_explicit_deepseek_style_overrides_detection(monkeypatch):
-    translator = _make_translator(
-        monkeypatch, "https://example.com/v1", "ep-custom", thinking_style="deepseek"
-    )
-
-    assert _extra_body(translator) == {"thinking": {"type": "disabled"}}
+@pytest.mark.parametrize("base,model,style,expected", [
+    ("https://example.com/v1", "deepseek-v4-pro", "auto", NESTED),
+    ("https://api.deepseek.com/v1", "production-alias", "auto", NESTED),
+    ("https://deepseek.gateway.example.com/v1", "production-alias", "auto", NESTED),
+    ("https://ark.cn-beijing.volces.com/api/v3", "ep-2026-alias", "auto", NESTED),
+    ("https://example.com/v1", "glm-4.6", "auto", NESTED),
+    ("https://example.com/v1", "qwen3", "auto", {"enable_thinking": False}),
+    ("https://api.openai.com/v1", "gpt-4.1", "auto", None),
+    ("https://example.com/v1", "deepseek-r1-distill", "vllm",
+     {"chat_template_kwargs": {"enable_thinking": False}}),
+    ("https://example.com/v1", "grok-4.3", "openai", {"reasoning_effort": "none"}),
+    ("https://example.com/v1", "deepseek-v4", "off", None),
+    ("https://example.com/v1", "ep-custom", "deepseek", NESTED),
+])
+def test_provider_request_body(monkeypatch, base, model, style, expected):
+    assert _extra_body(_make_translator(
+        monkeypatch, base, model, thinking_style=style)) == expected
 
 
 # ── interaction with explicit extra_body ──

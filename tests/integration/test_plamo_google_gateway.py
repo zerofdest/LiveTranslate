@@ -7,7 +7,7 @@ import unittest
 from contextlib import contextmanager, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from livetranslate.paths import PACKAGE_DIR, RESOURCE_DIR
+from livetranslate.paths import RESOURCE_DIR
 from unittest.mock import patch
 
 from livetranslate.translation.plamo import (client as plamo_client, gateway as plamo_gateway,
@@ -300,113 +300,88 @@ class GatewayTests(unittest.TestCase):
             self.assertEqual(len(backend.requests), 2)
 
     def test_overlay_diagnostics_keep_translation_and_subtitle_unchanged(self):
-        import ast
-        import importlib.util
-        import logging
-        import sys
-        import time
         from types import SimpleNamespace
         from unittest.mock import Mock
+        from livetranslate.pipeline.controller import LiveTranslateApp
+        from livetranslate.translation.translator import Translator, PLAMO_PROFILE
 
-        # Use the real translator and application methods with mock UI objects.
-        sdk = SimpleNamespace(OpenAI=Mock(), **{
-            name: type(name, (Exception,), {}) for name in (
-                "APIConnectionError", "APITimeoutError", "AuthenticationError", "APIStatusError")
-        })
-        with patch.dict(sys.modules, {"openai": sdk}):
-            spec = importlib.util.spec_from_file_location("_test_plamo_translator", PACKAGE_DIR / "translation/translator.py")
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            tree = ast.parse((PACKAGE_DIR / "pipeline/controller.py").read_text(encoding="utf-8"))
-            cls = next(node for node in tree.body if isinstance(node, ast.ClassDef)
-                       and node.name == "LiveTranslateApp")
-            methods = [node for node in cls.body if isinstance(node, ast.FunctionDef)
-                       and node.name in ("_translate_primary", "_translate_extra_langs")]
-            ns = dict(time=time, log=logging.getLogger(__name__),
-                      RepetitionError=module.RepetitionError, t=lambda key: key)
-            exec(compile(ast.Module(body=methods, type_ignores=[]), "pipeline/controller.py", "exec"), ns)
-            app = SimpleNamespace(_overlay=Mock(), _subwin=Mock(), _transcript=Mock(),
-                                  _translate_count=0, _asr_count=0, _total_prompt_tokens=0,
-                                  _total_completion_tokens=0, _compute_cost=lambda: 0)
-            app._subwin.isVisible.return_value = True
-            app._translate_extra_langs = lambda *args: ns["_translate_extra_langs"](app, *args)
-            self.config(glossary=False)
-            with serving(self.backend()) as backend, serving(self.gateway(backend)) as gateway:
-                translator = module.Translator(f"http://127.0.0.1:{gateway.server_port}/translate",
-                                               "", "test", prompt_profile=module.PLAMO_PROFILE,
-                                               target_language="zh-hant", thinking_style="off")
-                def run(msg, extra=()):
-                    ns["_translate_primary"](app, msg, "Original", "ja", translator, "zh-hant", set(extra))
+        app = SimpleNamespace(_overlay=Mock(), _subwin=Mock(), _transcript=Mock(),
+                              _translate_count=0, _asr_count=0, _total_prompt_tokens=0,
+                              _total_completion_tokens=0, _compute_cost=lambda: 0)
+        app._subwin.isVisible.return_value = True
+        app._translate_extra_langs = lambda *args: LiveTranslateApp._translate_extra_langs(app, *args)
+        self.config(glossary=False)
+        with serving(self.backend()) as backend, serving(self.gateway(backend)) as gateway:
+            translator = Translator(f"http://127.0.0.1:{gateway.server_port}/translate",
+                                    "", "test", prompt_profile=PLAMO_PROFILE,
+                                    target_language="zh-hant", thinking_style="off")
 
-                backend.responses.append({"choices": [{"text": "Partial", "finish_reason": "length"}]})
-                run(1)
-                self.assertEqual(app._overlay.update_translation.call_args.args[:2], (1, "Partial"))
-                app._overlay.update_translation_diagnostics.assert_called_once_with(
-                    1, "[error: PLaMo: generation length limit (finish_reason=length)]")
-                app._transcript.write_translation.assert_called_once_with(1, "Partial")
-                app._subwin.update_text.assert_called_once_with(
-                    "Original", {"ja": "Original", "zh-hant": "Partial", "": "Partial"})
+            def run(msg, extra=()):
+                LiveTranslateApp._translate_primary(app, msg, "Original", "ja",
+                                                   translator, "zh-hant", set(extra))
 
-                app._overlay.reset_mock()
-                app._subwin.reset_mock()
-                app._transcript.reset_mock()
-                backend.responses.extend([
-                    {"choices": [{"text": "", "finish_reason": "stop"}]},
-                    {"choices": [{"text": "", "finish_reason": "stop"}]},
-                    {"choices": [{"text": "Extra partial", "finish_reason": "length"}]},
-                ])
-                run(2, ("en",))
-                self.assertEqual(app._overlay.update_translation.call_args.args[:2], (2, "Original"))
-                self.assertIn("empty translation after retry", app._overlay.update_translation_diagnostics.call_args.args[1])
-                self.assertIn("en: PLaMo: generation length limit", app._overlay.update_translation_diagnostics.call_args.args[1])
-                app._transcript.write_translation.assert_called_once_with(2, "Original")
-                app._subwin.update_text.assert_called_once_with(
-                    "Original", {"ja": "Original", "zh-hant": "Original", "": "Original", "en": "Extra partial"})
+            backend.responses.append({"choices": [{"text": "Partial", "finish_reason": "length"}]})
+            run(1)
+            self.assertEqual(app._overlay.update_translation.call_args.args[:2], (1, "Partial"))
+            app._overlay.update_translation_diagnostics.assert_called_once_with(
+                1, "[error: PLaMo: generation length limit (finish_reason=length)]")
+            app._transcript.write_translation.assert_called_once_with(1, "Partial")
+            app._subwin.update_text.assert_called_once_with(
+                "Original", {"ja": "Original", "zh-hant": "Partial", "": "Partial"})
 
-                app._overlay.reset_mock()
-                app._transcript.reset_mock()
-                app._subwin.reset_mock()
-                run(3)
-                app._overlay.update_translation_diagnostics.assert_not_called()
-                self.assertEqual(translator.last_plamo_warnings, ())
+            app._overlay.reset_mock()
+            app._subwin.reset_mock()
+            app._transcript.reset_mock()
+            backend.responses.extend([
+                {"choices": [{"text": "", "finish_reason": "stop"}]},
+                {"choices": [{"text": "", "finish_reason": "stop"}]},
+                {"choices": [{"text": "Extra partial", "finish_reason": "length"}]},
+            ])
+            run(2, ("en",))
+            self.assertEqual(app._overlay.update_translation.call_args.args[:2], (2, "Original"))
+            self.assertIn("empty translation after retry", app._overlay.update_translation_diagnostics.call_args.args[1])
+            self.assertIn("en: PLaMo: generation length limit", app._overlay.update_translation_diagnostics.call_args.args[1])
+            app._transcript.write_translation.assert_called_once_with(2, "Original")
+            app._subwin.update_text.assert_called_once_with(
+                "Original", {"ja": "Original", "zh-hant": "Original", "": "Original", "en": "Extra partial"})
 
-                backend.responses.append({"choices": [{"text": "Ignored", "finish_reason": "other"}]})
-                run(4)
-                self.assertEqual(app._overlay.update_translation.call_args.args,
-                                 (4, "[error: HTTP 502: Unexpected PLaMo finish_reason: 'other']", 0))
-                app._transcript.finalize_no_translation.assert_called_once_with(4)
-                self.assertEqual(app._subwin.update_text.call_count, 1)
+            app._overlay.reset_mock()
+            app._transcript.reset_mock()
+            app._subwin.reset_mock()
+            run(3)
+            app._overlay.update_translation_diagnostics.assert_not_called()
+            self.assertEqual(translator.last_plamo_warnings, ())
 
-                app._overlay.reset_mock()
-                app._subwin.reset_mock()
-                backend.responses.extend([
-                    {"choices": [{"text": "Complete", "finish_reason": "stop"}]},
-                    {"choices": [{"text": "", "finish_reason": "content_filter"}]},
-                ])
-                run(5, ("en",))
-                self.assertEqual(app._overlay.update_translation.call_args.args[:2], (5, "Complete"))
-                app._overlay.update_translation_diagnostics.assert_called_once_with(
-                    5, "[error: en: HTTP 502: Unexpected PLaMo finish_reason: 'content_filter']")
-                app._subwin.update_text.assert_called_once_with(
-                    "Original", {"ja": "Original", "zh-hant": "Complete", "": "Complete"})
+            backend.responses.append({"choices": [{"text": "Ignored", "finish_reason": "other"}]})
+            run(4)
+            self.assertEqual(app._overlay.update_translation.call_args.args,
+                             (4, "[error: HTTP 502: Unexpected PLaMo finish_reason: 'other']", 0))
+            app._transcript.finalize_no_translation.assert_called_once_with(4)
+            self.assertEqual(app._subwin.update_text.call_count, 1)
+
+            app._overlay.reset_mock()
+            app._subwin.reset_mock()
+            backend.responses.extend([
+                {"choices": [{"text": "Complete", "finish_reason": "stop"}]},
+                {"choices": [{"text": "", "finish_reason": "content_filter"}]},
+            ])
+            run(5, ("en",))
+            self.assertEqual(app._overlay.update_translation.call_args.args[:2], (5, "Complete"))
+            app._overlay.update_translation_diagnostics.assert_called_once_with(
+                5, "[error: en: HTTP 502: Unexpected PLaMo finish_reason: 'content_filter']")
+            app._subwin.update_text.assert_called_once_with(
+                "Original", {"ja": "Original", "zh-hant": "Complete", "": "Complete"})
 
     def test_overlay_diagnostic_label_does_not_change_copied_translation(self):
-        import ast
         from types import SimpleNamespace
         from unittest.mock import Mock
-        tree = ast.parse((PACKAGE_DIR / "ui/widgets/chat_message.py").read_text(encoding="utf-8"))
-        cls = next(node for node in tree.body if isinstance(node, ast.ClassDef)
-                   and node.name == "ChatMessage")
-        method = next(node for node in cls.body if isinstance(node, ast.FunctionDef)
-                      and node.name == "set_translation_diagnostics")
-        ns = {}
-        exec(compile(ast.Module(body=[method], type_ignores=[]), "ui/overlay.py", "exec"), ns)
+        from livetranslate.ui.widgets.chat_message import ChatMessage
         msg = SimpleNamespace(_diagnostic_label=Mock(), _translated="Partial")
-        ns["set_translation_diagnostics"](msg, "[error: test]")
+        ChatMessage.set_translation_diagnostics(msg, "[error: test]")
         msg._diagnostic_label.setText.assert_called_once_with("[error: test]")
         msg._diagnostic_label.setVisible.assert_called_once_with(True)
         self.assertEqual(msg._translated, "Partial")
-        ns["set_translation_diagnostics"](msg, "")
+        ChatMessage.set_translation_diagnostics(msg, "")
         msg._diagnostic_label.setVisible.assert_called_with(False)
 
     def test_console_does_not_invent_missing_usage(self):
@@ -500,17 +475,9 @@ class GatewayTests(unittest.TestCase):
             self.assertIn(plamo_prompt.ITEM + "VSPO!", backend.requests[-1][1]["prompt"])
 
     def test_fifo_records_one_preprocessed_source_before_all_targets(self):
-        import ast
         from types import SimpleNamespace
         from unittest.mock import Mock
-        path = PACKAGE_DIR / "pipeline/controller.py"
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        cls = next(node for node in tree.body if isinstance(node, ast.ClassDef)
-                   and node.name == "LiveTranslateApp")
-        method = next(node for node in cls.body if isinstance(node, ast.FunctionDef)
-                      and node.name == "_translate_segment")
-        namespace = {}
-        exec(compile(ast.Module(body=[method], type_ignores=[]), str(path), "exec"), namespace)
+        from livetranslate.pipeline.controller import LiveTranslateApp
         calls = []
         def record(text):
             calls.append(("record", text))
@@ -525,8 +492,8 @@ class GatewayTests(unittest.TestCase):
                               _subwin=Mock(), _translate_primary=primary)
         app._subwin.isVisible.return_value = True
         app._subwin.get_target_languages.return_value = {"ja", "en", "zh-hant"}
-        namespace["_translate_segment"](app, 1, "first\nline", "ja")
-        namespace["_translate_segment"](app, 2, "second", "ja")
+        LiveTranslateApp._translate_segment(app, 1, "first\nline", "ja")
+        LiveTranslateApp._translate_segment(app, 2, "second", "ja")
         self.assertEqual(self.history.read_text(), "2\nfirst line\nsecond\n")
         self.assertEqual(calls, [
             ("record", "first\nline"), ("request", "first line", "ja", "ja"),
@@ -534,14 +501,6 @@ class GatewayTests(unittest.TestCase):
             ("record", "second"), ("request", "second", "ja", "ja"),
             ("extra", "second", "ja", "en"), ("extra", "second", "ja", "zh-hant"),
         ])
-
-    def test_hymt_raw_completion_disables_automatic_bos(self):
-        from livetranslate.translation.local.catalog import HYMT_18B_MODELS, HYMT_7B_MODELS
-        for model in (*HYMT_18B_MODELS, *HYMT_7B_MODELS):
-            settings = {"translation_backend": LOCAL_BACKEND, LOCAL_BACKEND: {"model": model}}
-            command = server_command(settings)
-            self.assertEqual(command[command.index("--override-kv") + 1],
-                             "tokenizer.ggml.add_bos_token=bool:false")
 
     def test_all_models_public_port_and_private_backend(self):
         from livetranslate.launcher import _prepare_plamo_gateway
@@ -561,7 +520,3 @@ class GatewayTests(unittest.TestCase):
                                  "tokenizer.ggml.add_bos_token=bool:false")
             finally:
                 gateway.server_close()
-
-
-if __name__ == "__main__":
-    unittest.main()

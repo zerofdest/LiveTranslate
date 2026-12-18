@@ -1,38 +1,17 @@
-"""Headless regression tests for the actual pipeline methods in main.py.
-
-Load the application class without importing Windows audio or Qt widgets.
-"""
-import ast
-import logging
+"""The real pipeline processes accepted segments in FIFO order."""
 import queue
 import threading
-import time
-from datetime import datetime
-from pathlib import Path
-from livetranslate.paths import PACKAGE_DIR, RESOURCE_DIR
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from livetranslate.pipeline import controller
 
 
 @pytest.fixture
 def pipeline(monkeypatch):
-    import sys
-    errors = {name: type(name, (Exception,), {}) for name in (
-        "APIConnectionError", "APITimeoutError", "AuthenticationError", "APIStatusError"
-    )}
-    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(**errors))
-    path = PACKAGE_DIR / "pipeline/controller.py"
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    node = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "LiveTranslateApp")
-    ns = dict(clear_history=Mock(), queue=queue, threading=threading, time=time, datetime=datetime,
-              SubtitleOverlay=object, SubtitleWindow=object, ControlPanel=object,
-              log=logging.getLogger(__name__), RepetitionError=type("RepetitionError", (Exception,), {}),
-              t=lambda key: key)
-    exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), "exec"), ns)
-    cls = ns["LiveTranslateApp"]
-    app = cls.__new__(cls)
+    monkeypatch.setattr(controller, "clear_history", Mock())
+    app = object.__new__(controller.LiveTranslateApp)
     app._asr_queue = queue.Queue()
     app._translation_queue = queue.Queue()
     app._translation_lock = threading.Lock()

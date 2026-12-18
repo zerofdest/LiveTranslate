@@ -142,7 +142,3 @@ class HyMTRawTests(unittest.TestCase):
         self.assertEqual(self.client.completions.create.call_args.kwargs["prompt"],
             BOS + USER + "[Background Information]\nprevious\n\nTranslate English.\n\n[Source Text]\ncurrent" + ASSISTANT)
         self.assertEqual(t.source_history_snapshot(), ("previous", "current"))
-
-
-if __name__ == "__main__":
-    unittest.main()

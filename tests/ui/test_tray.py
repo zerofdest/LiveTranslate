@@ -78,7 +78,3 @@ class TrayTests(unittest.TestCase):
         popup._dismiss()
         self.assertFalse(popup._popup.isVisible())
         tray.showMessage.assert_not_called()
-
-
-if __name__ == "__main__":
-    unittest.main()

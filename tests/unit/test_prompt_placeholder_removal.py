@@ -150,7 +150,3 @@ class SourceHistoryTests(unittest.TestCase):
         clone = client.with_target_language("en")
         self.assertEqual(clone._history, [])
         self.assertEqual(clone._context_turns, 0)
-
-
-if __name__ == "__main__":
-    unittest.main()

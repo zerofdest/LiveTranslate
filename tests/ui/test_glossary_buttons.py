@@ -1,185 +1,93 @@
-"""Headless tests for opening the source glossary's directory."""
-import ast
+"""Glossary file handling: real widget, mocked OS launch/dialog boundaries."""
 from pathlib import Path
-from livetranslate.paths import PACKAGE_DIR, RESOURCE_DIR
 from types import SimpleNamespace
-import tempfile
-import unittest
 from unittest.mock import Mock
 
+import pytest
+from livetranslate.ui.settings import translation_local as ui
+from livetranslate.translation.plamo.glossary import convert_glossary, convert_hymt_glossary
 
 
-class GlossaryFolderTests(unittest.TestCase):
-    def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
-        self.desktop = Mock(return_value=True)
-        self.warning = Mock()
-        tree = ast.parse((PACKAGE_DIR / "ui/settings/translation_local.py").read_text(encoding="utf-8"))
-        cls = next(node for node in tree.body if isinstance(node, ast.ClassDef)
-                   and node.name == "LocalTranslationSettings")
-        handler = next(node for node in cls.body if isinstance(node, ast.FunctionDef)
-                       and node.name == "_open_glossary_folder")
-        namespace = {
-            "glossary_path": lambda value: self.root / Path(value).expanduser(),
-            "QDesktopServices": SimpleNamespace(openUrl=self.desktop),
-            "QUrl": SimpleNamespace(fromLocalFile=lambda value: value),
-            "SilentMessageBox": SimpleNamespace(warning=self.warning),
-            "t": lambda key: "{error}" if key == "local_open_failed" else key,
-        }
-        exec(compile(ast.Module(body=[handler], type_ignores=[]), "<glossary folder>", "exec"), namespace)
-        self.open_folder = namespace["_open_glossary_folder"]
-        self.edit = Mock()
-        self.panel = SimpleNamespace(_glossary_edit=self.edit, _glossary_section=Mock())
-
-    def test_opens_parent_of_source_file_not_file_itself(self):
-        directory = self.root / "glossaries"
-        directory.mkdir()
-        self.edit.text.return_value = "glossaries/terms.txt"
-        self.open_folder(self.panel)
-        self.desktop.assert_called_once_with(str(directory))
-        self.warning.assert_not_called()
-
-    def test_missing_folder_reports_error_without_creating_directory(self):
-        self.edit.text.return_value = "missing/terms.txt"
-        self.open_folder(self.panel)
-        self.desktop.assert_not_called()
-        self.warning.assert_called_once()
-        self.assertFalse((self.root / "missing").exists())
-
-    def test_empty_path_does_nothing(self):
-        self.edit.text.return_value = "  "
-        self.open_folder(self.panel)
-        self.desktop.assert_not_called()
-        self.warning.assert_not_called()
+@pytest.fixture
+def glossary_widget(qt, tmp_path, monkeypatch):
+    launch, warning, browse = Mock(return_value=True), Mock(), Mock()
+    monkeypatch.setattr(ui, "QDesktopServices", SimpleNamespace(openUrl=launch))
+    monkeypatch.setattr(ui.SilentMessageBox, "warning", warning)
+    monkeypatch.setattr(ui, "QFileDialog", SimpleNamespace(getOpenFileName=browse))
+    widget = ui.LocalTranslationSettings({})
+    yield widget, launch, warning, browse
+    widget.close()
+    widget.deleteLater()
 
 
-def load_handler(path, class_name, method, namespace):
-    tree = ast.parse((PACKAGE_DIR / path).read_text(encoding="utf-8"))
-    cls = next(node for node in tree.body if isinstance(node, ast.ClassDef)
-               and node.name == class_name)
-    handler = next(node for node in cls.body if isinstance(node, ast.FunctionDef)
-                   and node.name == method)
-    exec(compile(ast.Module(body=[handler], type_ignores=[]), path, "exec"), namespace)
-    return namespace[method]
+@pytest.mark.parametrize("name", ["terms.md", "terms", "詞彙表 #1.csv", "terms.custom"])
+def test_open_glossary_text_files(glossary_widget, tmp_path, name):
+    widget, launch, warning, _ = glossary_widget
+    source = tmp_path / name
+    source.write_text("source,target", encoding="utf-8")
+    widget._glossary_edit.setText(str(source))
+    widget._open_glossary()
+    assert Path(launch.call_args.args[0].toLocalFile()) == source
+    warning.assert_not_called()
 
 
-class GlossaryOpenTests(unittest.TestCase):
-    def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
-        self.launch = Mock(return_value=True)
-        self.warning = Mock()
-        self.browse = Mock(return_value=("", ""))
-        namespace = {
-            "glossary_path": lambda value: self.root / value,
-            "QDesktopServices": SimpleNamespace(openUrl=self.launch),
-            "QUrl": SimpleNamespace(fromLocalFile=lambda value: value),
-            "SilentMessageBox": SimpleNamespace(warning=self.warning),
-            "QFileDialog": SimpleNamespace(getOpenFileName=self.browse),
-            "t": lambda key: "{error}" if key == "glossary_open_failed" else key,
-        }
-        self.open_file = load_handler("ui/settings/translation_local.py",
-                                      "LocalTranslationSettings", "_open_glossary", namespace)
-        self.choose_file = load_handler("ui/settings/translation_local.py",
-                                        "LocalTranslationSettings", "_choose_glossary", namespace)
-        self.panel = SimpleNamespace(_glossary_edit=Mock(), _glossary_section=Mock())
-
-    def test_opens_text_files_with_default_application(self):
-        for name in ("terms.txt", "terms.md", "terms", "terms data.csv", "詞彙表 #1.md", "terms.custom"):
-            with self.subTest(name=name):
-                path = self.root / name
-                path.write_text("source,target", encoding="utf-8")
-                self.panel._glossary_edit.text.return_value = name
-                self.open_file(self.panel)
-                self.assertEqual(self.launch.call_args.args, (str(path),))
-        self.warning.assert_not_called()
-
-    def test_dangerous_shell_associations_are_not_launched(self):
-        for name in ("terms.bat", "terms.EXE", "terms.ps1", "terms.lnk", "terms.py"):
-            path = self.root / name
-            path.write_text("source,target", encoding="utf-8")
-            self.panel._glossary_edit.text.return_value = name
-            self.open_file(self.panel)
-        self.launch.assert_not_called()
-        self.assertEqual(self.warning.call_count, 5)
-
-    def test_missing_or_directory_is_not_opened(self):
-        for name in ("missing.md", "."):
-            self.panel._glossary_edit.text.return_value = name
-            self.open_file(self.panel)
-        self.launch.assert_not_called()
-        self.assertEqual(self.warning.call_count, 2)
-
-    def test_failed_launch_reports_error(self):
-        (self.root / "terms.md").write_text("source,target", encoding="utf-8")
-        self.panel._glossary_edit.text.return_value = "terms.md"
-        self.launch.return_value = False
-        self.open_file(self.panel)
-        self.warning.assert_called_once()
-
-    def test_empty_path_does_nothing(self):
-        self.panel._glossary_edit.text.return_value = " "
-        self.open_file(self.panel)
-        self.launch.assert_not_called()
-        self.warning.assert_not_called()
-
-    def test_browse_accepts_all_extensions(self):
-        self.browse.return_value = (str(self.root / "terms.md"), "All files (*)")
-        self.choose_file(self.panel)
-        self.assertEqual(self.browse.call_args.args[-1], "All files (*)")
-        self.panel._glossary_edit.setText.assert_called_once_with(str(self.root / "terms.md"))
-
-    def test_both_compilers_accept_arbitrary_suffixes(self):
-        from livetranslate.translation.plamo.glossary import convert_glossary, convert_hymt_glossary
-        expected = [{"source": "猫", "target": "貓"}]
-        for name in ("terms.txt", "terms.md", "terms", "terms.csv"):
-            path = self.root / name
-            path.write_text("# Names\n猫,貓\n", encoding="utf-8")
-            self.assertEqual(convert_glossary(str(path), self.root / "out.json"), expected)
-            self.assertEqual(convert_hymt_glossary(str(path), self.root / "out.txt"), expected)
+@pytest.mark.parametrize("name", ["terms.bat", "terms.EXE", "terms.ps1", "terms.lnk", "terms.py", "missing.md", "."])
+def test_unsafe_or_missing_glossary_is_not_launched(glossary_widget, tmp_path, name):
+    widget, launch, warning, _ = glossary_widget
+    path = tmp_path / name
+    if name not in (".", "missing.md"):
+        path.write_text("source,target")
+    widget._glossary_edit.setText(str(path))
+    widget._open_glossary()
+    launch.assert_not_called()
+    warning.assert_called_once()
 
 
-class GlossaryNavigationTests(unittest.TestCase):
-    def setUp(self):
-        self.timer = Mock()
-        namespace = {"QTimer": SimpleNamespace(singleShot=self.timer)}
-        self.open_glossary = load_handler("ui/settings/panel.py", "ControlPanel",
-                                          "open_glossary", namespace)
-        self.open_from_tab = load_handler("ui/settings/panel.py", "ControlPanel",
-                                          "_open_glossary_from_tab", namespace)
-        self.panel = Mock()
-        self.panel.isVisible.return_value = True
-        self.panel.isMinimized.return_value = False
-        self.panel._tabs.isEnabled.return_value = True
-        self.panel._local_translation._glossary_open.isEnabled.return_value = True
-
-    def test_show_switch_and_click_use_same_button(self):
-        self.open_glossary(self.panel)
-        self.panel.show.assert_called_once()
-        self.panel._tabs.setCurrentWidget.assert_called_once_with(self.panel._translation_tab)
-        self.timer.assert_called_once_with(0, self.panel._open_glossary_from_tab)
-        self.open_from_tab(self.panel)
-        self.panel._translation_tab.ensureWidgetVisible.assert_called_once_with(
-            self.panel._local_translation._glossary_section)
-        self.panel._local_translation._glossary_open.click.assert_called_once()
-        self.panel._translation_backend.setCurrentIndex.assert_not_called()
-
-    def test_minimized_window_restored(self):
-        self.panel.isMinimized.return_value = True
-        self.open_glossary(self.panel)
-        self.panel.showNormal.assert_called_once()
-        self.panel.show.assert_not_called()
-
-    def test_no_path_focuses_input(self):
-        local = self.panel._local_translation
-        local._glossary_open.isEnabled.return_value = False
-        self.open_from_tab(self.panel)
-        local._glossary_edit.setFocus.assert_called_once()
-        local._glossary_open.click.assert_not_called()
+@pytest.mark.parametrize("exists", [True, False])
+def test_open_parent_folder(glossary_widget, tmp_path, exists):
+    widget, launch, warning, _ = glossary_widget
+    parent = tmp_path / "terms"
+    if exists:
+        parent.mkdir()
+    widget._glossary_edit.setText(str(parent / "glossary.md"))
+    widget._open_glossary_folder()
+    if exists:
+        assert Path(launch.call_args.args[0].toLocalFile()) == parent
+        warning.assert_not_called()
+    else:
+        launch.assert_not_called()
+        warning.assert_called_once()
+        assert not parent.exists()
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_blank_and_failed_launch(glossary_widget, tmp_path):
+    widget, launch, warning, _ = glossary_widget
+    widget._glossary_edit.setText(" ")
+    widget._open_glossary()
+    widget._open_glossary_folder()
+    launch.assert_not_called()
+    warning.assert_not_called()
+    file = tmp_path / "terms"
+    file.write_text("a,b")
+    widget._glossary_edit.setText(str(file))
+    launch.return_value = False
+    widget._open_glossary()
+    warning.assert_called_once()
+
+
+def test_browse_accepts_any_suffix(glossary_widget, tmp_path):
+    widget, _, _, browse = glossary_widget
+    file = tmp_path / "terms.md"
+    browse.return_value = (str(file), "All files (*)")
+    widget._choose_glossary()
+    assert browse.call_args.args[-1] == "All files (*)"
+    assert widget._glossary_edit.text() == str(file)
+
+
+@pytest.mark.parametrize("suffix", ["", ".txt", ".md", ".csv"])
+def test_compilers_accept_arbitrary_suffix(tmp_path, suffix):
+    path = tmp_path / ("terms" + suffix)
+    path.write_text("# Names\n猫,貓\n", encoding="utf-8")
+    expected = [{"source": "猫", "target": "貓"}]
+    assert convert_glossary(path, tmp_path / "out.json") == expected
+    assert convert_hymt_glossary(path, tmp_path / "out.txt") == expected

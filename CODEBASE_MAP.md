@@ -1,6 +1,6 @@
 # LiveTranslate Codebase Map
 
-Snapshot: LiveTranslate_Max_Speech(1).7z. Navigation hints, not a substitute for current source. Search this map for the requested feature rather than loading it wholesale. Verify symbols before editing; update only affected entries when behavior or locations change.
+Snapshot: LiveTranslate(20261218-105050).7z, rebuilt tests. Navigation hints, not a substitute for current source. Search this map for the requested feature rather than loading it wholesale. Verify symbols before editing; update only affected entries when behavior or locations change.
 
 All source paths below are relative to `livetranslate/`; test and startup paths are relative to the repository root. `path::Class.method` denotes a symbol, not a line number.
 
@@ -47,17 +47,19 @@ All source paths below are relative to `livetranslate/`; test and startup paths 
 
 ## Focused regression-test routing
 
+Run from the repository root with `python -m pytest`. Tests import production modules directly and mock hardware, process or network boundaries; see `tests/README.md`. No test executes extracted source code.
+
 Paths below are repository-root relative. Inspect existing tests for the touched behavior first.
 
 | Area | Existing tests |
 |---|---|
-| VAD segments, silence, Max speech, concurrent workers | `tests/integration/test_crispasr.py` |
+| VAD segments, silence, Max speech, concurrent workers | `tests/unit/test_vad_endpoint.py`, `tests/integration/test_crispasr.py` |
 | Native DLL bindings and ASR validation | `tests/unit/test_crispasr_native.py`, `tests/unit/test_asr_shared_parameters.py` |
-| Hot settings, engine lifecycle, restart policy | `tests/unit/test_asr_live_settings.py`, `tests/unit/test_asr_lifecycle.py`, `tests/ui/test_ui_language_restart.py`, `tests/ui/test_crispasr_local_settings.py` |
-| Audio capture and startup | `tests/unit/test_audio_capture.py`, `tests/integration/test_startup_environment.py` |
+| Hot settings, engine lifecycle, restart policy | `tests/unit/test_asr_live_settings.py`, `tests/unit/test_asr_lifecycle.py`, `tests/ui/test_settings_transaction_qt.py`, `tests/ui/test_crispasr_local_settings.py` |
+| Audio capture and startup | `tests/unit/test_audio_capture.py`, `tests/unit/test_asr_lifecycle.py` |
 | Settings transactions and language binding | `tests/ui/test_settings_transaction_qt.py`, `tests/ui/test_language_selectors.py` |
-| Local server, sampling, downloads | `tests/ui/test_translation_local_settings.py`, `tests/unit/test_hymt_sampling_groups.py`, `tests/unit/test_local_download_assets.py`, `tests/unit/test_paths.py` |
-| PLaMo gateway, glossary, history | `tests/integration/test_plamo_google_gateway.py`, `tests/unit/test_plamo_history_lifecycle.py`, `tests/ui/test_glossary_buttons.py`, `tests/unit/test_plamo_08b.py`, `tests/unit/test_plamo_8b.py` |
+| Local server, sampling, downloads | `tests/ui/test_translation_local_settings.py`, `tests/unit/test_local_models.py`, `tests/unit/test_local_download_assets.py`, `tests/unit/test_paths.py` |
+| PLaMo gateway, glossary, history | `tests/integration/test_plamo_google_gateway.py`, `tests/unit/test_plamo_history_lifecycle.py`, `tests/ui/test_glossary_buttons.py` |
 | Translation ordering, non-streaming, prompts, reasoning | `tests/integration/test_serial_translation.py`, `tests/unit/test_nonstream_translation.py`, `tests/unit/test_prompt_profiles.py`, `tests/unit/test_prompt_placeholder_removal.py`, `tests/unit/test_source_context_config.py`, `tests/unit/test_translator_thinking.py` |
 | Hy-MT3 raw prompts and diagnostics | `tests/unit/test_hymt_raw.py`, `tests/unit/test_hymt_diagnostics.py` |
 | Subtitle display and language binding | `tests/ui/test_subtitle_widgets.py`, `tests/unit/test_subtitle_target_binding.py` |

@@ -3,14 +3,10 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PyQt6.QtWidgets import QApplication
 from livetranslate.ui.overlay import SubtitleOverlay
 from livetranslate.ui.subtitle_window import SubtitleWindow
 
 
-@pytest.fixture(scope="module")
-def qt():
-    return QApplication.instance() or QApplication([])
 
 
 @pytest.fixture

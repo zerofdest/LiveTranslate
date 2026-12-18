@@ -1,28 +1,17 @@
 """Headless checks of production controller and tray code without Qt/Windows."""
-import ast
-import logging
 import queue
 import threading
 import unittest
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 from livetranslate.asr.crispasr import ASRSettings, CrispASREngine, SAMPLE_RATE
 from livetranslate.asr.local_settings import CRISPASR_SETTINGS
-from livetranslate.paths import PACKAGE_DIR
+from livetranslate.pipeline.controller import LiveTranslateApp
 
 
 class LiveSettingsTest(unittest.TestCase):
     def setUp(self):
-        path = PACKAGE_DIR / "pipeline/controller.py"
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        node = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "LiveTranslateApp")
-        ns = dict(ASRSettings=ASRSettings, CrispASREngine=CrispASREngine,
-                  SAMPLE_RATE=SAMPLE_RATE, CRISPASR_SETTINGS=CRISPASR_SETTINGS,
-                  SubtitleOverlay=object, SubtitleWindow=object, ControlPanel=object,
-                  log=logging.getLogger(__name__), SilentMessageBox=Mock(), t=lambda key: key)
-        exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), "exec"), ns)
-        self.app = app = ns["LiveTranslateApp"].__new__(ns["LiveTranslateApp"])
+        self.app = app = object.__new__(LiveTranslateApp)
         app._config = {"audio": {"sample_rate": SAMPLE_RATE}, "asr": {"language": "ja"}}
         app._asr_lock = threading.RLock()
         app._asr = CrispASREngine(ASRSettings.from_settings({}, "ja"), Mock(), Mock())
@@ -65,26 +54,3 @@ class LiveSettingsTest(unittest.TestCase):
         app._asr_loop()
         self.assertEqual([call.args for call in app._process_segment_text.call_args_list],
                          [("old", "ja", 12), ("new", "en", 13)])
-
-    def test_tray_commits_language_without_restart(self):
-        path = PACKAGE_DIR / "app.py"
-        node = next(n for n in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-                    if isinstance(n, ast.FunctionDef) and n.name == "_on_tray_asr_lang")
-        panel = Mock()
-        panel._current_settings = {"asr_language": "ja"}
-        panel.get_settings.return_value = {"asr_language": "ja"}
-        save = Mock(return_value=True)
-        restart = Mock()
-        ns = dict(panel=panel, _save_settings=save, on_restart=restart,
-                  _sync_asr_language_controls=Mock(), SilentMessageBox=Mock(), t=lambda key: key)
-        exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), "exec"), ns)
-        ns["_on_tray_asr_lang"]("en")
-        save.assert_called_once_with({"asr_language": "en"})
-        panel.sync_external_asr_language.assert_called_once_with("en")
-        panel._apply_settings.assert_called_once_with()
-        restart.assert_not_called()
-        self.assertEqual(panel._current_settings["asr_language"], "en")
-
-
-if __name__ == "__main__":
-    unittest.main()

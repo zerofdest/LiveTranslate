@@ -74,7 +74,3 @@ class NativeTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "No ggml GPU"):
             ASRModel(lib, "model.gguf", "haas", "auto")
         lib.asr_close.assert_called_once_with(99)
-
-
-if __name__ == "__main__":
-    unittest.main()

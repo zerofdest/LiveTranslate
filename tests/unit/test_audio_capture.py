@@ -3,7 +3,6 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-pytest.importorskip("pyaudiowpatch")
 import livetranslate.audio.capture as audio_capture
 
 @pytest.fixture

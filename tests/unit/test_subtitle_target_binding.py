@@ -1,32 +1,20 @@
 """Regression tests for the primary target subtitle line and extra requests."""
-import ast
 import threading
-from pathlib import Path
-from livetranslate.paths import PACKAGE_DIR, RESOURCE_DIR
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
+from livetranslate.pipeline.controller import LiveTranslateApp
 from livetranslate.subtitles.lines import (
     PRIMARY_TRANSLATION, EXTRA_TRANSLATION,
     extra_target_languages, subtitle_translation,
 )
 
-ROOT = PACKAGE_DIR
 
 
 def _subtitle_defaults():
     from livetranslate.subtitles.defaults import DEFAULT_SUBTITLE_WIN_SETTINGS, _merge_settings
     return DEFAULT_SUBTITLE_WIN_SETTINGS, _merge_settings
-
-
-def _translate_segment():
-    tree = ast.parse((ROOT / "pipeline/controller.py").read_text(encoding="utf-8"))
-    node = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)
-                and node.name == "_translate_segment")
-    ns = {"log": Mock()}
-    exec(compile(ast.Module(body=[node], type_ignores=[]), "pipeline/controller.py", "exec"), ns)
-    return ns["_translate_segment"]
 
 
 class SubtitleTargetBindingTests(unittest.TestCase):
@@ -85,7 +73,7 @@ class SubtitleTargetBindingTests(unittest.TestCase):
             _translate_primary=Mock(), _translate_extra_langs=Mock(), _transcript=Mock(),
             _overlay=None,
         )
-        segment = _translate_segment()
+        segment = LiveTranslateApp._translate_segment
         for lang in ("zh-hans", "zh-hant", "en"):
             app._target_language = lang
             segment(app, 1, "source", "ja")
@@ -107,9 +95,5 @@ class SubtitleTargetBindingTests(unittest.TestCase):
             _translator=Mock(uses_plamo_gateway=False), _target_language="ja",
             _subwin=subwin, _translate_extra_langs=Mock(), _transcript=Mock(), _overlay=None,
         )
-        _translate_segment()(app, 1, "原文", "ja")
+        LiveTranslateApp._translate_segment(app, 1, "原文", "ja")
         subwin.update_text.assert_called_once_with("原文", {"ja": "原文", "": "原文"})
-
-
-if __name__ == "__main__":
-    unittest.main()

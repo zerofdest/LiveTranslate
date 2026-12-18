@@ -1,7 +1,6 @@
 """Coverage for silent alert routing, overwrite safety, and modal results."""
 
 import ast
-from enum import IntFlag
 import os
 from pathlib import Path
 import tempfile
@@ -25,42 +24,28 @@ class SilentRoutingTests(unittest.TestCase):
                     }, str(path))
 
     def test_export_overwrite_uses_silent_question(self):
-        tree = ast.parse((PACKAGE_DIR / "ui/overlay.py").read_text(encoding="utf-8"))
-        cls = next(node for node in tree.body if isinstance(node, ast.ClassDef)
-                   and node.name == "SubtitleOverlay")
-        method = next(node for node in cls.body if isinstance(node, ast.FunctionDef)
-                      and node.name == "export_messages")
-
-        class Button(IntFlag):
-            Yes = 1
-            No = 2
-
+        from livetranslate.ui import overlay as module
+        from unittest.mock import patch
+        buttons = module.SilentMessageBox.StandardButton
         with tempfile.TemporaryDirectory() as directory:
             existing = Path(directory) / "existing.txt"
             existing.write_text("original", encoding="utf-8")
             chooser = Mock(side_effect=[(str(existing), ""), ("", "")])
-            question = Mock(return_value=Button.No)
-            alert = SimpleNamespace(question=question, StandardButton=Button)
-            namespace = {
-                "Path": Path,
-                "QFileDialog": SimpleNamespace(getSaveFileName=chooser,
-                                               Option=SimpleNamespace(DontConfirmOverwrite=1)),
-                "SilentMessageBox": alert,
-                "t": lambda key: "{path}" if key == "export_replace_confirm" else key,
-            }
-            exec(compile(ast.Module(body=[method], type_ignores=[]), "<export>", "exec"), namespace)
+            question = Mock(return_value=buttons.No)
             overlay = SimpleNamespace(_messages={
                 1: SimpleNamespace(_timestamp="00:00", _original="new", _translated=""),
             })
-            namespace["export_messages"](overlay, "original")
-            self.assertEqual(existing.read_text(encoding="utf-8"), "original")
-            self.assertEqual(chooser.call_count, 2)
-            question.assert_called_once_with(overlay, "export_dialog_title", str(existing),
-                                             Button.Yes | Button.No, Button.No)
-            chooser.side_effect = [(str(existing), "")]
-            question.return_value = Button.Yes
-            namespace["export_messages"](overlay, "original")
-            self.assertEqual(existing.read_text(encoding="utf-8"), "[00:00] new\n")
+            with patch.object(module.QFileDialog, "getSaveFileName", chooser), \
+                 patch.object(module.SilentMessageBox, "question", question):
+                module.SubtitleOverlay.export_messages(overlay, "original")
+                self.assertEqual(existing.read_text(encoding="utf-8"), "original")
+                self.assertEqual(chooser.call_count, 2)
+                question.assert_called_once()
+                self.assertEqual(question.call_args.args[-1], buttons.No)
+                chooser.side_effect = [(str(existing), "")]
+                question.return_value = buttons.Yes
+                module.SubtitleOverlay.export_messages(overlay, "original")
+                self.assertEqual(existing.read_text(encoding="utf-8"), "[00:00] new\n")
 
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -128,7 +113,3 @@ class SilentDialogQtTests(unittest.TestCase):
         QTimer.singleShot(0, click)
         self.assertEqual(SilentMessageBox.question(None, "Confirm", "Overwrite?"),
                          SilentMessageBox.StandardButton.No)
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -2,6 +2,7 @@
 import os
 import unittest
 
+from livetranslate.config.defaults import DEFAULT_TARGET_LANGUAGE
 from livetranslate.i18n import (
     SOURCE_LANGUAGES, TARGET_LANGUAGES, PLAMO_TARGET_LANGUAGES,
     source_language_selection, target_language_selection, target_languages_for_model,
@@ -46,11 +47,11 @@ class LanguageCatalogTests(unittest.TestCase):
 
     def test_target_selection(self):
         model = {"prompt_profile": "plamo3"}
-        self.assertEqual(target_language_selection("zh"), "zh-hans")
-        self.assertEqual(target_language_selection("zh-TW", model), "zh-hans")
+        self.assertEqual(target_language_selection("zh"), DEFAULT_TARGET_LANGUAGE)
+        self.assertEqual(target_language_selection("zh-TW", model), DEFAULT_TARGET_LANGUAGE)
         self.assertEqual(target_language_selection("ja", model), "ja")
         self.assertEqual(target_language_selection("fa"), "fa")
-        self.assertEqual(target_language_selection("fa", model), "zh-hans")
+        self.assertEqual(target_language_selection("fa", model), DEFAULT_TARGET_LANGUAGE)
 
 
 class LanguageWidgetTests(unittest.TestCase):
@@ -87,8 +88,8 @@ class LanguageWidgetTests(unittest.TestCase):
             handle._model_combo.setCurrentIndex(0)
             handle.set_target_language("fa")
             handle._model_combo.setCurrentIndex(1)
-            self.assertEqual(handle._target_lang.currentData(), "zh-hans")
-            self.assertEqual(events, ["zh-hans"])
+            self.assertEqual(handle._target_lang.currentData(), DEFAULT_TARGET_LANGUAGE)
+            self.assertEqual(events, [DEFAULT_TARGET_LANGUAGE])
             handle.set_models([full, plamo], 0)
             self.assertEqual(self.combo_codes(handle._target_lang), codes(TARGET_LANGUAGES))
         finally:
@@ -129,7 +130,3 @@ class LanguageWidgetTests(unittest.TestCase):
         finally:
             dialog.close()
             widget.close()
-
-
-if __name__ == "__main__":
-    unittest.main()

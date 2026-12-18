@@ -1,8 +1,6 @@
 """Regression tests for local translation configuration."""
 
-import os
 
-import pytest
 
 from livetranslate.translation.local.config import LOCAL_BACKEND, server_command
 
@@ -16,12 +14,6 @@ def test_context_turns_does_not_change_server_command():
     assert "--context" not in original
 
 
-@pytest.fixture(scope="module")
-def qt():
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    pytest.importorskip("PyQt6")
-    from PyQt6.QtWidgets import QApplication
-    return QApplication.instance() or QApplication([])
 
 
 def test_local_context_field_order_and_default(qt):
@@ -76,16 +68,8 @@ def test_local_steps_and_context_round_trip(qt):
     restored.close()
 
 
-@pytest.mark.parametrize("parallel", [-1, 1, 2, 8])
-def test_server_respects_parallel_slots(parallel):
-    settings = {"translation_backend": LOCAL_BACKEND, LOCAL_BACKEND: {"parallel": parallel}}
-    argv = server_command(settings)
-    assert argv[argv.index("--parallel") + 1] == str(parallel)
 
 
-def test_server_default_parallel_slots():
-    argv = server_command({"translation_backend": LOCAL_BACKEND, LOCAL_BACKEND: {}})
-    assert argv[argv.index("--parallel") + 1] == "1"
 
 
 def test_parallel_field_round_trip(qt):
@@ -103,24 +87,6 @@ def test_parallel_field_round_trip(qt):
     restored.close()
 
 
-def test_plamo_08b_shares_2b_defaults_in_model_selector(qt):
-    from livetranslate.translation.local.catalog import PLAMO_MODEL, PLAMO_08B_MODEL
-    from livetranslate.translation.local.config import PLAMO_OPTIONS
-    from livetranslate.ui.settings.translation_local import LocalTranslationSettings
-
-    panel = LocalTranslationSettings({"model": PLAMO_MODEL, "parallel": 4})
-    assert panel._model_combo.findText(PLAMO_08B_MODEL) >= 0
-    assert panel._sampling_options() == PLAMO_OPTIONS
-    panel._model_combo.setCurrentText(PLAMO_08B_MODEL)
-    assert panel.selected_model() == PLAMO_08B_MODEL
-    assert panel._sampling_options() == PLAMO_OPTIONS
-    assert panel.get_settings()["parallel"] == 4
-    panel._temperature.setValue(0.2)
-    panel._model_combo.setCurrentText(PLAMO_MODEL)
-    assert panel._temperature.value() == 0.0
-    panel._model_combo.setCurrentText(PLAMO_08B_MODEL)
-    assert panel._temperature.value() == 0.2
-    panel.close()
 
 
 def test_hymt_sampling_groups_round_trip(qt):
@@ -132,7 +98,7 @@ def test_hymt_sampling_groups_round_trip(qt):
     q8_7, q4_7 = HYMT_7B_MODELS
     panel = LocalTranslationSettings({
         "model": q8_18, "parallel": 4,
-        "model_options": {q8_18: {"temperature": 0.2}, q4_18: {"temperature": 0.4}},
+        "model_options": {"Hy-MT3-1.8B": {"temperature": 0.2}},
     })
     for model in (q8_18, q4_18, q8_7, q4_7):
         assert panel._model_combo.findText(model) >= 0

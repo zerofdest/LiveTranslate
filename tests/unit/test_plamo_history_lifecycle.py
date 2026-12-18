@@ -1,6 +1,5 @@
 """PLaMo history lifecycle tests without Windows audio or Qt."""
 
-import logging
 import threading
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -10,9 +9,9 @@ import pytest
 from livetranslate import launcher
 from livetranslate.translation.plamo import history
 from livetranslate.translation.prompts import (
-    HYMT_PROFILE, OPENAI_PROFILE, PLAMO_PROFILE, translation_prompts,
+    HYMT_PROFILE, OPENAI_PROFILE, PLAMO_PROFILE,
 )
-from tests.unit.test_source_context_config import load_method
+from livetranslate.pipeline import controller
 
 
 @pytest.mark.parametrize("header", ["0", "3", "20"])
@@ -50,16 +49,13 @@ def test_clear_with_invalid_history_header(tmp_path):
     assert path.read_text() == "2\nnew segment\n"
 
 
-def test_model_activation_clears_only_on_entry_or_different_plamo_model(tmp_path):
+def test_model_activation_clears_only_on_entry_or_different_plamo_model(tmp_path, monkeypatch):
     path = tmp_path / "plamo_source_history.txt"
     path.write_text("7\nprevious session\n", encoding="utf-8")
     clear = Mock(side_effect=lambda **kw: history.clear_history(path, **kw))
-    method = load_method("pipeline/controller.py", "LiveTranslateApp", "_on_model_changed", {
-        "Translator": Mock(), "log": logging.getLogger(__name__),
-        "OPENAI_PROFILE": OPENAI_PROFILE, "PLAMO_PROFILE": PLAMO_PROFILE,
-        "translation_prompts": translation_prompts, "clear_history": clear,
-        "target_language_selection": lambda lang, model=None: lang,
-    })
+    monkeypatch.setattr(controller, "Translator", Mock())
+    monkeypatch.setattr(controller, "clear_history", clear)
+    method = controller.LiveTranslateApp._on_model_changed
     app = SimpleNamespace(
         _overlay=None, _panel=None, _target_language="en",
         _translation_lock=threading.Lock(), _active_translation_model=None,

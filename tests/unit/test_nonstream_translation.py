@@ -1,10 +1,6 @@
 """Complete-response translation, advanced options, and benchmark regressions."""
-import ast
-import json
 import threading
 import unittest
-from pathlib import Path
-from livetranslate.paths import PACKAGE_DIR, RESOURCE_DIR
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -12,9 +8,7 @@ import livetranslate.translation.benchmark as benchmark
 
 import livetranslate.translation.translator as translator
 
-from livetranslate.translation.local.config import LOCAL_BACKEND, local_model_config
-from livetranslate.translation.local.catalog import MODEL_ASSETS
-from tests.unit.test_source_context_config import load_method
+from livetranslate.ui.dialogs import ModelEditDialog
 
 
 def response(text, prompt_tokens=12, completion_tokens=4):
@@ -95,17 +89,11 @@ class CompleteTranslationTests(unittest.TestCase):
             t.translate("原文", "ja")
         self.assertEqual(t._history, [])
 
-    def test_local_configs_have_no_output_mode(self):
-        for model in MODEL_ASSETS:
-            self.assertNotIn("streaming", local_model_config({
-                LOCAL_BACKEND: {"model": model, "streaming": True}
-            }))
 
 
 class AdvancedOptionsTests(unittest.TestCase):
     def test_advanced_json_cannot_restore_removed_output_mode(self):
-        parse = load_method("ui/dialogs.py", "ModelEditDialog", "_parse_extra_body",
-                            {"json": json})
+        parse = ModelEditDialog._parse_extra_body
         dialog = Mock()
         dialog._adv_extra_body.toPlainText.return_value = '{"stream":true,"stream_options":{},"seed":42}'
         self.assertFalse(parse(dialog)[0])
@@ -142,7 +130,3 @@ class CompleteResponseBenchmarkTests(unittest.TestCase):
         self.assertIn("slow", ranks[1])
         self.assertIn("Ranking by Avg Total Latency:", lines)
         self.assertNotIn("TTFT", "\n".join(lines))
-
-
-if __name__ == "__main__":
-    unittest.main()

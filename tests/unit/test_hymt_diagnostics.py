@@ -112,7 +112,3 @@ class HyMTDiagnosticsTests(unittest.TestCase):
     def test_unavailable_console_does_not_raise(self):
         with patch.dict(os.environ, {diagnostics.ENV_PORT: "bad", diagnostics.ENV_TOKEN: "test"}):
             diagnostics.console("diagnostic")
-
-
-if __name__ == "__main__":
-    unittest.main()
