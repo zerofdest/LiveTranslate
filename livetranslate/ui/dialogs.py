@@ -11,7 +11,6 @@ from PyQt6.QtWidgets import (
     QDoubleSpinBox,
     QFormLayout,
     QFrame,
-    QMessageBox,
     QScrollArea,
     QSpinBox,
     QGroupBox,
@@ -23,6 +22,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from livetranslate.ui.message_box import SilentMessageBox
 from livetranslate.i18n import t
 
 
@@ -290,7 +290,7 @@ class ModelEditDialog(QDialog):
     def _on_accept(self):
         ok, _ = self._parse_extra_body()
         if not ok:
-            QMessageBox.warning(
+            SilentMessageBox.warning(
                 self, t("error_title"), t("extra_body_invalid")
             )
             return

@@ -257,3 +257,35 @@ def test_plamo_glossary_update_button_emits_current_path(qt):
     panel._glossary_update.click()
     assert requested == ["terms.txt", "edited.txt", ""]
     panel.close()
+
+
+def test_flusher_section_url_copy_and_model_visibility(qt):
+    from PyQt6.QtWidgets import QPushButton
+    from livetranslate.translation.local.catalog import PLAMO_MODELS, PLAMO_MODEL, HYMT_18B_MODELS
+    from livetranslate.ui.settings.translation_local import LocalTranslationSettings
+    from livetranslate.i18n import t
+
+    panel = LocalTranslationSettings({"model": PLAMO_MODEL, "port": 9999})
+    try:
+        panel.set_flusher_languages("auto", "zh-hant")
+        assert panel._flusher_url.isReadOnly()
+        assert panel._flusher_url.text() == "http://127.0.0.1:9999/translate?q=$q&sl=auto&tl=zh-hant"
+        assert panel._flusher_link.openExternalLinks()
+        assert "https://github.com/ys-j/YoutubeLiveChatFlusher" in panel._flusher_link.text()
+        panel._port.setValue(8123)
+        panel.set_flusher_languages("ja", "en")
+        expected = "http://127.0.0.1:8123/translate?q=$q&sl=ja&tl=en"
+        assert panel._flusher_url.text() == expected
+        copy_button = next(btn for btn in panel._flusher_section.findChildren(QPushButton)
+                           if btn.text() == t("local_copy_link"))
+        copy_button.click()
+        assert qt.clipboard().text() == expected
+        panel._model_combo.setCurrentText(HYMT_18B_MODELS[0])
+        assert panel._flusher_section.isHidden()
+        for model in PLAMO_MODELS:
+            panel._model_combo.setCurrentText(model)
+            assert not panel._flusher_section.isHidden()
+            assert panel._flusher_url.text() == expected
+        assert "flusher_url" not in panel.get_settings()
+    finally:
+        panel.close()

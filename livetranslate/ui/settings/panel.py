@@ -16,7 +16,6 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
-    QMessageBox,
     QPushButton,
     QSpinBox,
     QTabWidget,
@@ -25,6 +24,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from livetranslate.ui.message_box import SilentMessageBox
 from livetranslate.translation.benchmark import run_benchmark
 from livetranslate.ui.dialogs import (
     ModelEditDialog,
@@ -119,9 +119,8 @@ class ControlPanel(QWidget):
     def _build_tabs(self):
         tabs = QTabWidget()
         tabs.addTab(make_scroll_area(self._create_vad_tab()), t("tab_vad_asr"))
-        tabs.addTab(
-            make_scroll_area(self._create_translation_tab()), t("tab_translation")
-        )
+        self._translation_tab = make_scroll_area(self._create_translation_tab())
+        tabs.addTab(self._translation_tab, t("tab_translation"))
         tabs.addTab(make_scroll_area(self._create_style_tab()), t("tab_style"))
         tabs.addTab(make_scroll_area(self._create_subtitle_tab()), t("tab_subtitle"))
         tabs.addTab(self._create_benchmark_tab(), t("tab_benchmark"))
@@ -172,6 +171,28 @@ class ControlPanel(QWidget):
         if not self._reload_draft:
             self._discard_draft()
         super().closeEvent(event)
+
+    def open_glossary(self):
+        """Navigate to the source glossary and invoke its Open button."""
+        if self.isMinimized():
+            self.showNormal()
+        else:
+            self.show()
+        self.raise_()
+        self.activateWindow()
+        # showEvent may rebuild the tabs after a previous close.
+        self._tabs.setCurrentWidget(self._translation_tab)
+        QTimer.singleShot(0, self._open_glossary_from_tab)
+
+    def _open_glossary_from_tab(self):
+        if not self.isVisible() or not self._tabs.isEnabled():
+            return
+        local = self._local_translation
+        self._translation_tab.ensureWidgetVisible(local._glossary_section)
+        if local._glossary_open.isEnabled():
+            local._glossary_open.click()
+        else:
+            local._glossary_edit.setFocus()
 
     def _fit_height(self):
         """Resize to content height, clamped to the screen (issue #39)."""
@@ -328,7 +349,13 @@ class ControlPanel(QWidget):
         self._local_translation = LocalTranslationSettings(s.get(LOCAL_BACKEND) or {})
         self._local_translation.confirmation_checked.connect(self._local_confirmation_checked)
         self._local_translation.glossary_update_requested.connect(self._update_glossary)
+        # Keep the glossary accessible without switching translation backends.
+        glossary_section = self._local_translation._glossary_section
+        self._local_translation.layout().removeWidget(glossary_section)
+        layout.addWidget(glossary_section)
         layout.addWidget(self._local_translation)
+        self._asr_lang.currentIndexChanged.connect(self._update_flusher_languages)
+        self._update_flusher_languages()
 
         self._prompt_group = QGroupBox()
         prompt_layout = QVBoxLayout(self._prompt_group)
@@ -710,6 +737,12 @@ class ControlPanel(QWidget):
         if not self._reload_draft:
             self._subtitle_widget.update_settings(s)
 
+    def _update_flusher_languages(self):
+        self._local_translation.set_flusher_languages(
+            self._get_asr_lang_code(),
+            self._draft_settings["target_language"],
+        )
+
     def update_subtitle_target_language(self, lang):
         # Explicit Overlay/tray actions are already committed and may update
         # their matching draft field without publishing other pending changes.
@@ -717,6 +750,7 @@ class ControlPanel(QWidget):
         self._draft_baseline["target_language"] = lang
         if not self._reload_draft:
             self._subtitle_widget.set_target_language(lang)
+            self._update_flusher_languages()
 
     def sync_external_asr_language(self, code):
         self._draft_settings["asr_language"] = code
@@ -727,6 +761,7 @@ class ControlPanel(QWidget):
                 self._asr_lang.blockSignals(True)
                 self._asr_lang.setCurrentIndex(idx)
                 self._asr_lang.blockSignals(False)
+                self._update_flusher_languages()
 
     def sync_external_subtitle_click_through(self, checked):
         self._draft_settings.setdefault("subtitle_mode", {})["click_through"] = checked
@@ -934,7 +969,7 @@ class ControlPanel(QWidget):
 
     def _stage_reset_positions(self):
         self._reset_positions_pending = True
-        QMessageBox.information(self, self.windowTitle(), "Window positions will reset on Confirm.")
+        SilentMessageBox.information(self, self.windowTitle(), "Window positions will reset on Confirm.")
 
     def _confirm_settings(self):
         if self._confirmation_pending:
@@ -959,7 +994,7 @@ class ControlPanel(QWidget):
     def _update_glossary(self, path):
         """Stage a forced glossary refresh, including when the path is unchanged."""
         self._glossary_update_pending = True
-        QMessageBox.information(self, "Glossary update", "Glossary will be updated on Confirm.")
+        SilentMessageBox.information(self, "Glossary update", "Glossary will be updated on Confirm.")
 
     def _commit_confirmed_settings(self):
         self._collect_draft_settings()
@@ -982,12 +1017,12 @@ class ControlPanel(QWidget):
                 previous_glossary = glossary_output.read_bytes()
         except OSError as error:
             log.warning("Unable to snapshot glossary: %s", error)
-            QMessageBox.warning(self, self.windowTitle(), t("settings_save_failed"))
+            SilentMessageBox.warning(self, self.windowTitle(), t("settings_save_failed"))
             return
         glossary_error = prepare_glossary_settings(
             local, previous_local, output=glossary_output, force=self._glossary_update_pending)
         if glossary_error:
-            QMessageBox.warning(self, "Glossary error",
+            SilentMessageBox.warning(self, "Glossary error",
                                 f"{glossary_error}\nTranslation will continue without glossary.")
         if not _save_settings(proposed):
             try:
@@ -995,7 +1030,7 @@ class ControlPanel(QWidget):
                     _restore_glossary_file(previous_glossary, glossary_output)
             except OSError as error:
                 log.error("Unable to restore glossary after failed settings save: %s", error)
-            QMessageBox.warning(self, self.windowTitle(), t("settings_save_failed"))
+            SilentMessageBox.warning(self, self.windowTitle(), t("settings_save_failed"))
             return
 
         previous_model = self.get_active_model()

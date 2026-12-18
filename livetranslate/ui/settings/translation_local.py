@@ -18,7 +18,6 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QProgressBar,
     QPushButton,
     QSpinBox,
@@ -27,7 +26,9 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from livetranslate.i18n import t
+from livetranslate.ui.message_box import SilentMessageBox
+from livetranslate.i18n import t, DEFAULT_TARGET_LANGUAGE
+from livetranslate.translation.plamo.client import flusher_url
 from livetranslate.translation.plamo.glossary import glossary_path
 from livetranslate.paths import resolve_user_path
 from livetranslate.translation.local.config import (
@@ -109,13 +110,13 @@ class _DownloadDialog(QDialog):
 
     def _start(self):
         if not self._asset.sha256 and (self._directory / self._asset.filename).exists():
-            answer = QMessageBox.question(
+            answer = SilentMessageBox.question(
                 self, t("local_download"),
                 t("local_replace_model").format(filename=self._asset.filename),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
+                SilentMessageBox.StandardButton.Yes | SilentMessageBox.StandardButton.No,
+                SilentMessageBox.StandardButton.No,
             )
-            if answer != QMessageBox.StandardButton.Yes:
+            if answer != SilentMessageBox.StandardButton.Yes:
                 return
         self._cancel = Event()
         self._download_btn.setEnabled(False)
@@ -183,6 +184,8 @@ class LocalTranslationSettings(QGroupBox):
 
     def __init__(self, settings):
         super().__init__(t("group_llama_local"))
+        self._flusher_source_lang = "auto"
+        self._flusher_target_lang = DEFAULT_TARGET_LANGUAGE
         self._probe_process = None
         self._confirmation_downloads = None
         self._warned_builds = set()
@@ -203,7 +206,7 @@ class LocalTranslationSettings(QGroupBox):
         self._runtime_edit.editingFinished.connect(self._check_runtime)
 
         self._glossary_edit = QLineEdit(settings.get("glossary_path") or "")
-        self._glossary_edit.setPlaceholderText("Optional UTF-8 glossary.txt")
+        self._glossary_edit.setPlaceholderText("Optional UTF-8 glossary file")
         self._glossary_browse = QPushButton("Browse...")
         self._glossary_browse.clicked.connect(self._choose_glossary)
         self._glossary_open_folder = QPushButton(t("local_open_folder"))
@@ -212,6 +215,9 @@ class LocalTranslationSettings(QGroupBox):
         self._glossary_update = QPushButton("Update")
         self._glossary_update.setToolTip("Validate and regenerate the selected model glossary when Settings is confirmed.")
         self._glossary_update.clicked.connect(self._request_glossary_update)
+        self._glossary_open = QPushButton(t("glossary_open"))
+        self._glossary_open.setToolTip(t("glossary_open_hint"))
+        self._glossary_open.clicked.connect(self._open_glossary)
         self._glossary_edit.textChanged.connect(self._update_glossary_buttons)
         glossary_controls = QVBoxLayout()
         glossary_controls.addWidget(self._glossary_edit)
@@ -220,10 +226,13 @@ class LocalTranslationSettings(QGroupBox):
         glossary_row.addWidget(self._glossary_browse)
         glossary_row.addWidget(self._glossary_open_folder)
         glossary_row.addWidget(self._glossary_update)
+        glossary_row.addWidget(self._glossary_open)
         glossary_controls.addLayout(glossary_row)
-        glossary_form = QFormLayout()
-        glossary_form.addRow("Glossary path", glossary_controls)
-        layout.addLayout(glossary_form)
+        self._glossary_section = QWidget()
+        glossary_form = QFormLayout(self._glossary_section)
+        glossary_form.setContentsMargins(0, 0, 0, 0)
+        glossary_form.addRow(t("glossary_path_label"), glossary_controls)
+        layout.addWidget(self._glossary_section)
 
         form = QFormLayout()
         self._model_combo = QComboBox()
@@ -293,8 +302,41 @@ class LocalTranslationSettings(QGroupBox):
         self._no_prefill = QCheckBox()
         advanced.addRow("--no-prefill-assistant", self._no_prefill)
         self._cache_ram = self._int_field(advanced, "--cache-ram", -1, 2**31 - 1, settings.get("cache_ram", SERVER_DEFAULTS["cache_ram"]))
+        self._flusher_section = QWidget()
+        flusher_layout = QVBoxLayout(self._flusher_section)
+        flusher_layout.setContentsMargins(0, 8, 0, 0)
+        self._flusher_link = QLabel(
+            '<a href="https://github.com/ys-j/YoutubeLiveChatFlusher">YoutubeLiveChatFlusher</a>'
+        )
+        self._flusher_link.setOpenExternalLinks(True)
+        flusher_layout.addWidget(self._flusher_link)
+        flusher_layout.addWidget(QLabel("Recommended:--parallel>=3\nRequest Method: GET\nResponse Style: Google Translate"))
+        flusher_layout.addWidget(QLabel("Flusher URL"))
+        url_row = QHBoxLayout()
+        self._flusher_url = QLineEdit()
+        self._flusher_url.setReadOnly(True)
+        url_row.addWidget(self._flusher_url, 1)
+        copy_button = QPushButton(t("local_copy_link"))
+        copy_button.clicked.connect(lambda: QApplication.clipboard().setText(self._flusher_url.text()))
+        url_row.addWidget(copy_button)
+        flusher_layout.addLayout(url_row)
+        advanced.addRow(self._flusher_section)
+        self._port.valueChanged.connect(self._refresh_flusher_url)
+        self._refresh_flusher_url()
+
         self._load_model_options()
         self._model_combo.currentTextChanged.connect(self._change_model)
+
+    def set_flusher_languages(self, source_lang, target_lang):
+        self._flusher_source_lang = source_lang
+        self._flusher_target_lang = target_lang
+        self._refresh_flusher_url()
+
+    def _refresh_flusher_url(self):
+        self._flusher_section.setVisible(self._model in PLAMO_MODELS)
+        url = flusher_url(self._port.value(), self._flusher_source_lang, self._flusher_target_lang)
+        self._flusher_url.setText(url)
+        self._flusher_url.setCursorPosition(0)
 
     def _add_path(self, layout, label_key, value, default, button_key, download):
         label = QLabel(t(label_key))
@@ -364,7 +406,9 @@ class LocalTranslationSettings(QGroupBox):
         self._context_turns.setToolTip(t("context_turns_hint"))
 
     def _update_glossary_buttons(self):
-        self._glossary_open_folder.setEnabled(bool(self._glossary_edit.text().strip()))
+        has_path = bool(self._glossary_edit.text().strip())
+        self._glossary_open_folder.setEnabled(has_path)
+        self._glossary_open.setEnabled(has_path)
         self._glossary_update.setEnabled(True)
 
     def _open_glossary_folder(self):
@@ -379,20 +423,44 @@ class LocalTranslationSettings(QGroupBox):
             if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(directory))):
                 raise OSError(str(directory))
         except (OSError, RuntimeError, ValueError) as error:
-            QMessageBox.warning(self, t("local_open_folder"), t("local_open_failed").format(error=error))
+            SilentMessageBox.warning(self._glossary_section.window(), t("local_open_folder"),
+                                t("local_open_failed").format(error=error))
+
+    def _open_glossary(self):
+        value = self._glossary_edit.text().strip()
+        if not value:
+            return
+        try:
+            source = glossary_path(value).absolute()
+            if not source.is_file():
+                raise FileNotFoundError(str(source))
+            # Do not execute common program, script or shortcut file types
+            # through their shell association. Glossary parsing remains suffix-independent.
+            if source.suffix.lower() in {
+                ".exe", ".com", ".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".vbe",
+                ".js", ".jse", ".wsf", ".wsh", ".hta", ".msi", ".msp", ".msix",
+                ".appx", ".scr", ".cpl", ".lnk", ".url", ".reg", ".pif", ".py", ".pyw",
+            }:
+                raise ValueError(t("glossary_open_unsafe"))
+            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(source))):
+                raise OSError(t("glossary_open_no_association").format(path=source))
+        except (OSError, RuntimeError, ValueError) as error:
+            SilentMessageBox.warning(self._glossary_section.window(), t("glossary_open"),
+                                t("glossary_open_failed").format(error=error))
 
     def _request_glossary_update(self):
         self.glossary_update_requested.emit(self._glossary_edit.text().strip())
 
     def _choose_glossary(self):
         path, _ = QFileDialog.getOpenFileName(self, "Select glossary", self._glossary_edit.text(),
-                                             "Text files (*.txt);;All files (*)")
+                                             "All files (*)")
         if path:
             self._glossary_edit.setText(path)
 
     def _change_model(self, model):
         self._model_options[sampling_key(self._model)] = self._sampling_options()
         self._model = model
+        self._refresh_flusher_url()
         self._update_context_availability()
         self._load_model_options()
         self._check_model()
@@ -449,7 +517,7 @@ class LocalTranslationSettings(QGroupBox):
             self._complete_confirmation(False)
             return
         downloads.add(title)
-        QMessageBox.warning(self, t(title), light.toolTip())
+        SilentMessageBox.warning(self, t(title), light.toolTip())
         if self._confirmation_downloads is downloads:
             download()
         if self._confirmation_downloads is downloads:
@@ -555,7 +623,7 @@ class LocalTranslationSettings(QGroupBox):
             check = (self._runtime_edit.text().strip(), build)
             if self.isVisible() and check not in self._warned_builds:
                 self._warned_builds.add(check)
-                QMessageBox.warning(self, t("local_download_update"), warning)
+                SilentMessageBox.warning(self, t("local_download_update"), warning)
         else:
             self._set_light(self._runtime_light, "green", t("local_version_ok").format(build=build))
         self._continue_confirmation(build is not None)
@@ -576,7 +644,7 @@ class LocalTranslationSettings(QGroupBox):
             if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(directory))):
                 raise OSError(str(directory))
         except (OSError, RuntimeError, ValueError) as error:
-            QMessageBox.warning(self, t("local_open_folder"), t("local_open_failed").format(error=error))
+            SilentMessageBox.warning(self, t("local_open_folder"), t("local_open_failed").format(error=error))
 
     def _choose_runtime(self):
         chooser = QDialog(self)
@@ -609,7 +677,7 @@ class LocalTranslationSettings(QGroupBox):
         try:
             directory = self._directory(field)
         except (OSError, RuntimeError, ValueError) as error:
-            QMessageBox.warning(self, t("local_download"), t("local_download_failed").format(error=error))
+            SilentMessageBox.warning(self, t("local_download"), t("local_download_failed").format(error=error))
             return
         dialog = _DownloadDialog(self, asset, directory)
         try:

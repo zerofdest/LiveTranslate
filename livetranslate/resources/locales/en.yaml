@@ -316,3 +316,11 @@ subwin_anim_slide_down: "Slide Down"
 
 
 tray_menu_ui_lang: "UI Language / 言語 / 界面语言"
+tray_glossary: "Glossary"
+glossary_open: "Open"
+glossary_open_hint: "Open the source glossary with the system default application."
+glossary_open_failed: "Could not open the glossary file.\n{error}"
+glossary_path_label: "Glossary path (local)"
+glossary_open_unsafe: "Executable, script and shortcut files cannot be opened as a glossary."
+glossary_open_no_association: "No application could open this file. Check the system file association.\n{path}"
+export_replace_confirm: "Replace the existing file?\n{path}"

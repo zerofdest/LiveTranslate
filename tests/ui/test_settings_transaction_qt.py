@@ -51,6 +51,47 @@ class SettingsTransactionQtTests(unittest.TestCase):
         self.panel.show()
         self.qt.processEvents()
 
+    def test_glossary_shortcut_opens_source_without_switching_backend(self):
+        from livetranslate.ui.settings import translation_local
+
+        p = self.panel
+        local = p._local_translation
+        source = Path(self.temp.name) / "terms.md"
+        source.write_text("source,target", encoding="utf-8")
+        local._glossary_edit.setText(str(source))
+        backend = p._translation_backend.currentData()
+        before = p.get_settings()
+        p._tabs.setCurrentIndex(0)
+
+        with patch.object(translation_local, "QDesktopServices") as desktop:
+            desktop.openUrl.return_value = True
+            p.open_glossary()
+            self.qt.processEvents()
+            desktop.openUrl.assert_called_once()
+            self.assertEqual(Path(desktop.openUrl.call_args.args[0].toLocalFile()), source)
+
+        self.assertEqual(p._tabs.currentWidget(), p._translation_tab)
+        self.assertTrue(local._glossary_section.isVisible())
+        self.assertTrue(local._glossary_open.isVisible())
+        self.assertEqual(p._translation_backend.currentData(), backend)
+        self.assertEqual(p.get_settings(), before)
+        self.assertEqual(self.settings.read_text(), "{}")
+
+    def test_flusher_url_tracks_language_controls_and_draft_port(self):
+        p = self.panel
+        self.assertEqual(p._local_translation._flusher_url.text(),
+                         "http://127.0.0.1:9999/translate?q=$q&sl=auto&tl=zh-hans")
+        p._asr_lang.setCurrentIndex(p._asr_lang.findData("ja"))
+        p.update_subtitle_target_language("zh-hant")
+        p._local_translation._port.setValue(8123)
+        self.assertEqual(p._local_translation._flusher_url.text(),
+                         "http://127.0.0.1:8123/translate?q=$q&sl=ja&tl=zh-hant")
+        p.sync_external_asr_language("en")
+        self.assertEqual(p._local_translation._flusher_url.text(),
+                         "http://127.0.0.1:8123/translate?q=$q&sl=en&tl=zh-hant")
+        self.assertEqual(p.get_settings()["llama_cpp_local"]["port"], 9999)
+        self.assertEqual(self.settings.read_text(), "{}")
+
     def test_close_and_reopen_restores_all_tabs_without_writing(self):
         p = self.panel
         before = p.get_settings()

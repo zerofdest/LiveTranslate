@@ -10,8 +10,8 @@ from datetime import datetime
 import numpy as np
 from websockets.exceptions import InvalidURI
 from PyQt6.QtCore import QTimer
-from PyQt6.QtWidgets import QMessageBox
 
+from livetranslate.ui.message_box import SilentMessageBox
 from livetranslate.asr.crispasr import CrispASREngine, DEFAULT_CRISPASR_URL, SAMPLE_RATE
 from livetranslate.audio.capture import AudioCapture
 from livetranslate.translation.translator import Translator, RepetitionError
@@ -154,7 +154,7 @@ class LiveTranslateApp:
             log.warning(f"CrispASR configuration error: {error}")
             if self._asr is None and self._overlay:
                 self._overlay.update_asr_device(t("crispasr_disconnected"))
-            QMessageBox.warning(
+            SilentMessageBox.warning(
                 self._panel, t("error_title"), t("error_load_asr").format(error=error),
             )
 

@@ -11,10 +11,11 @@ import yaml
 from datetime import datetime
 
 
+from livetranslate.ui.message_box import SilentMessageBox
 from livetranslate.translation.local.config import LOCAL_BACKEND, local_model_config
 from livetranslate.pipeline.controller import LiveTranslateApp
 
-from PyQt6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QDialog, QMessageBox
+from PyQt6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QDialog
 from PyQt6.QtGui import (
     QAction,
     QActionGroup,
@@ -30,6 +31,7 @@ from PyQt6.QtCore import QTimer, Qt, QTranslator, QLibraryInfo
 from livetranslate.ui.overlay import SubtitleOverlay
 from livetranslate.ui.subtitle_window import SubtitleWindow
 from livetranslate.ui.log_window import LogWindow
+from livetranslate.ui.tray import WindowVisibilityAction, SilentTrayNotifications
 from livetranslate.ui.settings.panel import ControlPanel
 from livetranslate.config.settings import _load_saved_settings, _save_settings
 from livetranslate.paths import SETTINGS_FILE, LOG_DIR, DEFAULT_CONFIG_FILE, initialize_layout
@@ -154,12 +156,11 @@ def main():
     if not SETTINGS_FILE.exists():
         saved = {}
         _save_settings(saved)
-        info = QMessageBox(
-            QMessageBox.Icon.Information,
+        SilentMessageBox.information(
+            None,
             t("window_setup"),
             t("setup_crispasr_api_hint"),
         )
-        info.exec()
 
         dlg = ModelEditDialog(None, {
             "name": "hunyuan-mt-chimera-7b",
@@ -233,6 +234,7 @@ def main():
     tray = QSystemTrayIcon()
     tray.setToolTip(t("tray_tooltip"))
     tray.setIcon(_app_icon)
+    notifications = SilentTrayNotifications(tray)
 
     menu = QMenu()
 
@@ -282,10 +284,9 @@ def main():
             overlay_toggle_action.setText(t("tray_show_overlay"))
             if not _hide_notified[0]:
                 _hide_notified[0] = True
-                tray.showMessage(
+                notifications.show_message(
                     "LiveTranslate",
                     t("hide_tray_hint"),
-                    QSystemTrayIcon.MessageIcon.Information,
                     3000,
                 )
         else:
@@ -334,10 +335,9 @@ def main():
             subwin.raise_()
             if not _subwin_notified[0]:
                 _subwin_notified[0] = True
-                tray.showMessage(
+                notifications.show_message(
                     "LiveTranslate",
                     t("subwin_drag_hint"),
-                    QSystemTrayIcon.MessageIcon.Information,
                     3000,
                 )
         else:
@@ -411,27 +411,14 @@ def main():
     menu.addSeparator()
 
     # --- Show log / panel ---
-    log_action = QAction(t("tray_show_log"))
-    panel_action = QAction(t("tray_show_panel"))
+    log_action = WindowVisibilityAction(t("tray_show_log"), log_window, menu)
+    panel_action = WindowVisibilityAction(t("tray_show_panel"), panel, menu)
 
-    def on_toggle_log():
-        if log_window.isVisible():
-            log_window.hide()
-        else:
-            log_window.show()
-            log_window.raise_()
-
-    def on_toggle_panel():
-        if panel.isVisible():
-            panel.hide()
-        else:
-            panel.show()
-            panel.raise_()
-
-    log_action.triggered.connect(on_toggle_log)
-    panel_action.triggered.connect(on_toggle_panel)
     menu.addAction(panel_action)
     menu.addAction(log_action)
+    glossary_action = QAction(t("tray_glossary"), menu)
+    glossary_action.triggered.connect(panel.open_glossary)
+    menu.addAction(glossary_action)
 
     # UI language selection shares the control panel setting.
     ui_lang_menu = QMenu(t("tray_menu_ui_lang"))
@@ -670,7 +657,7 @@ def main():
                 restart_after_exit()
             except OSError as error:
                 log.error("Could not start the restart launcher: %s", error)
-                QMessageBox.warning(panel, panel.windowTitle(), t("settings_restart_failed"))
+                SilentMessageBox.warning(panel, panel.windowTitle(), t("settings_restart_failed"))
                 return
         shutdown(RESTART_EXIT_CODE if managed else 0)
 
@@ -679,7 +666,7 @@ def main():
     menu.addAction(quit_action)
 
     # --- Connect overlay signals ---
-    overlay.settings_requested.connect(on_toggle_panel)
+    overlay.settings_requested.connect(panel_action.toggle_window)
     overlay.target_language_changed.connect(live_trans._on_target_language_changed)
 
     overlay.source_language_changed.connect(_on_tray_asr_lang)
@@ -695,11 +682,11 @@ def main():
     tray.show()
 
     def _on_memory_warning(rss_mb: float):
-        tray.showMessage(
+        notifications.show_message(
             "LiveTranslate",
             t("mem_warning_msg").format(rss=int(rss_mb)),
-            QSystemTrayIcon.MessageIcon.Warning,
             10000,
+            warning=True,
         )
 
     live_trans.set_memory_warning_callback(_on_memory_warning)

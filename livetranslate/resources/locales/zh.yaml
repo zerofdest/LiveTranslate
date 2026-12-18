@@ -316,3 +316,11 @@ subwin_anim_slide_down: "从上滑入"
 
 
 tray_menu_ui_lang: "界面语言 / Language / 言語"
+tray_glossary: "术语表"
+glossary_open: "打开"
+glossary_open_hint: "使用系统默认应用打开原始术语表。"
+glossary_open_failed: "无法打开术语表文件。\n{error}"
+glossary_path_label: "术语表路径（本地）"
+glossary_open_unsafe: "不能将可执行文件、脚本或快捷方式作为术语表打开。"
+glossary_open_no_association: "无法通过系统应用打开该文件。请检查文件关联。\n{path}"
+export_replace_confirm: "替换现有文件？\n{path}"

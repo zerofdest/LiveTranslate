@@ -17,7 +17,6 @@ from PyQt6.QtWidgets import (
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
-    QMessageBox,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -28,6 +27,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from livetranslate.ui.message_box import SilentMessageBox
 from livetranslate.ui.dialogs import available_screen_height, make_scroll_area
 from livetranslate.i18n import (
     t, DEFAULT_TARGET_LANGUAGE, target_languages_for_model, target_language_selection,
@@ -542,11 +542,11 @@ class SubtitleSettingsWidget(QWidget):
         layout.addWidget(lines_group)
 
     def _on_reset(self):
-        ret = QMessageBox.question(
+        ret = SilentMessageBox.question(
             self, t("subwin_reset"), t("subwin_reset_confirm"),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            SilentMessageBox.StandardButton.Yes | SilentMessageBox.StandardButton.No,
         )
-        if ret == QMessageBox.StandardButton.Yes:
+        if ret == SilentMessageBox.StandardButton.Yes:
             # Visibility and position are managed by the main window, not this reset.
             state = {key: self._settings[key] for key in ("enabled", "window_x", "window_y")
                      if key in self._settings}

@@ -82,6 +82,20 @@ class GatewayTests(unittest.TestCase):
     def request(self, gateway, q="ぶいすぽ", sl="ja", tl="zh-TW"):
         return plamo_client.request_google(f"http://127.0.0.1:{gateway.server_port}/translate", q, sl, tl, 3)
 
+    def test_flusher_url_and_get_response(self):
+        from urllib.parse import quote
+        from urllib.request import urlopen
+
+        self.assertEqual(plamo_client.flusher_url(9999, "auto", "zh-hant"),
+                         "http://127.0.0.1:9999/translate?q=$q&sl=auto&tl=zh-hant")
+        self.config(glossary=False)
+        with serving(self.backend()) as backend, serving(self.gateway(backend)) as gateway:
+            url = plamo_client.flusher_url(gateway.server_port, "ja", "zh-hant")
+            with urlopen(url.replace("$q", quote("日本 & +", safe="")), timeout=3) as response:
+                result = json.load(response)
+            self.assertEqual(result["sentences"], [{"trans": "Translated"}])
+            self.assertEqual(result["src"], "ja")
+
     def test_history_last_line_count_duplicate_and_zero(self):
         for text in ["one", "two", "three", "three"]:
             plamo_history.record_source(text, 2, self.history)

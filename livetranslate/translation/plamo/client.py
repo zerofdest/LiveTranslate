@@ -34,6 +34,11 @@ def _request(host, port, path, body, content_type, timeout):
         connection.close()
 
 
+def flusher_url(port, source_lang, target_lang):
+    """Build a YoutubeLiveChatFlusher URL with its literal substitution token."""
+    return f"http://127.0.0.1:{port}/translate?q=$q&sl={source_lang}&tl={target_lang}"
+
+
 def request_google(url, text, source_lang, target_lang, timeout):
     parts = urllib.parse.urlsplit(url)
     if parts.scheme != "http" or not parts.hostname:

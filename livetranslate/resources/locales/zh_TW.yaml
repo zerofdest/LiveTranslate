@@ -316,3 +316,11 @@ subwin_anim_slide_down: "從上滑入"
 
 
 tray_menu_ui_lang: "介面語言 / UI Language / 表示言語"
+tray_glossary: "詞彙表"
+glossary_open: "開啟"
+glossary_open_hint: "使用系統預設應用程式開啟原始詞彙表。"
+glossary_open_failed: "無法開啟詞彙表檔案。\n{error}"
+glossary_path_label: "詞彙表路徑（本機）"
+glossary_open_unsafe: "無法將執行檔、指令碼或捷徑當作詞彙表開啟。"
+glossary_open_no_association: "無法透過系統應用程式開啟此檔案。請檢查檔案關聯。\n{path}"
+export_replace_confirm: "取代現有檔案？\n{path}"

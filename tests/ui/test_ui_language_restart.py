@@ -63,7 +63,7 @@ class SettingsTransactionTests(unittest.TestCase):
             "LOCAL_BACKEND": LOCAL_BACKEND, "OPENAI_PROFILE": "openai_compatible",
             "target_language_selection": lambda lang, model: lang,
             "_save_settings": save, "prepare_glossary_settings": prepare,
-            "QMessageBox": SimpleNamespace(warning=self.warning, information=self.information),
+            "SilentMessageBox": SimpleNamespace(warning=self.warning, information=self.information),
             "t": lambda key: key, "log": logging.getLogger(__name__),
         }
         exec(compile(ast.fix_missing_locations(ast.Module(

@@ -1,10 +1,12 @@
 import ctypes
+from pathlib import Path
 
+from livetranslate.ui.message_box import SilentMessageBox
 from livetranslate.i18n import t
 from PyQt6.QtCore import QPoint, QPropertyAnimation, QEasingCurve, QSize, Qt, QTimer, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QCursor
 from PyQt6.QtWidgets import (
-    QApplication, QFileDialog, QHBoxLayout, QMessageBox,
+    QApplication, QFileDialog, QHBoxLayout,
     QScrollArea, QSizeGrip, QVBoxLayout, QWidget,
 )
 
@@ -346,20 +348,44 @@ class SubtitleOverlay(QWidget):
         mode: "original" | "translation" | "both"
         """
         if not self._messages:
-            QMessageBox.information(parent or self, "LiveTranslate", t("export_empty"))
+            SilentMessageBox.information(parent or self, "LiveTranslate", t("export_empty"))
             return
 
         from datetime import datetime
         suffix = {"original": "original", "translation": "translation", "both": "all"}.get(mode, "all")
         default_name = f"livetrans_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{suffix}.txt"
-        path, _ = QFileDialog.getSaveFileName(
-            parent or self,
-            t("export_dialog_title"),
-            default_name,
-            t("export_filter"),
-        )
-        if not path:
-            return
+        # The native overwrite confirmation can also play a system sound.
+        # Keep explicit confirmation, but use our silent dialog instead.
+        while True:
+            path, _ = QFileDialog.getSaveFileName(
+                parent or self,
+                t("export_dialog_title"),
+                default_name,
+                t("export_filter"),
+                options=QFileDialog.Option.DontConfirmOverwrite,
+            )
+            if not path:
+                return
+            target = Path(path)
+            try:
+                exists = target.exists() or target.is_symlink()
+            except OSError as error:
+                SilentMessageBox.critical(
+                    parent or self, "LiveTranslate", t("export_failed").format(error=str(error)),
+                )
+                return
+            if not exists:
+                break
+            answer = SilentMessageBox.question(
+                parent or self,
+                t("export_dialog_title"),
+                t("export_replace_confirm").format(path=path),
+                SilentMessageBox.StandardButton.Yes | SilentMessageBox.StandardButton.No,
+                SilentMessageBox.StandardButton.No,
+            )
+            if answer == SilentMessageBox.StandardButton.Yes:
+                break
+            default_name = path
 
         lines = []
         for msg_id in sorted(self._messages.keys()):
@@ -382,7 +408,7 @@ class SubtitleOverlay(QWidget):
             with open(path, "w", encoding="utf-8") as f:
                 f.write("\n".join(lines).rstrip() + "\n")
         except OSError as e:
-            QMessageBox.critical(
+            SilentMessageBox.critical(
                 parent or self,
                 "LiveTranslate",
                 t("export_failed").format(error=str(e)),
