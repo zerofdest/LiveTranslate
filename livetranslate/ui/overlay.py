@@ -37,8 +37,6 @@ class SubtitleOverlay(QWidget):
     target_language_changed = pyqtSignal(str)
     source_language_changed = pyqtSignal(str)
     model_switch_requested = pyqtSignal(int)
-    start_requested = pyqtSignal()
-    stop_requested = pyqtSignal()
     hide_requested = pyqtSignal()
     quit_requested = pyqtSignal()
     subtitle_toggled = pyqtSignal()
@@ -111,8 +109,6 @@ class SubtitleOverlay(QWidget):
         self._handle.target_language_changed.connect(self.target_language_changed.emit)
         self._handle.source_language_changed.connect(self.source_language_changed.emit)
         self._handle.model_changed.connect(self.model_switch_requested.emit)
-        self._handle.start_clicked.connect(self.start_requested.emit)
-        self._handle.stop_clicked.connect(self.stop_requested.emit)
         self._handle.hide_clicked.connect(self.hide_requested.emit)
         self._handle.clear_clicked.connect(self._on_clear)
         self._handle.quit_clicked.connect(self.quit_requested.emit)
@@ -182,9 +178,6 @@ class SubtitleOverlay(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._schedule_pos_save()
-
-    def set_running(self, running: bool):
-        self._handle.set_running(running)
 
     def _set_topmost(self, enabled: bool):
         flags = self.windowFlags()

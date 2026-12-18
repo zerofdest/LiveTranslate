@@ -10,6 +10,7 @@ from openai import OpenAI
 from livetranslate.translation.plamo.client import request_google
 from livetranslate.translation.plamo.history import record_source
 from livetranslate.translation.hymt import diagnostics as hymt_diagnostics
+from livetranslate.translation.glossary import get_glossary_index
 from livetranslate.translation.hymt.prompt import build_prompt as build_hymt_prompt, sanitize as sanitize_hymt
 
 log = logging.getLogger("LiveTranslate.TL")
@@ -160,6 +161,7 @@ class Translator:
         thinking_style=DIRECT_TRANSLATOR_THINKING_STYLE,
         prompt_profile=OPENAI_PROFILE,
         glossary_file=None,
+        glossary_revision=None,
     ):
         self._client = (None if prompt_profile == PLAMO_PROFILE else
                         make_openai_client(api_base, api_key, proxy, timeout=timeout))
@@ -189,7 +191,8 @@ class Translator:
         if self._extra_body:
             log.info(f"Translator extra_body keys: {sorted(self._extra_body)}")
         self._prompt_profile = prompt_profile
-        self._glossary_file = glossary_file
+        self._glossary_index = (get_glossary_index(glossary_file, glossary_revision)
+                                if prompt_profile == HYMT_PROFILE else None)
         self._system_prompt_template = (
             PROMPT_DEFAULTS[prompt_profile] if system_prompt is None else system_prompt
         )
@@ -253,7 +256,7 @@ class Translator:
         t._overrides = dict(self._overrides)
         t._extra_body = dict(self._extra_body)
         t._prompt_profile = self._prompt_profile
-        t._glossary_file = self._glossary_file
+        t._glossary_index = self._glossary_index
         t._system_prompt_template = self._system_prompt_template
         t._context_turns = self._context_turns if self.uses_hymt_raw else 0
         t._history = (list(self._history if source_history is None else source_history)
@@ -320,7 +323,7 @@ class Translator:
         )
         if self._prompt_profile == HYMT_PROFILE:
             kwargs["prompt"] = build_hymt_prompt(text, system_prompt,
-                background_text=self._recent_source_context(), glossary_file=self._glossary_file)
+                background_text=self._recent_source_context(), glossary_index=self._glossary_index)
         else:
             kwargs["messages"] = self._build_messages(system_prompt, text)
         if _rejects_temperature(self._api_base, self._model, self._thinking_style):

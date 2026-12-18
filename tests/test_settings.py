@@ -1,0 +1,482 @@
+"""Commit/cancel/restart behavior through real settings panels and service."""
+from copy import deepcopy
+import json
+import logging
+from unittest.mock import Mock
+
+import pytest
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication
+
+from livetranslate.config import settings as store
+from livetranslate import app as gui
+from livetranslate.i18n import t, get_lang, set_lang
+from livetranslate.pipeline import controller
+from livetranslate.audio import capture
+from livetranslate.config.defaults import STARTUP_CONFIG, DEFAULT_TARGET_LANGUAGE
+from livetranslate.config.service import SettingsService
+from livetranslate.asr.local_settings import CRISPASR_SETTINGS
+from livetranslate.translation.local.config import LOCAL_BACKEND
+from livetranslate.translation.local.catalog import PLAMO_8B_MODEL, HYMT_18B_MODELS
+from livetranslate.translation.glossary import GlossaryIndex
+
+@pytest.fixture
+def service(tmp_path, monkeypatch):
+    model = {"name": "API", "model": "api", "api_base": "http://localhost/v1", "api_key": "none"}
+    saved = {"models": [model, {**model, "name": "PLaMo", "model": "plamo-3-translate-8b"}],
+             "active_model": 0, "target_language": "fa", "asr_language": "auto",
+             "subtitle_mode": {"window_x": 10, "window_y": 20, "enabled": False, "click_through": False}}
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps(saved))
+    svc = SettingsService(deepcopy(STARTUP_CONFIG), saved, path=path,
+                          glossary_path=tmp_path / "glossary_index.json")
+    svc.initialize_effective(svc.snapshot())
+    writes = Mock(wraps=store.atomic_text)
+    monkeypatch.setattr(store, "atomic_text", writes)
+    return svc, path, writes
+
+
+def test_model_and_language_fallback_commit_in_one_write(service):
+    svc, path, writes = service
+    events = []
+    svc.committed.connect(lambda old, new, origin: events.append(("commit", new)))
+    svc.settings_changed.connect(lambda new: events.append(("runtime", new)))
+    svc.model_changed.connect(lambda model: events.append(("model", model)))
+    assert svc.commit_changes({"active_model": 1})
+    writes.assert_called_once()
+    saved = json.loads(path.read_text())
+    assert saved["active_model"] == 1
+    assert saved["target_language"] == DEFAULT_TARGET_LANGUAGE
+    assert svc.snapshot() == saved
+    assert [event[0] for event in events] == ["commit", "model", "runtime"]
+    assert events[0][1] == events[2][1] == saved
+    assert svc.commit_changes({"active_model": 1})
+    writes.assert_called_once()
+    assert len(events) == 3
+
+
+def test_failed_save_does_not_publish_or_mutate(service):
+    svc, path, writes = service
+    before, disk = svc.snapshot(), path.read_bytes()
+    changed, runtime, model, restart = Mock(), Mock(), Mock(), Mock()
+    svc.committed.connect(changed)
+    svc.settings_changed.connect(runtime)
+    svc.model_changed.connect(model)
+    svc.restart_requested.connect(restart)
+    writes.side_effect = PermissionError("read-only")
+    assert not svc.commit_changes({"target_language": "ja", "active_model": 1, "ui_lang": "ja"})
+    assert svc.snapshot() == before
+    assert path.read_bytes() == disk
+    writes.assert_called_once()
+    for signal in (changed, runtime, model, restart):
+        signal.assert_not_called()
+
+
+def test_nested_patch_and_draft_merge_without_runtime_churn(service):
+    svc, path, writes = service
+    runtime, model = Mock(), Mock()
+    svc.settings_changed.connect(runtime)
+    svc.model_changed.connect(model)
+    baseline = svc.snapshot()
+    draft = deepcopy(baseline)
+    draft["subtitle_mode"]["click_through"] = True
+    assert svc.commit_changes({"subtitle_mode": {"window_x": 500}})
+    assert svc.commit_changes({"subtitle_mode": {"enabled": True}})
+    assert svc.commit_changes(draft, baseline=baseline, origin="panel",
+                              extra_changes={"overlay_x": 123})
+    saved = json.loads(path.read_text())
+    assert saved["subtitle_mode"] == {"window_x": 500, "window_y": 20,
+                                      "enabled": True, "click_through": True}
+    assert saved["overlay_x"] == 123
+    assert writes.call_count == 3
+    runtime.assert_not_called()
+    model.assert_not_called()
+
+
+def test_invalid_settings_never_reach_persistence(service):
+    svc, path, writes = service
+    before = svc.snapshot()
+    assert not svc.commit_changes({"active_model": 99})
+    assert not svc.commit_changes({CRISPASR_SETTINGS: {"vad_threshold": .2, "neg_threshold": .7}})
+    assert not svc.commit_changes({"subtitle_mode": {"enabled": "true"}})
+    assert svc.snapshot() == before
+    writes.assert_not_called()
+
+
+@pytest.fixture
+def transaction(qt, tmp_path, monkeypatch):
+    from livetranslate.ui.settings import panel as module
+    from livetranslate.audio import capture
+    from livetranslate.config import settings as store
+    from livetranslate.ui.settings.crispasr_local import CrispASRLocalSettings
+    from livetranslate.ui.settings.translation_local import LocalTranslationSettings
+
+    path = tmp_path / "settings.json"
+    path.write_text("{}")
+    monkeypatch.setattr(store, "SETTINGS_FILE", path)
+    from livetranslate.config import service
+    monkeypatch.setattr(service, "GLOSSARY_INDEX_FILE", tmp_path / "glossary_index.json")
+    monkeypatch.setattr(capture, "list_input_devices", lambda: [])
+    monkeypatch.setattr(capture, "list_output_devices", lambda: [])
+    monkeypatch.setattr(CrispASRLocalSettings, "check_for_confirmation",
+                        lambda self: self.confirmation_checked.emit(True))
+    monkeypatch.setattr(LocalTranslationSettings, "check_for_confirmation",
+                        lambda self: self.confirmation_checked.emit(True))
+    monkeypatch.setattr(module.SilentMessageBox, "warning", Mock())
+    monkeypatch.setattr(module.SilentMessageBox, "information", Mock())
+    panels = []
+
+    def make(**saved):
+        p = module.ControlPanel(deepcopy(STARTUP_CONFIG), saved_settings=saved)
+        panels.append(p)
+        p.show()
+        qt.processEvents()
+        restart, applied = Mock(), Mock()
+        p.settings_service.restart_requested.connect(restart)
+        p.settings_service.settings_changed.connect(applied)
+        return p, restart, applied, path
+
+    yield make
+    for p in panels:
+        p.close()
+        p.deleteLater()
+    qt.processEvents()
+
+
+def test_cancel_pending_validation_cannot_commit(transaction, monkeypatch):
+    p, restart, applied, path = transaction(translation_backend=LOCAL_BACKEND)
+    probe = Mock()
+    monkeypatch.setattr(p._local_translation, "check_for_confirmation", probe)
+    p._local_translation._model_combo.setCurrentText(PLAMO_8B_MODEL)
+    p._confirm_settings()
+    probe.assert_called_once()
+    p.close()
+    p._local_confirmation_checked(True)
+    assert path.read_text() == "{}"
+    restart.assert_not_called()
+    applied.assert_not_called()
+
+
+def test_glossary_refresh_and_rollback(transaction, tmp_path, monkeypatch):
+    p, restart, applied, path = transaction(translation_backend=LOCAL_BACKEND)
+    source = tmp_path / "terms.txt"
+    source.write_text("a,b\n")
+    p._local_translation._glossary_edit.setText(str(source))
+    p._update_glossary(str(source))
+    output = tmp_path / "glossary_index.json"
+    assert not output.exists()
+    p._confirm_settings()
+    first = json.loads(path.read_text())
+    assert GlossaryIndex.load(output, first[LOCAL_BACKEND]["glossary_revision"]).match("a") == [{"source":"a","target":"b"}]
+    original_index = output.read_bytes()
+    p.show()
+    source.write_text("a,c\n")
+    p._update_glossary(str(source))
+    assert output.read_bytes() == original_index
+    with monkeypatch.context() as m:
+        m.setattr("livetranslate.config.settings._save_settings", Mock(return_value=False))
+        p._confirm_settings()
+        assert output.read_bytes() == original_index
+        assert json.loads(path.read_text()) == first
+    p._confirm_settings()
+    second = json.loads(path.read_text())
+    assert GlossaryIndex.load(output, second[LOCAL_BACKEND]["glossary_revision"]).match("a") == [{"source":"a","target":"c"}]
+    assert first[LOCAL_BACKEND]["glossary_revision"] != second[LOCAL_BACKEND]["glossary_revision"]
+    restart.assert_not_called()
+
+
+def test_switch_model_keeps_shared_index_even_on_failed_commit(transaction, tmp_path, monkeypatch):
+    p, restart, applied, path = transaction(translation_backend=LOCAL_BACKEND)
+    source = tmp_path / "terms.txt"
+    source.write_text("a,b\n")
+    p._local_translation._glossary_edit.setText(str(source))
+    p._confirm_settings()
+    before = json.loads(path.read_text())
+    p.show()
+    output = tmp_path / "glossary_index.json"
+    original_index = output.read_bytes()
+    source.write_text("a,c\n")
+    p._local_translation._model_combo.setCurrentText(HYMT_18B_MODELS[0])
+    with monkeypatch.context() as m:
+        m.setattr("livetranslate.config.settings._save_settings", Mock(return_value=False))
+        p._confirm_settings()
+        assert output.read_bytes() == original_index
+        assert json.loads(path.read_text()) == before
+        restart.assert_not_called()
+    p._confirm_settings()
+    assert output.read_bytes() == original_index
+    assert json.loads(path.read_text())[LOCAL_BACKEND]["glossary_revision"] == before[LOCAL_BACKEND]["glossary_revision"]
+    assert json.loads(path.read_text())[LOCAL_BACKEND]["model"] == HYMT_18B_MODELS[0]
+    restart.assert_called_once()
+
+
+def test_drafts_cancel_and_confirm_without_restarting(transaction, qt):
+    p, restart, applied, path = transaction()
+    before = p.get_settings()
+    p._timeout_spin.setValue(p._timeout_spin.value() + 1)
+    p._prompt_edit.setPlainText("Unsaved prompt")
+    p._crispasr_local._max_speech.setValue(6.5)
+    QTest.qWait(700)
+    assert p.get_settings() == before
+    assert path.read_text() == "{}"
+    applied.assert_not_called()
+    p.close()
+    p.show()
+    qt.processEvents()
+    p._collect_draft_settings()
+    assert p._draft_settings == before
+
+    p._asr_lang.setCurrentIndex(p._asr_lang.findData("en"))
+    p._crispasr_local._max_speech.setValue(6.5)
+    p._prompt_edit.setPlainText("Confirmed prompt")
+    p._confirm_settings()
+    saved = json.loads(path.read_text())
+    assert saved["asr_language"] == "en"
+    assert saved[CRISPASR_SETTINGS]["max_speech"] == 6.5
+    assert saved["translation_prompts"]["openai_compatible"] == "Confirmed prompt"
+    restart.assert_not_called()
+    applied.assert_called_once()
+    p.show()
+    qt.processEvents()
+    assert p._crispasr_local._max_speech.value() == 6.5
+    p._crispasr_local._asr_combo.setCurrentText("haas-ja-v1.0")
+    p._confirm_settings()
+    assert json.loads(path.read_text())[CRISPASR_SETTINGS]["asr_model"] == "haas-ja-v1.0"
+    restart.assert_called_once()
+    applied.assert_called_once()
+
+
+def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkeypatch):
+    path = tmp_path / "settings.json"
+    model = {"name": "API", "model": "api", "api_base": "http://localhost/v1", "api_key": "none"}
+    path.write_text(json.dumps({"models": [model, {**model, "name": "PLaMo", "model": "plamo-3-translate-8b"}],
+                               "active_model": 0, "target_language": "fa", "ui_lang": "en"}))
+    monkeypatch.setattr(gui, "SETTINGS_FILE", path)
+    monkeypatch.setattr(store, "SETTINGS_FILE", path)
+    monkeypatch.setattr(gui, "initialize_layout", Mock())
+    monkeypatch.setattr(gui, "setup_logging", Mock())
+    monkeypatch.setattr(gui.signal, "signal", Mock())
+    monkeypatch.setattr(gui.SilentMessageBox, "warning", Mock())
+    monkeypatch.setattr(gui, "SilentTrayNotifications", Mock())
+    monkeypatch.setattr(capture, "list_input_devices", lambda: [])
+    monkeypatch.setattr(capture, "list_output_devices", lambda: [])
+    monkeypatch.setattr(controller, "AudioCapture", Mock())
+    monkeypatch.setattr(controller, "TranscriptWriter", Mock())
+    monkeypatch.setattr(controller, "Translator", Mock())
+    monkeypatch.setattr(controller.LiveTranslateApp, "_configure_crispasr", Mock())
+    monkeypatch.setattr(controller.LiveTranslateApp, "start", Mock())
+    monkeypatch.setattr(controller.LiveTranslateApp, "stop", Mock())
+
+    widgets = {}
+    for name in ("ControlPanel", "SubtitleOverlay", "SubtitleWindow", "QSystemTrayIcon", "LogWindow"):
+        factory = getattr(gui, name)
+        def build(*args, _name=name, _factory=factory, **kwargs):
+            obj = _factory(*args, **kwargs)
+            widgets[_name] = obj
+            return obj
+        monkeypatch.setattr(gui, name, build)
+    monkeypatch.setattr(gui, "QApplication", Mock(wraps=QApplication, return_value=qt))
+    writes = Mock(wraps=store.atomic_text)
+    monkeypatch.setattr(store, "atomic_text", writes)
+    old_handlers = list(logging.getLogger().handlers)
+    old_lang = get_lang()
+    retained_menus = []
+
+    def exercise():
+        QTest.qWait(150)
+        panel = widgets["ControlPanel"]
+        overlay = widgets["SubtitleOverlay"]
+        subtitle = widgets["SubtitleWindow"]
+        menu = widgets["QSystemTrayIcon"].contextMenu()
+        retained_menus.append(menu)
+        handle = overlay._handle
+        service = panel.settings_service
+        asr = controller.LiveTranslateApp._configure_crispasr
+        asr.assert_called_once()
+        writes.reset_mock()
+
+        handle._model_combo.setCurrentIndex(1)
+        writes.assert_called_once()
+        assert service.snapshot()["active_model"] == 1
+        assert handle._target_lang.currentData() == service.snapshot()["target_language"] == "en"
+
+        writes.reset_mock()
+        target_menu = next(action.menu() for action in menu.actions()
+                           if action.text() == t("tray_menu_target_lang"))
+        ja = next(action for action in target_menu.actions() if action.text().startswith("ja - "))
+        ja.trigger()
+        writes.assert_called_once()
+        assert handle._target_lang.currentData() == json.loads(path.read_text())["target_language"] == "ja"
+
+        writes.reset_mock()
+        show_subtitle = next(a for a in menu.actions() if a.text() == t("subwin_show"))
+        show_subtitle.trigger()
+        writes.assert_called_once()
+        assert subtitle.isVisible()
+
+        before = service.snapshot()
+        writes.reset_mock()
+        writes.side_effect = OSError("read-only")
+        handle._model_combo.setCurrentIndex(0)
+        writes.assert_called_once()
+        assert handle._model_combo.currentIndex() == 1
+        assert handle._target_lang.currentData() == "ja"
+        assert service.snapshot() == before == json.loads(path.read_text())
+        asr.assert_called_once()
+        return 0
+
+    monkeypatch.setattr(qt, "exec", exercise)
+    try:
+        with pytest.raises(SystemExit) as result:
+            gui.main()
+        assert result.value.code == 0
+    finally:
+        for menu in retained_menus:
+            for action in menu.actions():
+                if isinstance(action, gui.WindowVisibilityAction):
+                    action._window.removeEventFilter(action)
+        for name, widget in widgets.items():
+            widget.blockSignals(True)
+            if name == "QSystemTrayIcon":
+                widget.hide()
+            else:
+                if name == "SubtitleOverlay":
+                    widget._pos_save_timer.stop()
+                widget.close()
+        for handler in logging.getLogger().handlers[:]:
+            if handler not in old_handlers:
+                logging.getLogger().removeHandler(handler)
+        set_lang(old_lang)
+
+
+@pytest.mark.parametrize("engine", ["crispasr", "llama"])
+def test_runtime_confirmation_downloads_rechecks_and_cancels(qt, tmp_path, monkeypatch, engine):
+    """Confirm must not accept missing assets, loop downloads or consume a stale probe."""
+    import sys
+    from PyQt6.QtCore import QProcess
+    from PyQt6.QtTest import QSignalSpy
+    from livetranslate.asr.local_settings import (
+        ASR_MODELS, VAD_MODELS, CRISPASR_EXECUTABLE, CRISPASR_VERSION,
+    )
+    from livetranslate.translation.local.catalog import LLAMA_EXECUTABLE, MIN_LLAMA_BUILD
+    from livetranslate.translation.local.config import LLAMA_SERVER_EXECUTABLE
+    from livetranslate.ui.settings.crispasr_local import CrispASRLocalSettings
+    from livetranslate.ui.settings.translation_local import LocalTranslationSettings
+    from livetranslate.ui.settings import runtime_validation
+
+    runtime = tmp_path / "runtime"
+    models = tmp_path / "models"
+    runtime.mkdir()
+    models.mkdir()
+    if engine == "crispasr":
+        executable = CRISPASR_EXECUTABLE
+        version = ".".join(map(str, CRISPASR_VERSION))
+        good_output, old_output = f"version: {version}", "version: 0.0.1"
+        widget = CrispASRLocalSettings({"crispasr_path": str(runtime),
+                                        "model_path": str(models), "vad_model_path": str(models)})
+        filenames = (ASR_MODELS[widget._asr_combo.currentText()].filename,
+                     VAD_MODELS[widget._vad_combo.currentText()].filename)
+        model_actions = ("_download_asr", "_download_vad")
+        missing_key = "crispasr_missing"
+    else:
+        executable = LLAMA_EXECUTABLE
+        good_output, old_output = f"build {MIN_LLAMA_BUILD}", f"build {MIN_LLAMA_BUILD - 1}"
+        widget = LocalTranslationSettings({"llama_path": str(runtime), "model_path": str(models)})
+        filenames = (widget.selected_model(),)
+        model_actions = ("_download_model",)
+        # CLI exists but companion server is missing.
+        (runtime / executable).touch()
+        missing_key = "local_llama_server_missing"
+
+    output = good_output
+    delay = 0
+    probes = []
+
+    class VersionProcess(QProcess):
+        def start(self, program, arguments):
+            assert program == str(runtime / executable)
+            assert arguments == ["--version"]
+            probes.append(program)
+            # Real Qt process/event lifecycle, without native Windows binaries.
+            super().start(sys.executable, ["-c",
+                f"import time; time.sleep({delay}); print({output!r})"])
+
+    monkeypatch.setattr(runtime_validation, "QProcess", VersionProcess)
+    warning = Mock()
+    monkeypatch.setattr(runtime_validation.SilentMessageBox, "warning", warning)
+    checked = QSignalSpy(widget.confirmation_checked)
+    calls = []
+
+    def install_runtime():
+        calls.append("runtime")
+        (runtime / executable).touch()
+        if engine == "llama":
+            (runtime / LLAMA_SERVER_EXECUTABLE).touch()
+
+    def install_model(filename):
+        calls.append(filename)
+        (models / filename).touch()
+
+    def confirm(expected):
+        count = len(checked)
+        widget.check_for_confirmation()
+        if len(checked) == count:
+            assert checked.wait(5000)
+        assert len(checked) == count + 1 and checked[-1] == [expected]
+
+    try:
+        # A canceled download is attempted only once, even on synchronous
+        # path failure. Missing files must not start the process.
+        monkeypatch.setattr(widget, "_choose_runtime", Mock())
+        confirm(False)
+        widget._choose_runtime.assert_called_once()
+        assert not probes
+        assert widget._runtime_light.toolTip() == t(missing_key)
+
+        # Cancel from inside the warning's nested event loop: no download or
+        # revalidation may proceed after the confirmation is canceled.
+        widget._choose_runtime.reset_mock()
+        warning.side_effect = lambda *_: widget.cancel_confirmation()
+        confirm(False)
+        widget._choose_runtime.assert_not_called()
+        warning.side_effect = None
+
+        # Each missing target is downloaded and validated again. ASR and VAD
+        # have the same dialog title but must be handled independently.
+        monkeypatch.setattr(widget, "_choose_runtime", install_runtime)
+        for action, filename in zip(model_actions, filenames):
+            monkeypatch.setattr(widget, action, lambda filename=filename: install_model(filename))
+        confirm(True)
+        assert calls == ["runtime", *filenames]
+        assert all((models / name).exists() for name in filenames)
+        assert len(probes) == 1 + len(filenames)
+
+        # Engine-specific version policy remains unchanged.
+        output = old_output
+        monkeypatch.setattr(widget, "_choose_runtime", Mock())
+        confirm(engine == "llama")
+        if engine == "crispasr":
+            widget._choose_runtime.assert_called_once()
+        else:
+            widget._choose_runtime.assert_not_called()
+
+        # Timeout must resolve Confirm rather than leave a process pending.
+        output, delay = good_output, 2
+        monkeypatch.setattr(runtime_validation, "PROBE_TIMEOUT_MS", 50)
+        confirm(False)
+        assert not widget._confirmation_active
+
+        # Cancellation while the process is active must not later allow Confirm.
+        monkeypatch.setattr(runtime_validation, "PROBE_TIMEOUT_MS", 5000)
+        count = len(checked)
+        widget.check_for_confirmation()
+        widget.cancel_confirmation()
+        assert len(checked) == count + 1 and checked[-1] == [False]
+        delay = 0
+        confirm(True)
+        QTest.qWait(100)
+        assert len(checked) == count + 2
+    finally:
+        widget.cancel_confirmation()
+        widget.deleteLater()
+        qt.processEvents()

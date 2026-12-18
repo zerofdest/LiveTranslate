@@ -20,16 +20,16 @@ from pathlib import Path
 
 import psutil
 
-from livetranslate.translation.local.config import LOCAL_BACKEND, server_command
-from livetranslate.paths import APP_DIR, PYCACHE_DIR, SETTINGS_FILE, PLAMO_GLOSSARY_FILE, HYMT_GLOSSARY_FILE, initialize_layout
+from livetranslate.translation.local.config import LOCAL_BACKEND, selected_model, server_command
+from livetranslate.paths import APP_DIR, PYCACHE_DIR, SETTINGS_FILE, GLOSSARY_INDEX_FILE, initialize_layout
 from livetranslate.translation.local.catalog import PLAMO_MODELS
 from livetranslate.translation.hymt.diagnostics import ConsoleRelay
 from livetranslate.translation.plamo.gateway import PlamoService, make_server
 from livetranslate.translation.plamo.history import clear_history
-from livetranslate.translation.plamo.glossary import (
-    glossary_format, glossary_needs_update, prepare_glossary_settings,
+from livetranslate.translation.glossary import (
+    GlossaryIndex, glossary_needs_update,
 )
-from livetranslate.storage.atomic import atomic_text as _atomic_text
+from livetranslate.config.service import SettingsService
 
 
 RESTART_EXIT_CODE = 75
@@ -243,19 +243,27 @@ def _run_server_tab(port, token):
 
 
 def _prepare_committed_local():
-    """Recover the selected compiled glossary and reset PLaMo source history."""
+    """Migrate/recover the shared index and reset PLaMo source history."""
     settings = json.loads(SETTINGS_FILE.read_text(encoding="utf-8-sig"))
     local = settings.get(LOCAL_BACKEND) or {}
-    profile = glossary_format(local)
-    output = PLAMO_GLOSSARY_FILE if profile == "plamo3" else HYMT_GLOSSARY_FILE
-    if local.get("glossary_path") and (
-            glossary_needs_update(local, local)
-            or (local.get("glossary_enabled") and not output.is_file())):
-        error = prepare_glossary_settings(local, dict(local), output=output, force=True)
-        if error:
-            print(f"[llama.cpp] Glossary error: {error}; translating without glossary.", flush=True)
-        _atomic_text(SETTINGS_FILE, json.dumps(settings, ensure_ascii=False, indent=2))
-    if profile == "plamo3":
+    if local.get("glossary_path"):
+        migrate = glossary_needs_update(local, local)
+        recover = False
+        if not migrate and local.get("glossary_enabled"):
+            try:
+                GlossaryIndex.load(GLOSSARY_INDEX_FILE, local.get("glossary_revision"))
+            except (OSError, ValueError, UnicodeError):
+                recover = True
+        if migrate or recover:
+            service = SettingsService(saved_settings=settings, path=SETTINGS_FILE,
+                                      glossary_path=GLOSSARY_INDEX_FILE)
+            result = service.commit_changes({}, origin="launcher",
+                                            prepare_glossary=True, force_glossary=recover)
+            if not result:
+                raise OSError("Could not persist recovered glossary settings")
+            if result.glossary_error:
+                print(f"[llama.cpp] Glossary error: {result.glossary_error}; translating without glossary.", flush=True)
+    if selected_model(local) in PLAMO_MODELS:
         clear_history(context_turns=local.get("context_turns", LOCAL_TRANSLATION_DEFAULTS["context_turns"]))
 
 

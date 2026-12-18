@@ -10,23 +10,25 @@ from livetranslate.storage.atomic import atomic_text
 log = logging.getLogger("LiveTranslate.Settings")
 
 
-def _load_saved_settings() -> dict | None:
+def _load_saved_settings(path=None) -> dict | None:
+    path = SETTINGS_FILE if path is None else path
     try:
-        if SETTINGS_FILE.exists():
-            data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8-sig"))
+        if path.exists():
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
             if not isinstance(data, dict):
                 raise ValueError("Settings must be a JSON object")
-            log.info(f"Loaded saved settings from {SETTINGS_FILE}")
+            log.info(f"Loaded saved settings from {path}")
             return data
     except Exception as e:
         log.warning(f"Failed to load settings: {e}")
     return None
 
 
-def _save_settings(settings: dict) -> bool:
+def _save_settings(settings: dict, path=None) -> bool:
+    path = SETTINGS_FILE if path is None else path
     try:
-        atomic_text(SETTINGS_FILE, json.dumps(settings, indent=2, ensure_ascii=False))
-        log.info(f"Settings saved to {SETTINGS_FILE}")
+        atomic_text(path, json.dumps(settings, indent=2, ensure_ascii=False))
+        log.info(f"Settings saved to {path}")
         return True
     except Exception as e:
         log.warning(f"Failed to save settings: {e}")

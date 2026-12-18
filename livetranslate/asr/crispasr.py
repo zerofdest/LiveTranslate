@@ -1,4 +1,4 @@
-"""Local Silero endpoint detection and independent GPU CrispASR inference."""
+"""Local Silero endpoint detection and independent CrispASR inference."""
 from dataclasses import dataclass
 import logging
 import math
@@ -20,9 +20,9 @@ from livetranslate.paths import CRISPASR_DIR, MODEL_DIR, resolve_user_path
 log = logging.getLogger("LiveTranslate.ASR.CrispASR")
 BACKENDS = {"cohere-transcribe-2": "cohere_v2",
             "cohere-transcribe-2-nano": "cohere_v2", "haas-ja-v1.0": "haas"}
-# Native GPU inference cannot be cancelled mid-call. Serialize GPU model
+# Native ASR inference cannot be cancelled mid-call. Serialize ASR model
 # lifetimes across old/new capture sessions to avoid overlapping model loads.
-_GPU_SESSION_LOCK = threading.Lock()
+_ASR_SESSION_LOCK = threading.Lock()
 _STOP = object()
 
 
@@ -206,7 +206,7 @@ class _CaptureSession:
         self.queued_samples = 0
         self.finishing = False
         self.error = None
-        self.asr_thread = threading.Thread(target=self._run_asr, name="CrispASR-GPU", daemon=True)
+        self.asr_thread = threading.Thread(target=self._run_asr, name="CrispASR-ASR", daemon=True)
         self.vad_thread = threading.Thread(target=self._run_vad, name="Silero-VAD-CPU", daemon=True)
 
     @property
@@ -262,7 +262,7 @@ class _CaptureSession:
         try:
             # The preceding generation may still be inside a native ASR call.
             while not self.cancelled.is_set():
-                if _GPU_SESSION_LOCK.acquire(timeout=0.1):
+                if _ASR_SESSION_LOCK.acquire(timeout=0.1):
                     acquired = True
                     break
             if not acquired or self.cancelled.is_set():
@@ -272,7 +272,7 @@ class _CaptureSession:
                     raise FileNotFoundError(path)
             self.library = get_library(cfg.runtime_dir)
             model = self.library.open_asr(cfg.asr_path, cfg.backend, cfg.language)
-            log.info("Local ASR loaded: backend=%s, language=%s, use_gpu=True", cfg.backend, cfg.language)
+            log.info("Local ASR loaded: backend=%s, language=%s, prefer_gpu=True", cfg.backend, cfg.language)
             # Session open registers ggml backends. CPU VAD can now initialize.
             self.asr_ready.set()
             while not self.cancelled.is_set():
@@ -298,14 +298,14 @@ class _CaptureSession:
                     model.close()
             finally:
                 if acquired:
-                    _GPU_SESSION_LOCK.release()
+                    _ASR_SESSION_LOCK.release()
 
     def _put_segment(self, segment, language):
         # VAD must not block on ASR; a stalled ASR is an explicit error.
         try:
             self.segments.put_nowait((segment, language))
         except queue.Full:
-            raise RuntimeError("Local ASR segment queue full; GPU inference cannot keep up")
+            raise RuntimeError("Local ASR segment queue full; ASR inference cannot keep up")
 
     def _run_vad(self):
         cfg = self.settings

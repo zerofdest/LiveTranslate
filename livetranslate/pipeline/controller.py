@@ -34,7 +34,7 @@ class LiveTranslateApp:
     def __init__(self, config):
         self._config = config
         self._running = False
-        self._paused = False
+        self._runtime_settings = {}
 
         self._audio = AudioCapture(
             device=config["audio"].get("device"),
@@ -62,6 +62,7 @@ class LiveTranslateApp:
         self._overlay = None
         self._subwin = None
         self._panel = None
+        self._settings_service = None
         self._capture_thread = None
         self._asr_thread = None
         self._asr_queue = queue.Queue()
@@ -97,34 +98,43 @@ class LiveTranslateApp:
 
     def set_panel(self, panel: ControlPanel):
         self._panel = panel
-        panel.settings_changed.connect(self._on_settings_changed)
-        panel.model_changed.connect(self._on_model_changed)
-        panel.models_list_changed.connect(self._on_models_list_changed)
+
+    def bind_settings(self, service):
+        self._settings_service = service
+        service.settings_changed.connect(self._on_settings_changed)
+        service.model_changed.connect(self._on_model_changed)
+        service.models_list_changed.connect(self._on_models_list_changed)
 
     def _on_models_list_changed(self, models: list, active_idx: int):
         if self._overlay:
             self._overlay.set_models(models, active_idx)
 
     def _on_settings_changed(self, settings):
-        if "style" in settings and self._overlay:
+        previous = self._runtime_settings
+        def changed(key):
+            return key in settings and (key not in previous or previous[key] != settings[key])
+
+        audio_changed = changed("audio_device") or changed("mic_device")
+        if changed("style") and self._overlay:
             self._overlay.apply_style(settings["style"])
-        if "audio_device" in settings:
+        if changed("audio_device"):
             self._audio.set_device(settings["audio_device"])
-        if "mic_device" in settings:
+        if changed("mic_device"):
             self._audio.set_mic_device(settings["mic_device"])
-        self._configure_crispasr(settings)
-        if "target_language" in settings:
-            self._target_language = settings["target_language"]
-            if self._translator:
-                self._translator.set_target_language(self._target_language)
+        if not previous or audio_changed or changed("asr_language") or changed(CRISPASR_SETTINGS):
+            self._configure_crispasr(settings)
+        if changed("target_language"):
+            with self._translation_lock:
+                self._target_language = settings["target_language"]
+                if self._translator:
+                    self._translator.set_target_language(self._target_language)
             if self._overlay:
                 self._overlay.set_target_language(self._target_language)
-            if self._panel:
-                self._panel.update_subtitle_target_language(self._target_language)
-        if "timeout" in settings and self._translator:
+        if changed("timeout") and self._translator:
             self._translator.set_timeout(settings["timeout"])
-        if "auto_save_transcript" in settings:
+        if changed("auto_save_transcript"):
             self._transcript.set_enabled(settings["auto_save_transcript"])
+        self._runtime_settings = settings
 
     def _configure_crispasr(self, settings):
         asr_config = self._config["asr"]
@@ -162,7 +172,7 @@ class LiveTranslateApp:
 
     def _start_crispasr_session(self):
         with self._asr_lock:
-            if self._asr is None or not self._running or self._paused:
+            if self._asr is None or not self._running:
                 return
             self._asr_generation += 1
             self._crispasr_audio_revision = self._audio.source_revision
@@ -181,7 +191,6 @@ class LiveTranslateApp:
         return (
             self._asr is not None
             and generation == self._asr_generation
-            and not self._paused
             and self._crispasr_audio_revision == self._audio.source_revision
         )
 
@@ -190,40 +199,22 @@ class LiveTranslateApp:
             if self._accept_asr_results and self._is_current_crispasr_session(generation):
                 self._enqueue_asr((generation, text, asr_ms, source_lang))
 
-    def _on_target_language_changed(self, lang: str):
-        self._target_language = lang
-        log.info(f"Target language: {lang}")
-        if self._translator:
-            self._translator.set_target_language(lang)
-        if self._panel:
-            settings = self._panel.get_settings()
-            settings["target_language"] = lang
-            self._panel._current_settings["target_language"] = lang
-            self._panel.update_subtitle_target_language(lang)
-            from livetranslate.config.settings import _save_settings
-
-            _save_settings(settings)
-
     def _on_model_changed(self, model_config: dict):
         log.info(
             f"Switching translator: {model_config['name']} ({model_config['model']})"
         )
         if self._overlay:
             self._overlay.set_target_model(model_config)
-        selected = target_language_selection(self._target_language, model_config)
-        if selected != self._target_language:
-            self._on_target_language_changed(selected)
+        settings = self._settings_service.snapshot() if self._settings_service else self._config["translation"]
+        selected = target_language_selection(settings.get("target_language", self._target_language), model_config)
         profile = model_config.get("prompt_profile", OPENAI_PROFILE)
-        settings = self._panel.get_settings() if self._panel else self._config["translation"]
         prompt = translation_prompts(settings)[profile]
-        timeout = API_TIMEOUT
-        if self._panel:
-            timeout = self._panel.get_settings().get("timeout", API_TIMEOUT)
+        timeout = settings.get("timeout", API_TIMEOUT)
         translator = Translator(
             api_base=model_config["api_base"],
             api_key=model_config["api_key"],
             model=model_config["model"],
-            target_language=self._target_language,
+            target_language=selected,
             max_tokens=self._config["translation"]["max_tokens"],
             temperature=self._config["translation"]["temperature"],
             system_prompt=prompt,
@@ -237,6 +228,7 @@ class LiveTranslateApp:
             overrides=model_config.get("overrides"),
             extra_body=model_config.get("extra_body"),
             glossary_file=model_config.get("glossary_file"),
+            glossary_revision=model_config.get("glossary_revision"),
         )
         context_turns = model_config.get("context_turns", API_MODEL_DEFAULTS["context_turns"])
         translator.set_context_turns(context_turns)
@@ -244,6 +236,7 @@ class LiveTranslateApp:
         with self._translation_lock:
             if profile == PLAMO_PROFILE and identity != self._active_translation_model:
                 clear_history(context_turns=context_turns)
+            self._target_language = selected
             self._translator = translator
             self._active_translation_model = identity
         self._input_price = model_config.get("input_price", API_MODEL_DEFAULTS["input_price"])
@@ -418,7 +411,6 @@ class LiveTranslateApp:
         self._asr_queue = queue.Queue()
         self._translation_queue = queue.Queue()
         self._running = True
-        self._paused = False
         self._accept_asr_results = True
         self._audio.start()
         self._start_crispasr_session()
@@ -481,25 +473,6 @@ class LiveTranslateApp:
             self._mem_periodic_timer = None
         log.info("Pipeline stopped")
 
-    def pause(self):
-        with self._asr_lock:
-            self._paused = True
-            self._asr_generation += 1
-            if self._asr is not None:
-                self._asr.suspend()
-        if self._overlay:
-            self._overlay.update_monitor(0.0, None)
-        log.info("Pipeline paused")
-
-    def resume(self):
-        with self._asr_lock:
-            if not self._paused:
-                return
-            self._audio.discard_pending_audio()
-            self._paused = False
-            self._start_crispasr_session()
-        log.info("Pipeline resumed")
-
     def _process_segment_text(
         self, text: str, source_lang: str, asr_ms: float = 0
     ):
@@ -527,7 +500,7 @@ class LiveTranslateApp:
             generation = self._asr_generation
             item = self._audio.get_audio(timeout=0.1)
             with self._asr_lock:
-                if not self._running or self._paused or self._asr is None or generation != self._asr_generation:
+                if not self._running or self._asr is None or generation != self._asr_generation:
                     continue
                 if self._crispasr_audio_revision != self._audio.source_revision:
                     self._start_crispasr_session()

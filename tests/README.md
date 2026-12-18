@@ -1,41 +1,77 @@
-# LiveTranslate regression tests
+# LiveTranslate core regression tests
 
-Run from the project root with the Python environment used by LiveTranslate.
-Install pytest in that environment if it is not already available:
+Run from the project root with the application's Python environment:
 
 ```powershell
 python -m pip install pytest
-python -m pytest
+python -m pytest -q
 ```
 
-The application dependencies (NumPy, PyYAML, httpx, OpenAI, psutil, PyQt6
-and PyAudioWPatch on Windows) are required. No models, GPU, real API keys,
-external translation server, or active audio devices are needed for automated
-tests. PLaMo integration tests start local fake HTTP servers on ephemeral ports.
-On non-Windows hosts without PyAudioWPatch, conftest provides a fail-fast
-device boundary; audio unit tests must explicitly mock it. Two POSIX-executable
-probe tests are skipped on Windows. The manual audio capture probe is not
-collected by pytest.
+The application dependencies are required (NumPy, PyYAML, httpx, OpenAI, psutil,
+PyQt6, and PyAudioWPatch on Windows). No GPU, model files, API keys, real
+audio device, or external server is required. Tests run real production code
+with deterministic substitutes only at external boundaries (native DLL,
+device, model endpoint and OS process); Qt uses an offscreen display. PLaMo
+requests use a real local HTTP gateway and fake llama-server on ephemeral ports.
 
-## Scope and ownership
+## Core regression suite
 
-| Directory | Contracts |
-| --- | --- |
-| unit | VAD endpoint samples and timing, native ABI wrappers, ASR model identity and defaults, request/prompt assembly, model sampling/launch matrix, paths and history |
-| integration | Actual VAD/ASR worker lifecycle, FIFO segment translation and drain, Google-compatible HTTP gateway |
-| ui | Actual offscreen Qt settings, commit/discard/rollback/restart signals, language controls, glossary file handling, subtitles and silent dialogs |
-| manual | Real audio-device probe, run explicitly as needed |
+| File | Protects against |
+|---|---|
+| `test_audio_asr.py` | Capture/resampling and stale audio after device switch; VAD endpoint PCM, long speech cuts, concurrent inference, live settings, native CPU/GPU acceptance, ownership and language routing |
+| `test_pipeline.py` | Lost, duplicated or reordered segments; failed/extra/same-language translation blocking the queue; shutdown dropping final segments; real overlay, subtitles and transcript output |
+| `test_translation.py` | OpenAI JSON/non-streaming request and error handling; Hy-MT3 raw prompt and source-only history; PLaMo PFML/Flusher HTTP, bounded history, glossary refresh, retry/partial fallback and usage |
+| `test_glossary.py` | Incorrect longest/non-overlapping matching, Unicode/original spans, duplicate terms, repeated index compilation/loading, incompatible revisions and legacy committed-data migration |
+| `test_settings.py` | Invalid or unsaved settings becoming effective; failed persistence/rollback; lost external updates; unnecessary restart; GUI model/language wiring, runtime confirmation/download retries and cancellation, shared glossary revision |
+| `test_runtime.py` | Incorrect portable paths, model/server routing and public/private port collision; missing index recovery; corrupted runtime archive replacing existing installation |
 
-- Use pytest as a single entry point; existing unittest-style cases work through it.
-- Add model variants to the shared model matrix, not per-model test files.
-- Use the session Qt fixture for new widget tests. Use temporary paths and
-  patch the specific external dependency, not a recreated copy of production code.
-- Do not use AST compile/exec to extract application methods. The small static
-  startup and silent-dialog checks only inspect the source and do not execute it.
-- Keep exact endpoint/PCM, FIFO ordering, history/glossary rollback, and
-  error-handling checks. Do not add tests which only restate another test's
-  assertion or compare two references to the same configurable default.
-- Packaging tests for scripts absent from the supplied archive have been
-  removed; the actual `_start.bat` managed entrypoint remains checked.
-- Run `python -m pytest -q tests/unit`, `... tests/integration`, or `... tests/ui`
-  for a focused pass. See the root CODEBASE_MAP.md for feature-specific routing.
+Run a single area while developing, e.g.
+`python -m pytest -q tests/test_audio_asr.py`. Run the entire suite before release.
+
+## Keep the suite small
+
+Default to one executable scenario per important behavior or independent failure
+mode. Prefer real production flows and meaningful observable results (exact
+sample ranges, submitted protocol payload, output files, ordered results,
+committed state), not verification of every internal method invocation.
+
+- Add a test for a new critical workflow, a high-impact bug with a reproducible
+  case, or an independent failure that is not covered by an existing scenario.
+  Extend an existing scenario if it covers the same behavior and failures remain
+  easy to locate.
+- Do not add a new test module for a UI control, one option/default, a single model
+  or quantization, language label, helper, or formatting detail. Use one
+  representative case per genuinely distinct backend/contract; use concise
+  parametrization only where results differ materially.
+- Avoid static source-string/AST assertions, same-value comparisons, mocks of
+  the algorithm under test, and multiple tests exercising the same path.
+- Place new permanent regression tests in the six files above unless a genuinely
+  independent critical subsystem is introduced. Run focused checks for changes
+  first, then the full suite.
+- A new scenario should fail if the relevant critical behavior breaks, not merely
+  because implementation details or presentation change.
+
+This is deliberately a core safety net, not exhaustive coverage. UI styling,
+all menu actions, all model/provider/language combinations, individual parameter
+round trips, detailed diagnostics, legacy corner cases and benchmark presentation
+are not exhaustively tested. Affected functionality still needs focused manual
+or temporary testing when changed.
+
+## Required manual smoke check for release/runtime changes
+
+Run on Windows with the actual native DLL (CPU-only and GPU-enabled releases), devices and translation models:
+
+1. Launch `_start.bat`; verify the GUI, capture device and selected native ASR/VAD
+   model load. Speak both short and long segments.
+2. Switch audio devices, source language and VAD parameters; verify no stale audio
+   or duplicate segments and the correct restart policy.
+3. Translate a few segments via PLaMo 3, Hy-MT3 and the configured remote API;
+   verify primary/extra subtitles, context and a matched glossary term.
+4. Change the glossary and confirm; verify the updated term. Cancel a separate
+   settings draft and verify that it does not become active.
+5. Stop while a segment is processing; confirm completed transcripts and a clean
+   shutdown/relaunch.
+
+`manual/audio_capture_probe.py` remains available for diagnosing actual audio capture.
+It is not collected by pytest. Automated tests cannot certify model quality,
+real DLL ABI compatibility, actual CPU/GPU inference or WASAPI device behavior.

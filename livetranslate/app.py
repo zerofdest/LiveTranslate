@@ -14,7 +14,7 @@ from datetime import datetime
 
 
 from livetranslate.ui.message_box import SilentMessageBox
-from livetranslate.translation.local.config import LOCAL_BACKEND, local_model_config
+from livetranslate.translation.local.config import LOCAL_BACKEND
 from livetranslate.pipeline.controller import LiveTranslateApp
 
 from PyQt6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QDialog
@@ -35,7 +35,8 @@ from livetranslate.ui.subtitle_window import SubtitleWindow
 from livetranslate.ui.log_window import LogWindow
 from livetranslate.ui.tray import WindowVisibilityAction, SilentTrayNotifications
 from livetranslate.ui.settings.panel import ControlPanel
-from livetranslate.config.settings import _load_saved_settings, _save_settings
+from livetranslate.config.settings import _load_saved_settings
+from livetranslate.config.service import SettingsService, model_list_for
 from livetranslate.paths import SETTINGS_FILE, LOG_DIR, initialize_layout
 from livetranslate.ui.dialogs import ModelEditDialog
 from livetranslate.launcher import LAUNCHED_ENV, RESTART_EXIT_CODE, restart_after_exit
@@ -123,7 +124,7 @@ def main():
 
     _active_idx = (saved or {}).get("active_model", USER_DEFAULTS["active_model"])
     _models = (saved or {}).get("models", [])
-    if 0 <= _active_idx < len(_models):
+    if isinstance(_models, list) and isinstance(_active_idx, int) and 0 <= _active_idx < len(_models) and isinstance(_models[_active_idx], dict):
         _m = _models[_active_idx]
         _model_info = f"{_m.get('name', '?')} ({_m.get('model', '?')})"
     else:
@@ -153,9 +154,8 @@ def main():
     _app_icon = create_app_icon()
     app.setWindowIcon(_app_icon)
 
+    service = SettingsService(config, saved or {})
     if not SETTINGS_FILE.exists():
-        saved = {}
-        _save_settings(saved)
         SilentMessageBox.information(
             None,
             t("window_setup"),
@@ -169,20 +169,20 @@ def main():
             "model": config["translation"]["model"],
         })
         dlg.setWindowTitle(t("setup_api_title"))
+        changes = {}
         if dlg.exec() == QDialog.DialogCode.Accepted:
             data = dlg.get_data()
             if data.get("api_key"):
-                saved["models"] = [data]
-                saved["active_model"] = USER_DEFAULTS["active_model"]
-                _save_settings(saved)
-                log.info(f"Translation API configured: {data['name']}")
-        # If user skips, ControlPanel will create default placeholder from config/defaults.py
+                changes = {"models": [data], "active_model": USER_DEFAULTS["active_model"]}
+        if not service.commit_changes(changes, origin="setup", force_write=True):
+            SilentMessageBox.warning(None, t("window_setup"), t("settings_save_failed"))
 
     log_window = LogWindow()
     log_handler = log_window.get_handler()
     logging.getLogger().addHandler(log_handler)
 
-    panel = ControlPanel(config, saved_settings=saved)
+    panel = ControlPanel(config, settings_service=service)
+    saved = service.snapshot()
 
     overlay = SubtitleOverlay(config["subtitle"])
     if saved:
@@ -202,32 +202,17 @@ def main():
     overlay.show()
 
     # Subtitle window
-    subwin_cfg = panel.get_settings().get("subtitle_mode")
+    subwin_cfg = service.snapshot().get("subtitle_mode")
     subwin = SubtitleWindow(subwin_cfg)
-    subwin_was_enabled = (subwin_cfg or {}).get("enabled", DEFAULT_SUBTITLE_WIN_SETTINGS["enabled"])
 
     live_trans = LiveTranslateApp(config)
     live_trans.set_overlay(overlay)
     live_trans.set_subtitle_window(subwin)
     live_trans.set_panel(panel)
+    live_trans.bind_settings(service)
 
     def _deferred_init():
-        panel._apply_settings()
-        models = panel.get_settings().get("models", [])
-        active_idx = panel.get_settings().get("active_model", USER_DEFAULTS["active_model"])
-        if panel.get_settings().get("translation_backend", USER_DEFAULTS["translation_backend"]) == LOCAL_BACKEND:
-            overlay.set_models([local_model_config(panel.get_settings())], 0)
-        else:
-            overlay.set_models(models, active_idx)
-        target = panel.get_settings().get("target_language", DEFAULT_TARGET_LANGUAGE)
-        overlay.set_target_language(target)
-        _sync_asr_language_controls()
-        style = panel.get_settings().get("style")
-        if style:
-            overlay.apply_style(style)
-        active_model = panel.get_active_model()
-        if active_model:
-            live_trans._on_model_changed(active_model)
+        service.publish_initial()
 
     tray = QSystemTrayIcon()
     tray.setToolTip(t("tray_tooltip"))
@@ -235,41 +220,6 @@ def main():
     notifications = SilentTrayNotifications(tray)
 
     menu = QMenu()
-
-    # --- Pause / Resume toggle ---
-    pause_action = QAction(t("tray_pause"))
-    _is_running = [True]  # mutable for closure
-
-    def on_start():
-        try:
-            live_trans.start()
-            overlay.set_running(True)
-            _is_running[0] = True
-            pause_action.setText(t("tray_pause"))
-        except Exception as e:
-            log.error(f"Start error: {e}", exc_info=True)
-
-    def on_pause():
-        live_trans.pause()
-        overlay.set_running(False)
-        _is_running[0] = False
-        pause_action.setText(t("tray_resume"))
-
-    def on_resume():
-        live_trans.resume()
-        overlay.set_running(True)
-        _is_running[0] = True
-        pause_action.setText(t("tray_pause"))
-
-    def on_toggle_pause():
-        if _is_running[0]:
-            on_pause()
-        else:
-            on_resume()
-
-    pause_action.triggered.connect(on_toggle_pause)
-    menu.addAction(pause_action)
-    menu.addSeparator()
 
     # --- Show/hide overlay ---
     overlay_toggle_action = QAction(t("tray_hide_overlay"))
@@ -295,116 +245,121 @@ def main():
     overlay_toggle_action.triggered.connect(on_toggle_overlay)
     menu.addAction(overlay_toggle_action)
 
-    # --- Subtitle window toggle ---
-    def _save_overlay_pos():
-        settings = panel.get_settings()
-        pos = overlay.pos()
-        size = overlay.size()
-        settings["overlay_x"] = pos.x()
-        settings["overlay_y"] = pos.y()
-        settings["overlay_w"] = size.width()
-        settings["overlay_h"] = size.height()
-        panel._current_settings.update({
-            "overlay_x": pos.x(), "overlay_y": pos.y(),
-            "overlay_w": size.width(), "overlay_h": size.height(),
-        })
-        _save_settings(settings)
-
-    overlay.position_changed.connect(_save_overlay_pos)
-
+    # --- Committed window state ---
     subwin_toggle_action = QAction(t("subwin_show"), checkable=True)
-
-    def _save_subwin_state():
-        settings = panel.get_settings()
-        sm = settings.get("subtitle_mode") or {}
-        sm["enabled"] = subwin.isVisible()
-        pos = subwin.pos()
-        sm["window_x"] = pos.x()
-        sm["window_y"] = pos.y()
-        settings["subtitle_mode"] = sm
-        panel._current_settings["subtitle_mode"] = sm
-        _save_settings(settings)
-
-    _subwin_notified = [False]
-
-    def on_toggle_subwin(checked):
-        if checked:
-            subwin.show()
-            subwin.raise_()
-            if not _subwin_notified[0]:
-                _subwin_notified[0] = True
-                notifications.show_message(
-                    "LiveTranslate",
-                    t("subwin_drag_hint"),
-                    3000,
-                )
-        else:
-            subwin.hide()
-        overlay.set_subtitle_checked(checked)
-        _save_subwin_state()
-
-    subwin_toggle_action.toggled.connect(on_toggle_subwin)
-    subwin.position_changed.connect(_save_subwin_state)
-
-    # Sync when subtitle window is manually closed (e.g. Alt+F4)
-    def _on_subwin_closed():
-        subwin_toggle_action.blockSignals(True)
-        subwin_toggle_action.setChecked(False)
-        subwin_toggle_action.blockSignals(False)
-        overlay.set_subtitle_checked(False)
-        _save_subwin_state()
-
-    subwin.window_closed.connect(_on_subwin_closed)
-
-    # Restore subtitle window visibility from saved state
-    if subwin_was_enabled:
-        subwin_toggle_action.setChecked(True)
-
-    menu.addAction(subwin_toggle_action)
-
-    # Quick toggle for subtitle-window click-through (mirrors the settings checkbox).
     subwin_ct_action = QAction(t("subwin_click_through_tray"), checkable=True)
-    _subwin_init = panel.get_settings().get("subtitle_mode") or {}
-    subwin_ct_action.setChecked(bool(_subwin_init.get("click_through", DEFAULT_SUBTITLE_WIN_SETTINGS["click_through"])))
+    _subwin_notified = False
+    initial_overlay_geometry = overlay.geometry()
+    initial_subwin_position = subwin.pos()
 
-    def on_toggle_subwin_ct(checked):
-        subwin.set_click_through(checked)
-        settings = panel.get_settings()
-        sm = settings.get("subtitle_mode") or {}
-        sm["click_through"] = checked
-        settings["subtitle_mode"] = sm
-        panel._current_settings["subtitle_mode"] = sm
-        _save_settings(settings)
-        panel.sync_external_subtitle_click_through(checked)
+    def _set_checked(action, checked):
+        blocked = action.blockSignals(True)
+        action.setChecked(checked)
+        action.blockSignals(blocked)
 
-    subwin_ct_action.toggled.connect(on_toggle_subwin_ct)
+    def _commit(changes, *, origin="external", restore=None):
+        result = service.commit_changes(changes, origin=origin)
+        if not result:
+            if restore is not None:
+                restore()
+            SilentMessageBox.warning(panel, panel.windowTitle(), t("settings_save_failed"))
+        return bool(result)
+
+    def _restore_overlay_geometry():
+        current = service.snapshot()
+        geo = initial_overlay_geometry
+        x, y = current.get("overlay_x"), current.get("overlay_y")
+        overlay.move(geo.x() if x is None else x, geo.y() if y is None else y)
+        overlay.resize(current.get("overlay_w") or geo.width(), current.get("overlay_h") or geo.height())
+        overlay._pos_save_timer.stop()
+
+    def _restore_subwin_position():
+        current = service.snapshot().get("subtitle_mode") or {}
+        x, y = current.get("window_x"), current.get("window_y")
+        subwin.move(x if x is not None else initial_subwin_position.x(),
+                    y if y is not None else initial_subwin_position.y())
+
+    def _save_overlay_pos():
+        pos, size = overlay.pos(), overlay.size()
+        _commit({"overlay_x": pos.x(), "overlay_y": pos.y(),
+                 "overlay_w": size.width(), "overlay_h": size.height()},
+                origin="overlay_geometry", restore=_restore_overlay_geometry)
+
+    def _save_subwin_pos():
+        pos = subwin.pos()
+        _commit({"subtitle_mode": {"window_x": pos.x(), "window_y": pos.y()}},
+                origin="subtitle_geometry", restore=_restore_subwin_position)
+
+    def _sync_subtitle_state(previous=None, current=None, origin="restore"):
+        nonlocal _subwin_notified
+        current = current if current is not None else service.snapshot()
+        old = (previous or {}).get("subtitle_mode") or {}
+        sm = current.get("subtitle_mode") or {}
+        ignored = {"window_x", "window_y", "enabled", "click_through"}
+        blocked = subwin.blockSignals(True)
+        try:
+            if origin not in ("startup", "restore") and {k: v for k, v in old.items() if k not in ignored} != {
+                    k: v for k, v in sm.items() if k not in ignored}:
+                subwin.apply_settings(sm)
+            enabled = bool(sm.get("enabled", DEFAULT_SUBTITLE_WIN_SETTINGS["enabled"]))
+            click_through = bool(sm.get("click_through", DEFAULT_SUBTITLE_WIN_SETTINGS["click_through"]))
+            _set_checked(subwin_toggle_action, enabled)
+            _set_checked(subwin_ct_action, click_through)
+            overlay.set_subtitle_checked(enabled)
+            if enabled and not subwin.isVisible():
+                subwin.show()
+                subwin.raise_()
+                if not _subwin_notified and origin != "startup":
+                    _subwin_notified = True
+                    notifications.show_message("LiveTranslate", t("subwin_drag_hint"), 3000)
+            elif not enabled and subwin.isVisible():
+                subwin.hide()
+            if origin == "startup" or old.get("click_through") != click_through:
+                subwin.set_click_through(click_through)
+            if origin not in ("startup", "restore", "subtitle_geometry") and any(
+                    old.get(k) != sm.get(k) for k in ("window_x", "window_y")):
+                _restore_subwin_position()
+            if origin not in ("startup", "restore", "overlay_geometry") and any(
+                    (previous or {}).get(k) != current.get(k) for k in ("overlay_x", "overlay_y", "overlay_w", "overlay_h")):
+                _restore_overlay_geometry()
+        finally:
+            subwin.blockSignals(blocked)
+
+    def _on_window_settings_commit(previous, current, origin):
+        if origin in ("overlay_geometry", "subtitle_geometry"):
+            return
+        if (origin == "startup" or previous.get("subtitle_mode") != current.get("subtitle_mode")
+                or any(previous.get(k) != current.get(k) for k in ("overlay_x", "overlay_y", "overlay_w", "overlay_h"))):
+            _sync_subtitle_state(previous, current, origin)
+
+    def _toggle_subtitle(checked):
+        _commit({"subtitle_mode": {"enabled": checked}}, restore=_sync_subtitle_state)
+
+    def _on_subwin_closed():
+        # Qt hides the widget after closeEvent; restore visibility after that
+        # event if persisting the user's close request failed.
+        if not _commit({"subtitle_mode": {"enabled": False}}):
+            QTimer.singleShot(0, _sync_subtitle_state)
+
+    subwin_toggle_action.toggled.connect(_toggle_subtitle)
+    subwin_ct_action.toggled.connect(
+        lambda checked: _commit({"subtitle_mode": {"click_through": checked}}, restore=_sync_subtitle_state))
+    overlay.subtitle_toggled.connect(lambda: _toggle_subtitle(not subwin_toggle_action.isChecked()))
+    overlay.position_changed.connect(_save_overlay_pos)
+    subwin.position_changed.connect(_save_subwin_pos)
+    subwin.window_closed.connect(_on_subwin_closed)
+    service.committed.connect(_on_window_settings_commit)
+    menu.addAction(subwin_toggle_action)
     menu.addAction(subwin_ct_action)
 
-    # Connect overlay subtitle button
-    def _on_overlay_subtitle_toggle():
-        subwin_toggle_action.setChecked(not subwin_toggle_action.isChecked())
-
-    overlay.subtitle_toggled.connect(_on_overlay_subtitle_toggle)
-
-    # Connect panel subtitle settings changes
-    def _on_panel_subtitle_changed(s):
-        subwin.apply_settings(s)
-        subwin_ct_action.blockSignals(True)
-        subwin_ct_action.setChecked(bool(s.get("click_through", DEFAULT_SUBTITLE_WIN_SETTINGS["click_through"])))
-        subwin_ct_action.blockSignals(False)
-
-    panel.subtitle_settings_changed.connect(_on_panel_subtitle_changed)
-
-    def _on_reset_positions():
-        screen = QApplication.primaryScreen()
-        geo = screen.availableGeometry()
-        subwin.move(100, 100)
-        _save_subwin_state()
+    def _reset_positions_patch():
+        geo = QApplication.primaryScreen().availableGeometry()
         ow, oh = overlay.width(), overlay.height()
-        overlay.move(geo.right() - ow - 50, geo.bottom() - oh - 100)
-        _save_overlay_pos()
+        return {"overlay_x": geo.right() - ow - 50, "overlay_y": geo.bottom() - oh - 100,
+                "overlay_w": ow, "overlay_h": oh,
+                "subtitle_mode": {"window_x": 100, "window_y": 100}}
 
-    panel.reset_positions.connect(_on_reset_positions)
+    panel.reset_positions_provider = _reset_positions_patch
 
     menu.addSeparator()
 
@@ -430,7 +385,7 @@ def main():
         action.triggered.connect(lambda checked=False, lang=code: _stage_ui_language(lang))
 
     def _sync_ui_language_menu(*_):
-        action = ui_lang_actions.get(panel.get_settings().get("ui_lang", get_lang()))
+        action = ui_lang_actions.get(service.snapshot().get("ui_lang", get_lang()))
         if action is not None:
             action.setChecked(True)
 
@@ -441,7 +396,7 @@ def main():
         panel._ui_lang_combo.setCurrentIndex(panel._ui_lang_combo.findData(lang))
         _sync_ui_language_menu()
 
-    panel.settings_changed.connect(_sync_ui_language_menu)
+    service.committed.connect(_sync_ui_language_menu)
     ui_lang_menu.aboutToShow.connect(_sync_ui_language_menu)
     _sync_ui_language_menu()
     menu.addMenu(ui_lang_menu)
@@ -492,50 +447,29 @@ def main():
         for a in model_action_group.actions():
             model_action_group.removeAction(a)
         model_menu.clear()
-        settings = panel.get_settings()
-        models = settings.get("models", [])
-        active = settings.get("active_model", USER_DEFAULTS["active_model"])
-        if settings.get("translation_backend", USER_DEFAULTS["translation_backend"]) == LOCAL_BACKEND:
-            models = [local_model_config(settings)]
-            active = 0
+        models, active = model_list_for(service.snapshot())
         for i, m in enumerate(models):
             name = m.get("name", m.get("model", "?"))
             action = QAction(name, checkable=True)
             if i == active:
                 action.setChecked(True)
             model_action_group.addAction(action)
-            action.triggered.connect(lambda checked, idx=i: _on_tray_model_switch(idx))
+            action.triggered.connect(lambda checked, idx=i: _switch_model(idx))
             model_menu.addAction(action)
 
-    def _on_tray_model_switch(index):
-        if panel.get_settings().get("translation_backend", USER_DEFAULTS["translation_backend"]) == LOCAL_BACKEND:
-            return
-        models = panel.get_settings().get("models", [])
-        if 0 <= index < len(models):
-            from livetranslate.config.settings import _save_settings
-
-            settings = panel.get_settings()
-            settings["active_model"] = index
-            panel._current_settings["active_model"] = index
-            _save_settings(settings)
-            panel.sync_external_active_model(index)
-            live_trans._on_model_changed(models[index])
-            overlay.set_models(models, index)
-
-    def on_overlay_model_switch(index):
-        if panel.get_settings().get("translation_backend", USER_DEFAULTS["translation_backend"]) == LOCAL_BACKEND:
-            return
-        models = panel.get_settings().get("models", [])
-        if 0 <= index < len(models):
-            from livetranslate.config.settings import _save_settings
-
-            settings = panel.get_settings()
-            settings["active_model"] = index
-            panel._current_settings["active_model"] = index
-            _save_settings(settings)
-            panel.sync_external_active_model(index)
-            live_trans._on_model_changed(models[index])
+    def _restore_model_selection():
+        settings = service.snapshot()
+        overlay.set_models(*model_list_for(settings))
+        overlay.set_target_language(settings["target_language"])
         _rebuild_model_menu()
+        _rebuild_target_language_menu()
+
+    def _switch_model(index):
+        settings = service.snapshot()
+        if settings.get("translation_backend", USER_DEFAULTS["translation_backend"]) == LOCAL_BACKEND:
+            _restore_model_selection()
+            return
+        _commit({"active_model": index}, restore=_restore_model_selection)
 
     model_menu.aboutToShow.connect(_rebuild_model_menu)
     menu.addMenu(model_menu)
@@ -551,36 +485,35 @@ def main():
             lang_action_group.removeAction(action)
         lang_menu.clear()
         _lang_actions.clear()
-        model = panel.get_active_model()
+        model = service.active_model()
         current = target_language_selection(
-            panel.get_settings().get("target_language", DEFAULT_TARGET_LANGUAGE), model,
+            service.snapshot().get("target_language", DEFAULT_TARGET_LANGUAGE), model,
         )
         for code, name in target_languages_for_model(model):
             action = QAction(f"{code} - {name}", lang_menu, checkable=True)
             lang_action_group.addAction(action)
-            action.triggered.connect(lambda checked, lc=code: _on_tray_lang_switch(lc))
+            action.triggered.connect(lambda checked, lc=code: _switch_target_language(lc))
             lang_menu.addAction(action)
             _lang_actions[code] = action
             action.setChecked(code == current)
 
     lang_menu.aboutToShow.connect(_rebuild_target_language_menu)
 
-    def _on_tray_lang_switch(lang_code):
-        overlay.set_target_language(lang_code)
-        live_trans._on_target_language_changed(lang_code)
-        from livetranslate.config.settings import _save_settings
+    def _restore_target_language():
+        overlay.set_target_language(service.snapshot()["target_language"])
+        _rebuild_target_language_menu()
 
-        settings = panel.get_settings()
-        settings["target_language"] = lang_code
-        panel._current_settings["target_language"] = lang_code
-        _save_settings(settings)
+    def _switch_target_language(code):
+        _commit({"target_language": code}, restore=_restore_target_language)
 
-    # Overlay → tray lang sync
-    def _on_overlay_lang_changed(lang_code):
-        if lang_code in _lang_actions:
-            _lang_actions[lang_code].setChecked(True)
+    def _sync_selection_menus(previous, current, origin):
+        if origin == "startup" or model_list_for(previous) != model_list_for(current):
+            _rebuild_model_menu()
+            _rebuild_target_language_menu()
+        elif previous.get("target_language") != current.get("target_language"):
+            _rebuild_target_language_menu()
 
-    overlay.target_language_changed.connect(_on_overlay_lang_changed)
+    service.committed.connect(_sync_selection_menus)
 
     menu.addMenu(lang_menu)
 
@@ -593,30 +526,22 @@ def main():
         label = t("asr_lang_auto") if code == "auto" else name
         action = QAction(f"{code} - {label}", checkable=True)
         asr_lang_action_group.addAction(action)
-        action.triggered.connect(lambda checked, c=code: _on_tray_asr_lang(c))
+        action.triggered.connect(lambda checked, c=code: _switch_asr_language(c))
         asr_lang_menu.addAction(action)
         _asr_lang_actions[code] = action
 
     def _sync_asr_language_controls(*_):
-        code = panel.get_settings().get("asr_language", DEFAULT_SOURCE_LANGUAGE)
+        code = service.snapshot().get("asr_language", DEFAULT_SOURCE_LANGUAGE)
         overlay.set_source_language(code)
         if code in _asr_lang_actions:
             _asr_lang_actions[code].setChecked(True)
 
-    def _on_tray_asr_lang(code):
-        settings = panel.get_settings()
-        if code == settings.get("asr_language", DEFAULT_SOURCE_LANGUAGE):
-            _sync_asr_language_controls()
-            return
-        settings["asr_language"] = code
-        if not _save_settings(settings):
-            _sync_asr_language_controls()
-            SilentMessageBox.warning(panel, panel.windowTitle(), t("settings_save_failed"))
-            return
-        panel._current_settings["asr_language"] = code
-        panel.sync_external_asr_language(code)
-        panel._apply_settings()
+    def _switch_asr_language(code):
+        _commit({"asr_language": code}, restore=_sync_asr_language_controls)
 
+    service.committed.connect(
+        lambda previous, current, origin: _sync_asr_language_controls()
+        if origin == "startup" or previous.get("asr_language") != current.get("asr_language") else None)
 
     menu.addMenu(asr_lang_menu)
     menu.addSeparator()
@@ -666,20 +591,16 @@ def main():
                 return
         shutdown(RESTART_EXIT_CODE if managed else 0)
 
-    panel.restart_requested.connect(on_restart)
+    service.restart_requested.connect(on_restart)
     quit_action.triggered.connect(on_quit)
     menu.addAction(quit_action)
 
     # --- Connect overlay signals ---
     overlay.settings_requested.connect(panel_action.toggle_window)
-    overlay.target_language_changed.connect(live_trans._on_target_language_changed)
+    overlay.target_language_changed.connect(_switch_target_language)
 
-    overlay.source_language_changed.connect(_on_tray_asr_lang)
-    panel.settings_changed.connect(_sync_asr_language_controls)
-    _sync_asr_language_controls()
-    overlay.model_switch_requested.connect(on_overlay_model_switch)
-    overlay.start_requested.connect(on_resume)
-    overlay.stop_requested.connect(on_pause)
+    overlay.source_language_changed.connect(_switch_asr_language)
+    overlay.model_switch_requested.connect(_switch_model)
     overlay.hide_requested.connect(on_toggle_overlay)
     overlay.quit_requested.connect(on_quit)
 
@@ -695,6 +616,12 @@ def main():
         )
 
     live_trans.set_memory_warning_callback(_on_memory_warning)
+
+    def on_start():
+        try:
+            live_trans.start()
+        except Exception as e:
+            log.error(f"Start error: {e}", exc_info=True)
 
     def _initialize_and_start():
         # Load the committed runtime configuration before capture starts. The

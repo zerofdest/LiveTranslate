@@ -91,8 +91,6 @@ class DragHandle(QWidget):
     target_language_changed = pyqtSignal(str)
     source_language_changed = pyqtSignal(str)
     model_changed = pyqtSignal(int)
-    start_clicked = pyqtSignal()
-    stop_clicked = pyqtSignal()
     clear_clicked = pyqtSignal()
     hide_clicked = pyqtSignal()
     quit_clicked = pyqtSignal()
@@ -145,11 +143,6 @@ class DragHandle(QWidget):
         self._subtitle_btn = _btn(t("subtitle"))
         self._subtitle_btn.clicked.connect(self.subtitle_clicked.emit)
         row1.addWidget(self._subtitle_btn)
-
-        self._running = False
-        self._start_stop_btn = _btn(t("paused"))
-        self._start_stop_btn.clicked.connect(self._on_start_stop)
-        row1.addWidget(self._start_stop_btn)
 
         self._clear_btn = _btn(t("clear"))
         self._clear_btn.clicked.connect(self.clear_clicked.emit)
@@ -295,16 +288,6 @@ class DragHandle(QWidget):
 
         outer.addWidget(self._row2_widget)
 
-    def _on_start_stop(self):
-        if self._running:
-            self.stop_clicked.emit()
-        else:
-            self.start_clicked.emit()
-
-    _PAUSED_CSS = _BTN_CSS.replace(
-        "rgba(255,255,255,20)", "rgba(220,180,60,50)"
-    ).replace("color: #aaa", "color: #ddb")
-
     def set_target_language(self, lang: str):
         idx = self._target_lang.findData(target_language_selection(lang, self._target_model))
         if idx >= 0:
@@ -333,8 +316,6 @@ class DragHandle(QWidget):
             self._target_lang.addItem(f"{code} - {name}", code)
         self._target_lang.setCurrentIndex(self._target_lang.findData(selected))
         self._target_lang.blockSignals(blocked)
-        if selected != previous:
-            self.target_language_changed.emit(selected)
 
     def _on_model_index_changed(self, index):
         self.set_target_model(self._model_combo.currentData())
@@ -353,15 +334,6 @@ class DragHandle(QWidget):
     @property
     def auto_scroll(self) -> bool:
         return self._auto_scroll.isChecked()
-
-    def set_running(self, running: bool):
-        self._running = running
-        if running:
-            self._start_stop_btn.setText(t("running"))
-            self._start_stop_btn.setStyleSheet(_BTN_CSS)
-        else:
-            self._start_stop_btn.setText(t("paused"))
-            self._start_stop_btn.setStyleSheet(self._PAUSED_CSS)
 
     def _toggle_mode(self):
         new_mode = "compact" if self._mode == "full" else "full"

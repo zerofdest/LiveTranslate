@@ -10,7 +10,7 @@ from livetranslate.config.defaults import LOCAL_HOST, HY_MT_OPTIONS, PLAMO_OPTIO
 from livetranslate.translation.local.catalog import MODEL_ASSETS, PLAMO_MODEL, PLAMO_MODELS, HYMT_18B_MODELS, HYMT_7B_MODELS
 
 
-from livetranslate.paths import DEFAULT_LLAMA_DIR, MODEL_DIR as DEFAULT_MODEL_DIR, HYMT_GLOSSARY_FILE, resolve_user_path
+from livetranslate.paths import DEFAULT_LLAMA_DIR, MODEL_DIR as DEFAULT_MODEL_DIR, GLOSSARY_INDEX_FILE, resolve_user_path
 LOCAL_BACKEND = "llama_cpp_local"
 LLAMA_SERVER_EXECUTABLE = "llama-server.exe"
 
@@ -56,8 +56,8 @@ def local_model_config(settings):
         "prompt_profile": "plamo3" if model in PLAMO_MODELS else "hymt3",
         "thinking_style": DIRECT_TRANSLATOR_THINKING_STYLE,
         "context_turns": local.get("context_turns", LOCAL_TRANSLATION_DEFAULTS["context_turns"]),
-        **({"glossary_file": str(HYMT_GLOSSARY_FILE) if local.get("glossary_enabled", LOCAL_TRANSLATION_DEFAULTS["glossary_enabled"])
-            and local.get("glossary_format") == "hymt3" else None} if model not in PLAMO_MODELS else {}),
+        **({"glossary_file": str(GLOSSARY_INDEX_FILE) if local.get("glossary_enabled", LOCAL_TRANSLATION_DEFAULTS["glossary_enabled"]) else None,
+            "glossary_revision": local.get("glossary_revision")} if model not in PLAMO_MODELS else {}),
         "overrides": {"temperature": options["temperature"],
                       "max_tokens": n_predict},
     }

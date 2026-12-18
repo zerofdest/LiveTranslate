@@ -81,6 +81,7 @@ API_OVERRIDE_DEFAULTS = {
 }
 DIRECT_TRANSLATOR_THINKING_STYLE = "off"
 AUDIO_DIRECT_CHUNK_DURATION = 0.5
+GLOSSARY_INDEX_FORMAT = "shared-index-v1"
 LOCAL_TRANSLATION_DEFAULTS = {
     "model": "plamo-3-translate-2b-Q4_K_M.gguf",
     "llama_path": "llama.cpp",
@@ -88,7 +89,7 @@ LOCAL_TRANSLATION_DEFAULTS = {
     "context_turns": 3,
     "glossary_path": "",
     "glossary_enabled": False,
-    "glossary_format": "plamo3",
+    "glossary_format": GLOSSARY_INDEX_FORMAT,
 }
 ASR_PATH_DEFAULTS = {
     "crispasr_path": "CrispASR",

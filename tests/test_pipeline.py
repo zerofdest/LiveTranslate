@@ -1,12 +1,17 @@
-"""The real pipeline processes accepted segments in FIFO order."""
+"""Recognized speech reaches translation, subtitle windows and transcript storage."""
 import queue
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from livetranslate.pipeline import controller
 
+from livetranslate.pipeline import controller
+from livetranslate.storage.transcripts import TranscriptWriter
+from livetranslate.translation.plamo import history
+from livetranslate.ui.overlay import SubtitleOverlay
+from livetranslate.ui.subtitle_window import SubtitleWindow
 
 @pytest.fixture
 def pipeline(monkeypatch):
@@ -18,7 +23,6 @@ def pipeline(monkeypatch):
     app._asr_lock = threading.RLock()
     app._asr_generation = 1
     app._accept_asr_results = True
-    app._paused = False
     app._running = True
     app._audio = Mock(source_revision=1)
     app._audio.get_audio.return_value = None
@@ -103,14 +107,17 @@ def test_fifo_includes_extra_languages_same_language_and_errors(pipeline):
     assert app._total_completion_tokens == 78
 
 
-def test_stop_drains_final_asr_and_translation_before_closing(pipeline):
+def test_stop_drains_final_asr_translation_and_clears_history(pipeline, tmp_path, monkeypatch):
     app = pipeline
+    path = tmp_path / "plamo_source_history.txt"
+    path.write_text("4\nold\n", encoding="utf-8")
+    monkeypatch.setattr(controller, "clear_history", lambda: history.clear_history(path))
     app._subwin = None
-    app._translator = Mock(last_usage=(0, 0))
-    app._translator.translate.side_effect = lambda text, source: text
-    completed = []
-    app._transcript.write_translation.side_effect = lambda msg, text: completed.append(text)
-    app._transcript.close.side_effect = lambda: completed.append("closed")
+    app._transcript = TranscriptWriter(tmp_path / "transcripts")
+    app._transcript.set_enabled(True)
+    app._translator = Mock(uses_plamo_gateway=True, last_usage=(0, 0), last_plamo_warnings=())
+    app._translator.record_plamo_source.side_effect = lambda text: history.record_source(text, 4, path)
+    app._translator.translate.side_effect = lambda text, source: "translated " + text
     app._asr.finish.side_effect = lambda: app._on_crispasr_result(1, "final", 0, "ja")
     app._asr_thread = threading.Thread(target=app._asr_loop, daemon=True)
     app._translation_thread = threading.Thread(target=app._translation_loop, daemon=True)
@@ -119,28 +126,44 @@ def test_stop_drains_final_asr_and_translation_before_closing(pipeline):
     for i in range(30):
         app._on_crispasr_result(1, f"segment{i}", 0, "ja")
     app.stop()
-    assert completed == [f"segment{i}" for i in range(30)] + ["final", "closed"]
+    lines = Path(app._transcript.session_paths()["all"]).read_text(encoding="utf-8").splitlines()
+    assert [line.strip() for line in lines if line.startswith("  ->")] == [
+        *(f"-> translated segment{i}" for i in range(30)), "-> translated final"]
+    assert app._translator.record_plamo_source.call_count == 31
+    assert path.read_text(encoding="utf-8") == "4\n"
     assert app._asr_thread is None and app._translation_thread is None
     assert not app._accept_asr_results
 
 
-def test_stop_clears_plamo_history_after_final_segment(pipeline, tmp_path):
-    from livetranslate.translation.plamo import history
-
+def test_segment_updates_real_overlay_subtitle_and_primary_language(pipeline, qt, tmp_path):
     app = pipeline
-    path = tmp_path / "plamo_source_history.txt"
-    path.write_text("4\nold\n", encoding="utf-8")
-    app.stop.__func__.__globals__["clear_history"].side_effect = lambda: history.clear_history(path)
-    app._subwin = None
-    app._translator = Mock(uses_plamo_gateway=True, last_usage=(0, 0), last_plamo_warnings=())
-    app._translator.record_plamo_source.side_effect = lambda text: history.record_source(text, 4, path)
-    app._translator.translate.side_effect = lambda text, source: text
-    app._asr.finish.side_effect = lambda: app._on_crispasr_result(1, "final", 0, "ja")
-    app._asr_thread = threading.Thread(target=app._asr_loop, daemon=True)
-    app._translation_thread = threading.Thread(target=app._translation_loop, daemon=True)
-    app._asr_thread.start()
-    app._translation_thread.start()
-    app._on_crispasr_result(1, "segment", 0, "ja")
-    app.stop()
-    assert app._translator.record_plamo_source.call_count == 2
-    assert path.read_text() == "4\n"
+    overlay, subtitle = SubtitleOverlay({}), SubtitleWindow()
+    app._overlay, app._subwin = overlay, subtitle
+    app._transcript = TranscriptWriter(tmp_path / "transcripts")
+    app._transcript.set_enabled(True)
+    app._target_language = "zh-hant"
+    app._translator = Mock(uses_plamo_gateway=False, uses_hymt_raw=False, last_usage=(3, 2))
+    app._translator.translate.return_value = "繁體譯文"
+    try:
+        subtitle.show()
+        qt.processEvents()
+        app._process_segment_text("日本語", "ja")
+        app._translation_queue.put(None)
+        worker = threading.Thread(target=app._translation_loop, daemon=True)
+        worker.start()
+        worker.join(5)
+        assert not worker.is_alive()
+        qt.processEvents()
+        assert len(overlay._messages) == 1
+        message = overlay._messages[1]
+        assert (message._original, message._translated) == ("日本語", "繁體譯文")
+        assert subtitle._sentences == [("日本語", {"ja": "日本語", "zh-hant": "繁體譯文", "": "繁體譯文"})]
+        app._translator.with_target_language.assert_not_called()
+        app._transcript.close()
+        text = Path(app._transcript.session_paths()["all"]).read_text(encoding="utf-8")
+        assert "日本語\n  -> 繁體譯文" in text
+    finally:
+        app._transcript.close()
+        overlay.close()
+        subtitle.close()
+        qt.processEvents()

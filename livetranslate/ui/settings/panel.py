@@ -33,83 +33,53 @@ from livetranslate.ui.dialogs import (
     available_screen_height,
     make_scroll_area,
 )
-from livetranslate.asr.local_settings import CRISPASR_SETTINGS, asr_restart_key
+from livetranslate.asr.local_settings import CRISPASR_SETTINGS
 from livetranslate.ui.settings.crispasr_local import CrispASRLocalSettings
 from livetranslate.i18n import (
     t, SOURCE_LANGUAGES, TARGET_LANGUAGES, UI_LANGUAGES, get_lang,
-    source_language_selection, target_language_selection,
+    source_language_selection,
 )
 from livetranslate.ui.settings.subtitle import SubtitleSettingsWidget
 from livetranslate.subtitles.defaults import DEFAULT_SUBTITLE_WIN_SETTINGS, _merge_settings
-from livetranslate.translation.local.config import LOCAL_BACKEND, server_command, local_model_config
+from livetranslate.translation.local.config import LOCAL_BACKEND
 from livetranslate.translation.local.catalog import PLAMO_MODELS
 from livetranslate.translation.prompts import (OPENAI_PROFILE, PLAMO_PROFILE, HYMT_PROFILE,
-                        PROMPT_DEFAULTS, PROMPT_PRESETS, translation_prompts, format_translation_prompt)
+                        PROMPT_DEFAULTS, PROMPT_PRESETS, format_translation_prompt)
 from livetranslate.ui.settings.translation_local import LocalTranslationSettings
-from livetranslate.translation.plamo.glossary import (GLOSSARY_JSON_PATH, HYMT_GLOSSARY_PATH,
-    glossary_format, glossary_needs_update, prepare_glossary_settings)
+from livetranslate.config.service import SettingsService, active_model_for
+from livetranslate.paths import TRANSCRIPT_DIR
 
 log = logging.getLogger("LiveTranslate.Panel")
-
-from livetranslate.config.settings import (
-    _load_saved_settings, _save_settings, _merge_draft_changes,
-)
-from livetranslate.paths import SETTINGS_FILE, TRANSCRIPT_DIR
-from livetranslate.translation.plamo.glossary import _restore_glossary_file
 
 
 class ControlPanel(QWidget):
     """Settings and monitoring panel."""
 
-    settings_changed = pyqtSignal(dict)
-    model_changed = pyqtSignal(dict)
-    models_list_changed = pyqtSignal(list, int)
-    subtitle_settings_changed = pyqtSignal(dict)
     _bench_result = pyqtSignal(str)
-    reset_positions = pyqtSignal()
-    restart_requested = pyqtSignal()
 
-    def __init__(self, config, saved_settings=None):
+    def __init__(self, config, saved_settings=None, *, settings_service=None):
         super().__init__()
         self._config = config
         self.setWindowTitle(t("window_control_panel"))
         self.setMinimumSize(480, 420)
         self.resize(520, min(650, available_screen_height(self)))
 
-        self._current_settings = deepcopy(saved_settings if saved_settings is not None else (_load_saved_settings() or {}))
-        self._startup_server_command = server_command(self._current_settings)
+        self.settings_service = settings_service or SettingsService(config, saved_settings)
         self._startup_ui_lang = get_lang()
-        self._current_settings["translation_prompts"] = translation_prompts(self._current_settings)
-
-        if "models" not in self._current_settings:
-            tc = config["translation"]
-            self._current_settings["models"] = [
-                {
-                    "name": f"{tc['model']}",
-                    "api_base": tc["api_base"],
-                    "api_key": tc["api_key"],
-                    "model": tc["model"],
-                    "context_turns": tc.get("context_turns", API_MODEL_DEFAULTS["context_turns"]),
-                }
-            ]
-            self._current_settings["active_model"] = USER_DEFAULTS["active_model"]
-
-        self._current_settings["target_language"] = target_language_selection(
-            self._current_settings.get("target_language", config["translation"]["target_language"]),
-            self.get_active_model(),
-        )
+        self.reset_positions_provider = None
         self._confirmation_pending = False
         self._reload_draft = False
         self._reset_positions_pending = False
         self._glossary_update_pending = False
-        self._draft_settings = deepcopy(self._current_settings)
+        self._draft_settings = self.settings_service.snapshot()
         layout = QVBoxLayout(self)
         self._tabs = self._build_tabs()
         layout.addWidget(self._tabs)
         self._collect_draft_settings()
         self._draft_baseline = deepcopy(self._draft_settings)
-        self._current_settings = deepcopy(self._draft_settings)
-        self._startup_asr_key = asr_restart_key(self._current_settings)
+        self.settings_service.initialize_effective(self._draft_settings)
+        self.settings_service.committed.connect(self._on_service_commit)
+        self.settings_service.glossary_warning.connect(self._show_glossary_warning)
 
         footer = QHBoxLayout()
         footer.addStretch()
@@ -142,15 +112,15 @@ class ControlPanel(QWidget):
         self._subtitle_widget._debounce_timer.stop()
         self._confirm_button.setEnabled(True)
         self._tabs.setEnabled(True)
-        self._draft_settings = deepcopy(self._current_settings)
-        self._draft_baseline = deepcopy(self._current_settings)
+        self._draft_settings = self.settings_service.snapshot()
+        self._draft_baseline = self.settings_service.snapshot()
         self._reload_draft = True
 
     def _reload_settings_controls(self):
         old = self._tabs
         current_tab = old.currentIndex()
         old.hide()
-        self._draft_settings = deepcopy(self._current_settings)
+        self._draft_settings = self.settings_service.snapshot()
         self._tabs = self._build_tabs()
         self.layout().replaceWidget(old, self._tabs)
         old.setParent(None)
@@ -723,12 +693,6 @@ class ControlPanel(QWidget):
     def _on_subtitle_settings_changed(self, s):
         self._draft_settings["subtitle_mode"] = deepcopy(s)
 
-    def update_subtitle_settings(self, s):
-        s = _merge_settings(DEFAULT_SUBTITLE_WIN_SETTINGS, s)
-        self._draft_settings["subtitle_mode"] = deepcopy(s)
-        if not self._reload_draft:
-            self._subtitle_widget.update_settings(s)
-
     def _update_flusher_languages(self):
         self._local_translation.set_flusher_languages(
             self._get_asr_lang_code(),
@@ -867,14 +831,6 @@ class ControlPanel(QWidget):
                 item.setFont(font)
             self._model_list.addItem(item)
 
-    def _emit_models_list_changed(self):
-        models = self._current_settings.get("models", [])
-        active_idx = self._current_settings.get("active_model", USER_DEFAULTS["active_model"])
-        if self._current_settings.get("translation_backend", USER_DEFAULTS["translation_backend"]) == LOCAL_BACKEND:
-            self.models_list_changed.emit([local_model_config(self._current_settings)], 0)
-        else:
-            self.models_list_changed.emit(models, active_idx)
-
     def _add_model(self):
         dlg = ModelEditDialog(self)
         if dlg.exec():
@@ -999,66 +955,39 @@ class ControlPanel(QWidget):
 
     def _commit_confirmed_settings(self):
         self._collect_draft_settings()
-        proposed = _merge_draft_changes(self._draft_baseline, self._draft_settings, self._current_settings)
-        # Model-list edits and its selected index form one consistent unit.
-        if self._draft_settings.get("models") != self._draft_baseline.get("models"):
-            proposed["active_model"] = self._draft_settings.get("active_model", USER_DEFAULTS["active_model"])
-        active = self._active_model_for(proposed)
-        proposed["target_language"] = target_language_selection(
-            proposed.get("target_language", self._config["translation"]["target_language"]), active)
-        previous_local = self._current_settings.get(LOCAL_BACKEND) or {}
-        local = proposed[LOCAL_BACKEND]
-        local.pop("host", None)
-        glossary_output = (GLOSSARY_JSON_PATH if glossary_format(local) == "plamo3"
-                           else HYMT_GLOSSARY_PATH)
-        compile_glossary = bool(str(local.get("glossary_path") or "").strip()) and (
-            glossary_needs_update(local, previous_local, force=self._glossary_update_pending))
-        previous_glossary = None
-        try:
-            if compile_glossary and glossary_output.exists():
-                previous_glossary = glossary_output.read_bytes()
-        except OSError as error:
-            log.warning("Unable to snapshot glossary: %s", error)
+        extra = (self.reset_positions_provider() if self._reset_positions_pending
+                 and self.reset_positions_provider else None)
+        result = self.settings_service.commit_changes(
+            self._draft_settings, baseline=self._draft_baseline, origin="panel",
+            prepare_glossary=True, force_glossary=self._glossary_update_pending,
+            extra_changes=extra,
+        )
+        if not result:
             SilentMessageBox.warning(self, self.windowTitle(), t("settings_save_failed"))
             return
-        glossary_error = prepare_glossary_settings(
-            local, previous_local, output=glossary_output, force=self._glossary_update_pending)
-        if glossary_error:
-            SilentMessageBox.warning(self, "Glossary error",
-                                f"{glossary_error}\nTranslation will continue without glossary.")
-        if not _save_settings(proposed):
-            try:
-                if compile_glossary:
-                    _restore_glossary_file(previous_glossary, glossary_output)
-            except OSError as error:
-                log.error("Unable to restore glossary after failed settings save: %s", error)
-            SilentMessageBox.warning(self, self.windowTitle(), t("settings_save_failed"))
-            return
-
-        previous_model = self.get_active_model()
-        previous_prompts = self._current_settings.get("translation_prompts", {})
-        self._current_settings = deepcopy(proposed)
         self._draft_baseline = deepcopy(self._draft_settings)
         self._glossary_update_pending = False
-        if self._reset_positions_pending:
-            self._reset_positions_pending = False
-            self.reset_positions.emit()
-
-        if (
-            server_command(proposed) != self._startup_server_command
-            or asr_restart_key(proposed) != self._startup_asr_key
-            or proposed["ui_lang"] != self._startup_ui_lang
-        ):
-            self.restart_requested.emit()
-        else:
-            self._apply_settings()
-            self._emit_models_list_changed()
-            active = self.get_active_model()
-            if active:
-                profile = active.get("prompt_profile", OPENAI_PROFILE)
-                if active != previous_model or previous_prompts.get(profile) != proposed["translation_prompts"].get(profile):
-                    self.model_changed.emit(active)
+        self._reset_positions_pending = False
+        if not result.restart_required:
             self.hide()
+
+    def _show_glossary_warning(self, error):
+        SilentMessageBox.warning(self, "Glossary error",
+                                f"{error}\nTranslation will continue without glossary.")
+
+    def _on_service_commit(self, previous, current, origin):
+        if previous.get("target_language") != current.get("target_language"):
+            self.update_subtitle_target_language(current["target_language"])
+        if origin == "panel":
+            return
+        if previous.get("asr_language") != current.get("asr_language"):
+            self.sync_external_asr_language(current["asr_language"])
+        if previous.get("active_model") != current.get("active_model"):
+            self.sync_external_active_model(current["active_model"])
+        old_subtitle = previous.get("subtitle_mode") or {}
+        new_subtitle = current.get("subtitle_mode") or {}
+        if old_subtitle.get("click_through") != new_subtitle.get("click_through"):
+            self.sync_external_subtitle_click_through(new_subtitle["click_through"])
 
     def _show_prompt_profile(self):
         if self._translation_backend.currentData() == LOCAL_BACKEND:
@@ -1143,39 +1072,11 @@ class ControlPanel(QWidget):
         self._subtitle_widget._debounce_timer.stop()
         self._draft_settings["subtitle_mode"] = deepcopy(self._subtitle_widget.get_settings())
 
-    def _apply_settings(self):
-        """Publish committed settings only, including initial startup."""
-        safe_keys = (
-            "asr_language", CRISPASR_SETTINGS, "audio_device", "mic_device",
-            "timeout", "auto_save_transcript", "style",
-            "translation_backend", "ui_lang", LOCAL_BACKEND, "subtitle_mode",
-            "target_language", "active_model",
-        )
-        safe = {k: self._current_settings[k] for k in safe_keys if k in self._current_settings}
-        log.info(f"Settings applied: {safe}")
-        self.settings_changed.emit(self.get_settings())
-        self.subtitle_settings_changed.emit(deepcopy(self._current_settings["subtitle_mode"]))
-
     def get_settings(self):
-        return deepcopy(self._current_settings)
-
-    @staticmethod
-    def _active_model_for(settings):
-        if settings.get("translation_backend", USER_DEFAULTS["translation_backend"]) == LOCAL_BACKEND:
-            return local_model_config(settings)
-        models = settings.get("models", [])
-        idx = settings.get("active_model", USER_DEFAULTS["active_model"])
-        if 0 <= idx < len(models):
-            return deepcopy(models[idx])
-        return None
-
-    def get_active_model(self) -> dict | None:
-        return self._active_model_for(self._current_settings)
+        return self.settings_service.snapshot()
 
     def get_draft_active_model(self) -> dict | None:
         proposed = {**self._draft_settings, "translation_backend": self._translation_backend.currentData(),
                     LOCAL_BACKEND: self._local_translation.get_settings()}
-        return self._active_model_for(proposed)
+        return active_model_for(proposed)
 
-    def has_saved_settings(self) -> bool:
-        return SETTINGS_FILE.exists()

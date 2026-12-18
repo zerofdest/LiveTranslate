@@ -14,12 +14,12 @@ from pathlib import Path
 
 from livetranslate.paths import (
     SETTINGS_FILE as SETTINGS_PATH, PLAMO_HISTORY_FILE as HISTORY_PATH,
-    PLAMO_GLOSSARY_FILE as GLOSSARY_JSON_PATH,
+    GLOSSARY_INDEX_FILE,
 )
 from livetranslate.translation.plamo.prompt import (
     normalize_language_code, build_pfml3_prompt, sanitize, STOP_STRINGS,
 )
-from livetranslate.translation.plamo.glossary import load_matching_glossary
+from livetranslate.translation.glossary import EMPTY_INDEX, get_glossary_index
 from livetranslate.translation.plamo.history import read_source_history
 from livetranslate.translation.plamo.client import _request
 
@@ -167,15 +167,12 @@ class Handler(BaseHTTPRequestHandler):
 
 class PlamoService:
     def __init__(self, backend_port, model, *, settings_path=SETTINGS_PATH,
-                 history_path=HISTORY_PATH, glossary_output=GLOSSARY_JSON_PATH):
+                 history_path=HISTORY_PATH, glossary_output=GLOSSARY_INDEX_FILE):
         self.backend_port = backend_port
         self.model = model
         self.settings_path = settings_path
         self.history_path = history_path
         self.glossary_output = glossary_output
-        self._glossary_revision = None
-        self._glossary_entries = []
-        self._glossary_lock = threading.Lock()
         self._request_ids = count(1)
         self._console_lock = threading.Lock()
 
@@ -195,21 +192,10 @@ class PlamoService:
         self._console(f"{label} {summary}")
 
     def _prepared_glossary(self, local):
-        """Load compiled JSON only when the committed glossary revision changes."""
-        revision = local.get("glossary_revision")
-        if (not revision or not local.get("glossary_enabled", LOCAL_TRANSLATION_DEFAULTS["glossary_enabled"])
-                or local.get("glossary_format", LOCAL_TRANSLATION_DEFAULTS["glossary_format"]) != "plamo3"):
-            return []
-        with self._glossary_lock:
-            if revision != self._glossary_revision:
-                self._glossary_entries = []
-                try:
-                    self._glossary_entries = json.loads(
-                        Path(self.glossary_output).read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError, UnicodeError) as error:
-                    log.error("Could not load prepared glossary: %s", error)
-                self._glossary_revision = revision
-            return self._glossary_entries
+        """Use only the committed revision of the shared persisted index."""
+        if not local.get("glossary_enabled", LOCAL_TRANSLATION_DEFAULTS["glossary_enabled"]):
+            return EMPTY_INDEX
+        return get_glossary_index(self.glossary_output, local.get("glossary_revision"))
 
     def translate(self, text, source_lang, target_lang):
         # Settings are committed locally, never accepted from a Google request.
@@ -228,7 +214,7 @@ class PlamoService:
             log.warning("Ignoring invalid PLaMo context description")
             prompt = PROMPT_DEFAULTS[PLAMO_PROFILE]
         local = settings.get("llama_cpp_local") or {}
-        glossary = load_matching_glossary(sanitize(text), self._prepared_glossary(local))
+        glossary = self._prepared_glossary(local).match(sanitize(text))
         pfml = build_pfml3_prompt(
             text, target_lang, source_lang=source_lang, prompt=prompt,
             source_history=read_source_history(text, self.history_path), glossary=glossary,

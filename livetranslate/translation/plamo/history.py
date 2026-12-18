@@ -1,12 +1,15 @@
 """Source-only history shared by the FIFO worker and gateway."""
 
 import logging
+from collections import deque
 from pathlib import Path
 
 from livetranslate.paths import PLAMO_HISTORY_FILE as HISTORY_PATH
 from livetranslate.storage.atomic import atomic_text as _atomic_text
 
 log = logging.getLogger("LiveTranslate.PLaMo")
+MAX_CONTEXT_TURNS = 20
+MAX_SOURCE_RECORDS = MAX_CONTEXT_TURNS + 1  # Include the current request.
 
 
 def normalize_source(text):
@@ -34,7 +37,7 @@ def clear_history(path=HISTORY_PATH, *, context_turns=None):
         try:
             header = raw_header.decode("utf-8")
             turns = int(header.strip())
-            if not 0 <= turns <= 20:
+            if not 0 <= turns <= MAX_CONTEXT_TURNS:
                 raise ValueError("Invalid context count")
         except (UnicodeError, ValueError):
             log.warning("PLaMo history has an invalid context count; clearing the file")
@@ -49,35 +52,30 @@ def clear_history(path=HISTORY_PATH, *, context_turns=None):
 
 
 def record_source(text, turns, path=HISTORY_PATH):
-    """Called once by the FIFO consumer, before any requests for this segment."""
+    """Record once per FIFO segment; retain the latest 21 complete sources."""
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
     text = normalize_source(text)
     header = f"{int(turns)}\n"
+    recent = deque(maxlen=MAX_SOURCE_RECORDS)
     try:
         with path.open(encoding="utf-8", newline="") as stream:
             previous_header = stream.readline()
-            previous_body = stream.read() if previous_header != header else None
+            if previous_header.strip().isdigit():
+                # Preserve history across context-count changes and trim legacy files.
+                recent.extend(line for line in stream if line.endswith("\n"))
     except FileNotFoundError:
-        previous_header, previous_body = "", ""
-    if previous_header != header:
-        # Preserve previous records if the user changed the context count.
-        if previous_header and not previous_header.strip().isdigit():
-            previous_body = ""
-        _atomic_text(path, header + (previous_body or "") + text + "\n")
-    else:
-        with path.open("a", encoding="utf-8", newline="\n") as stream:
-            stream.write(text + "\n")
+        pass
+    recent.append(text + "\n")
+    _atomic_text(path, header + "".join(recent))
     return text
 
 
 def read_source_history(text, path=HISTORY_PATH):
     """Never use history unless the last complete source equals the request."""
-    from collections import deque
     try:
         with Path(path).open(encoding="utf-8", newline="") as stream:
             turns = int(stream.readline().strip())
-            if not 0 <= turns <= 20:
+            if not 0 <= turns <= MAX_CONTEXT_TURNS:
                 raise ValueError("Context count must be between 0 and 20")
             if not turns:
                 return ""

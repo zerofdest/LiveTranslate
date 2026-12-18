@@ -88,9 +88,6 @@ class CrispASRLibrary:
             # Disable unused internal polling buffers (otherwise they grow each turn).
             self.asr_segment_callback = _bind(dll, "crispasr_session_set_segment_callback", None, p, SEGMENT_CB, p)
             self.asr_token_callback = _bind(dll, "crispasr_session_set_token_callback", None, p, TOKEN_CB, p)
-            # ggml's registry is initialized by the session ABI when opening ASR.
-            ggml = self.ggml = C.CDLL(str(self.directory / "ggml.dll"))
-            self.gpu_device = _bind(ggml, "ggml_backend_dev_by_type", p, i)
             _bind(dll, "whisper_log_set", None, LOG_CB, p)(_native_log, None)
         except BaseException:
             self._dll_directory.close()
@@ -163,15 +160,12 @@ class ASRModel:
     def __init__(self, lib, path, backend, language):
         self.lib = lib
         self.language = language
+        # Prefer GPU acceleration; let CrispASR select a CPU backend when needed.
         params = OpenParams(2, 4, 1, 0, 1, -1)
         self.ctx = lib.asr_open(os.fsencode(path), backend.encode("ascii"), C.byref(params))
         if not self.ctx:
             raise RuntimeError(f"Could not initialize ASR ({backend}): {path}")
         try:
-            # GGML_BACKEND_DEVICE_TYPE_GPU = 1; IGPU = 2.
-            # use_gpu is a preference in the C ABI, so refuse a CPU-only runtime.
-            if not (lib.gpu_device(1) or lib.gpu_device(2)):
-                raise RuntimeError("No ggml GPU device registered. Install a GPU-enabled CrispASR build and its GPU dependencies")
             if lib.asr_rate(self.ctx) != SAMPLE_RATE:
                 raise RuntimeError("ASR backend must accept 16 kHz PCM")
             if lib.asr_word_timestamps(self.ctx, 0) != 0:

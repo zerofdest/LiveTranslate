@@ -587,7 +587,7 @@ class SubtitleWindow(QWidget):
         self.move(self.x(), self.y() - (new_h - old_h) // 2)
         self.setFixedHeight(new_h)
         self._clamp_to_screen()
-        self.position_changed.emit()
+        # Content-driven centering is not a user settings edit.
 
     def _fit_height_animated(self):
         new_h = self._calc_target_height()
@@ -610,7 +610,6 @@ class SubtitleWindow(QWidget):
         def on_finished():
             self.setFixedHeight(new_h)
             self._clamp_to_screen()
-            self.position_changed.emit()
         anim.finished.connect(on_finished)
 
         self._height_anim = anim
