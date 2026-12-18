@@ -132,13 +132,13 @@ def test_stop_drains_final_asr_and_translation_before_closing(pipeline):
     completed = []
     app._transcript.write_translation.side_effect = lambda msg, text: completed.append(text)
     app._transcript.close.side_effect = lambda: completed.append("closed")
-    app._asr.finish.side_effect = lambda: app._on_crispasr_result(1, "final", 0)
+    app._asr.finish.side_effect = lambda: app._on_crispasr_result(1, "final", 0, "ja")
     app._asr_thread = threading.Thread(target=app._asr_loop, daemon=True)
     app._translation_thread = threading.Thread(target=app._translation_loop, daemon=True)
     app._asr_thread.start()
     app._translation_thread.start()
     for i in range(30):
-        app._on_crispasr_result(1, f"segment{i}", 0)
+        app._on_crispasr_result(1, f"segment{i}", 0, "ja")
     app.stop()
     assert completed == [f"segment{i}" for i in range(30)] + ["final", "closed"]
     assert app._asr_thread is None and app._translation_thread is None
@@ -156,12 +156,12 @@ def test_stop_clears_plamo_history_after_final_segment(pipeline, tmp_path):
     app._translator = Mock(uses_plamo_gateway=True, last_usage=(0, 0), last_plamo_warnings=())
     app._translator.record_plamo_source.side_effect = lambda text: history.record_source(text, 4, path)
     app._translator.translate.side_effect = lambda text, source: text
-    app._asr.finish.side_effect = lambda: app._on_crispasr_result(1, "final", 0)
+    app._asr.finish.side_effect = lambda: app._on_crispasr_result(1, "final", 0, "ja")
     app._asr_thread = threading.Thread(target=app._asr_loop, daemon=True)
     app._translation_thread = threading.Thread(target=app._translation_loop, daemon=True)
     app._asr_thread.start()
     app._translation_thread.start()
-    app._on_crispasr_result(1, "segment", 0)
+    app._on_crispasr_result(1, "segment", 0, "ja")
     app.stop()
     assert app._translator.record_plamo_source.call_count == 2
     assert path.read_text() == "4\n"

@@ -2,12 +2,14 @@
 LiveTranslate - Real-time translation using WASAPI loopback and CrispASR.
 """
 
+from livetranslate.config.defaults import STARTUP_CONFIG, USER_DEFAULTS, DEFAULT_SOURCE_LANGUAGE, OVERLAY_DEFAULTS, DEFAULT_SUBTITLE_WIN_SETTINGS
+
 import sys
 import signal
 import logging
 import threading
 import os
-import yaml
+from copy import deepcopy
 from datetime import datetime
 
 
@@ -34,7 +36,7 @@ from livetranslate.ui.log_window import LogWindow
 from livetranslate.ui.tray import WindowVisibilityAction, SilentTrayNotifications
 from livetranslate.ui.settings.panel import ControlPanel
 from livetranslate.config.settings import _load_saved_settings, _save_settings
-from livetranslate.paths import SETTINGS_FILE, LOG_DIR, DEFAULT_CONFIG_FILE, initialize_layout
+from livetranslate.paths import SETTINGS_FILE, LOG_DIR, initialize_layout
 from livetranslate.ui.dialogs import ModelEditDialog
 from livetranslate.launcher import LAUNCHED_ENV, RESTART_EXIT_CODE, restart_after_exit
 from livetranslate.i18n import (
@@ -63,7 +65,6 @@ def setup_logging():
         "httpcore",
         "httpx",
         "openai",
-        "websockets",
     ):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
@@ -110,8 +111,7 @@ def create_app_icon() -> QIcon:
 
 
 def load_config():
-    with open(DEFAULT_CONFIG_FILE, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f)
+    return deepcopy(STARTUP_CONFIG)
 
 
 def main():
@@ -121,7 +121,7 @@ def main():
     config = load_config()
     saved = _load_saved_settings()
 
-    _active_idx = (saved or {}).get("active_model", 0)
+    _active_idx = (saved or {}).get("active_model", USER_DEFAULTS["active_model"])
     _models = (saved or {}).get("models", [])
     if 0 <= _active_idx < len(_models):
         _m = _models[_active_idx]
@@ -163,20 +163,20 @@ def main():
         )
 
         dlg = ModelEditDialog(None, {
-            "name": "hunyuan-mt-chimera-7b",
-            "api_base": "http://127.0.0.1:1234/v1",
-            "api_key": config["translation"].get("api_key", "none"),
-            "model": "hunyuan-mt-chimera-7b",
+            "name": config["translation"]["model"],
+            "api_base": config["translation"]["api_base"],
+            "api_key": config["translation"]["api_key"],
+            "model": config["translation"]["model"],
         })
         dlg.setWindowTitle(t("setup_api_title"))
         if dlg.exec() == QDialog.DialogCode.Accepted:
             data = dlg.get_data()
             if data.get("api_key"):
                 saved["models"] = [data]
-                saved["active_model"] = 0
+                saved["active_model"] = USER_DEFAULTS["active_model"]
                 _save_settings(saved)
                 log.info(f"Translation API configured: {data['name']}")
-        # If user skips, ControlPanel will create default placeholder from config.yaml
+        # If user skips, ControlPanel will create default placeholder from config/defaults.py
 
     log_window = LogWindow()
     log_handler = log_window.get_handler()
@@ -196,7 +196,7 @@ def main():
             else:
                 screen = QApplication.primaryScreen()
                 geo = screen.availableGeometry()
-                overlay.move(geo.right() - overlay.width() - 20, geo.bottom() - overlay.height() - 60)
+                overlay.move(geo.right() - overlay.width() - OVERLAY_DEFAULTS["right_margin"], geo.bottom() - overlay.height() - OVERLAY_DEFAULTS["bottom_margin"])
         if ow and oh:
             overlay.resize(ow, oh)
     overlay.show()
@@ -204,7 +204,7 @@ def main():
     # Subtitle window
     subwin_cfg = panel.get_settings().get("subtitle_mode")
     subwin = SubtitleWindow(subwin_cfg)
-    subwin_was_enabled = (subwin_cfg or {}).get("enabled", False)
+    subwin_was_enabled = (subwin_cfg or {}).get("enabled", DEFAULT_SUBTITLE_WIN_SETTINGS["enabled"])
 
     live_trans = LiveTranslateApp(config)
     live_trans.set_overlay(overlay)
@@ -214,8 +214,8 @@ def main():
     def _deferred_init():
         panel._apply_settings()
         models = panel.get_settings().get("models", [])
-        active_idx = panel.get_settings().get("active_model", 0)
-        if panel.get_settings().get("translation_backend") == LOCAL_BACKEND:
+        active_idx = panel.get_settings().get("active_model", USER_DEFAULTS["active_model"])
+        if panel.get_settings().get("translation_backend", USER_DEFAULTS["translation_backend"]) == LOCAL_BACKEND:
             overlay.set_models([local_model_config(panel.get_settings())], 0)
         else:
             overlay.set_models(models, active_idx)
@@ -228,8 +228,6 @@ def main():
         active_model = panel.get_active_model()
         if active_model:
             live_trans._on_model_changed(active_model)
-
-    QTimer.singleShot(100, _deferred_init)
 
     tray = QSystemTrayIcon()
     tray.setToolTip(t("tray_tooltip"))
@@ -367,7 +365,7 @@ def main():
     # Quick toggle for subtitle-window click-through (mirrors the settings checkbox).
     subwin_ct_action = QAction(t("subwin_click_through_tray"), checkable=True)
     _subwin_init = panel.get_settings().get("subtitle_mode") or {}
-    subwin_ct_action.setChecked(bool(_subwin_init.get("click_through", False)))
+    subwin_ct_action.setChecked(bool(_subwin_init.get("click_through", DEFAULT_SUBTITLE_WIN_SETTINGS["click_through"])))
 
     def on_toggle_subwin_ct(checked):
         subwin.set_click_through(checked)
@@ -392,7 +390,7 @@ def main():
     def _on_panel_subtitle_changed(s):
         subwin.apply_settings(s)
         subwin_ct_action.blockSignals(True)
-        subwin_ct_action.setChecked(bool(s.get("click_through", False)))
+        subwin_ct_action.setChecked(bool(s.get("click_through", DEFAULT_SUBTITLE_WIN_SETTINGS["click_through"])))
         subwin_ct_action.blockSignals(False)
 
     panel.subtitle_settings_changed.connect(_on_panel_subtitle_changed)
@@ -496,8 +494,8 @@ def main():
         model_menu.clear()
         settings = panel.get_settings()
         models = settings.get("models", [])
-        active = settings.get("active_model", 0)
-        if settings.get("translation_backend") == LOCAL_BACKEND:
+        active = settings.get("active_model", USER_DEFAULTS["active_model"])
+        if settings.get("translation_backend", USER_DEFAULTS["translation_backend"]) == LOCAL_BACKEND:
             models = [local_model_config(settings)]
             active = 0
         for i, m in enumerate(models):
@@ -510,7 +508,7 @@ def main():
             model_menu.addAction(action)
 
     def _on_tray_model_switch(index):
-        if panel.get_settings().get("translation_backend") == LOCAL_BACKEND:
+        if panel.get_settings().get("translation_backend", USER_DEFAULTS["translation_backend"]) == LOCAL_BACKEND:
             return
         models = panel.get_settings().get("models", [])
         if 0 <= index < len(models):
@@ -525,7 +523,7 @@ def main():
             overlay.set_models(models, index)
 
     def on_overlay_model_switch(index):
-        if panel.get_settings().get("translation_backend") == LOCAL_BACKEND:
+        if panel.get_settings().get("translation_backend", USER_DEFAULTS["translation_backend"]) == LOCAL_BACKEND:
             return
         models = panel.get_settings().get("models", [])
         if 0 <= index < len(models):
@@ -600,18 +598,25 @@ def main():
         _asr_lang_actions[code] = action
 
     def _sync_asr_language_controls(*_):
-        code = panel.get_settings().get("asr_language", "auto")
+        code = panel.get_settings().get("asr_language", DEFAULT_SOURCE_LANGUAGE)
         overlay.set_source_language(code)
         if code in _asr_lang_actions:
             _asr_lang_actions[code].setChecked(True)
 
     def _on_tray_asr_lang(code):
         settings = panel.get_settings()
+        if code == settings.get("asr_language", DEFAULT_SOURCE_LANGUAGE):
+            _sync_asr_language_controls()
+            return
         settings["asr_language"] = code
+        if not _save_settings(settings):
+            _sync_asr_language_controls()
+            SilentMessageBox.warning(panel, panel.windowTitle(), t("settings_save_failed"))
+            return
         panel._current_settings["asr_language"] = code
-        _save_settings(settings)
         panel.sync_external_asr_language(code)
-        _sync_asr_language_controls()
+        panel._apply_settings()
+
 
     menu.addMenu(asr_lang_menu)
     menu.addSeparator()
@@ -691,7 +696,13 @@ def main():
 
     live_trans.set_memory_warning_callback(_on_memory_warning)
 
-    QTimer.singleShot(500, on_start)
+    def _initialize_and_start():
+        # Load the committed runtime configuration before capture starts. The
+        # launcher repeats this initialization when the GUI exits with 75.
+        _deferred_init()
+        on_start()
+
+    QTimer.singleShot(100, _initialize_and_start)
     signal.signal(signal.SIGINT, lambda *_: on_quit())
     timer = QTimer()
     timer.timeout.connect(lambda: None)

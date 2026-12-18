@@ -1,5 +1,7 @@
 """Settings and downloads for local llama.cpp translation."""
 
+from livetranslate.config.defaults import LOCAL_TRANSLATION_DEFAULTS, DEFAULT_SOURCE_LANGUAGE
+
 import re
 from threading import Event, Thread
 
@@ -177,14 +179,132 @@ class _DownloadDialog(QDialog):
             self._close_btn.setEnabled(False)
 
 
-class LocalTranslationSettings(QGroupBox):
+class LocalSettingsHelpers:
+    """Shared controls, status lights and downloads for local engines."""
+
+    def _add_path(self, layout, label_key, value, default, button_key, download):
+        label = QLabel(t(label_key))
+        layout.addWidget(label)
+        row = QHBoxLayout()
+        light = QLabel()
+        light.setFixedSize(10, 10)
+        row.addWidget(light)
+        field = QLineEdit(value)
+        field.setPlaceholderText(str(default))
+        label.setBuddy(field)
+        row.addWidget(field, 1)
+        open_button = QPushButton(t("local_open_folder"))
+        open_button.clicked.connect(lambda: self._open_path(field))
+        row.addWidget(open_button)
+        download_button = QPushButton(t(button_key))
+        download_button.clicked.connect(download)
+        row.addWidget(download_button)
+        layout.addLayout(row)
+        return field, light
+
+    def _int_field(self, layout, label, minimum, maximum, value, *, step=1):
+        field = QSpinBox()
+        field.setRange(minimum, maximum)
+        field.setSingleStep(step)
+        field.setValue(value)
+        layout.addRow(label, field)
+        return field
+
+    def _float_field(self, minimum, maximum):
+        field = QDoubleSpinBox()
+        field.setDecimals(3)
+        field.setRange(minimum, maximum)
+        field.setSingleStep(0.05)
+        return field
+
+    @staticmethod
+    def _custom_path(field):
+        path = field.text().strip()
+        return "" if path == field.placeholderText() else path
+
+    @staticmethod
+    def _directory(field):
+        return resolve_user_path(field.text().strip() or field.placeholderText())
+
+    @staticmethod
+    def _set_light(light, color, message):
+        colors = {"gray": "#80868b", "red": "#d63a43", "yellow": "#dda000", "green": "#2c9d52"}
+        light.setStyleSheet(f"background-color: {colors[color]}; border-radius: 5px;")
+        light.setToolTip(message)
+        light.setAccessibleName(message)
+
+    def _discard_probe(self):
+        process = self._probe_process
+        self._probe_process = None
+        if process is None:
+            return
+        if process.state() == QProcess.ProcessState.NotRunning:
+            process.deleteLater()
+            return
+
+        def finish_discard(state):
+            if state == QProcess.ProcessState.NotRunning:
+                process.deleteLater()
+            elif state == QProcess.ProcessState.Running:
+                process.kill()
+
+        process.stateChanged.connect(finish_discard)
+        finish_discard(process.state())
+
+    def _open_path(self, field):
+        try:
+            directory = self._directory(field)
+            directory.mkdir(parents=True, exist_ok=True)
+            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(directory))):
+                raise OSError(str(directory))
+        except (OSError, RuntimeError, ValueError) as error:
+            SilentMessageBox.warning(self, t("local_open_folder"), t("local_open_failed").format(error=error))
+
+    def _choose_runtime_asset(self, assets, release_url, release_label):
+        chooser = QDialog(self)
+        chooser.setWindowTitle(t("local_download_update"))
+        layout = QVBoxLayout(chooser)
+        packages = QComboBox()
+        for package in assets:
+            packages.addItem(f"{package.filename} ({package.size})", package)
+        packages.activated.connect(chooser.accept)
+        layout.addWidget(packages)
+        release = QLabel(f'<a href="{release_url}">{t(release_label)}</a>')
+        release.setOpenExternalLinks(True)
+        layout.addWidget(release)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(t("local_continue"))
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(t("local_cancel"))
+        buttons.accepted.connect(chooser.accept)
+        buttons.rejected.connect(chooser.reject)
+        layout.addWidget(buttons)
+        try:
+            return packages.currentData() if chooser.exec() == QDialog.DialogCode.Accepted else None
+        finally:
+            chooser.deleteLater()
+
+    def _show_download(self, asset, field):
+        try:
+            directory = self._directory(field)
+        except (OSError, RuntimeError, ValueError) as error:
+            SilentMessageBox.warning(self, t("local_download"), t("local_download_failed").format(error=error))
+            return
+        dialog = _DownloadDialog(self, asset, directory)
+        try:
+            dialog.exec()
+        finally:
+            dialog.stop_worker()
+            dialog.deleteLater()
+
+
+class LocalTranslationSettings(LocalSettingsHelpers, QGroupBox):
     confirmation_checked = pyqtSignal(bool)
     model_changed = pyqtSignal()
     glossary_update_requested = pyqtSignal(str)
 
     def __init__(self, settings):
         super().__init__(t("group_llama_local"))
-        self._flusher_source_lang = "auto"
+        self._flusher_source_lang = DEFAULT_SOURCE_LANGUAGE
         self._flusher_target_lang = DEFAULT_TARGET_LANGUAGE
         self._probe_process = None
         self._confirmation_downloads = None
@@ -205,7 +325,7 @@ class LocalTranslationSettings(QGroupBox):
         self._runtime_edit.textChanged.connect(self._invalidate_build)
         self._runtime_edit.editingFinished.connect(self._check_runtime)
 
-        self._glossary_edit = QLineEdit(settings.get("glossary_path") or "")
+        self._glossary_edit = QLineEdit(settings.get("glossary_path") or LOCAL_TRANSLATION_DEFAULTS["glossary_path"])
         self._glossary_edit.setPlaceholderText("Optional UTF-8 glossary file")
         self._glossary_browse = QPushButton("Browse...")
         self._glossary_browse.clicked.connect(self._choose_glossary)
@@ -251,13 +371,11 @@ class LocalTranslationSettings(QGroupBox):
 
         basic = QFormLayout()
         self._context_turns = self._int_field(
-            basic, t("label_context_turns"), 0, 20, settings.get("context_turns", 3),
+            basic, t("label_context_turns"), 0, 20, settings.get("context_turns", LOCAL_TRANSLATION_DEFAULTS["context_turns"]),
         )
         self._ctx_size = self._int_field(basic, "--ctx-size", 0, 2**31 - 1, settings.get("ctx_size", SERVER_DEFAULTS["ctx_size"]), step=128)
         self._n_predict = self._int_field(basic, "--n-predict", -2, 2**31 - 1, settings.get("n_predict", SERVER_DEFAULTS["n_predict"]), step=64)
         self._parallel = self._int_field(basic, "--parallel", -1, 2**31 - 1, settings.get("parallel", SERVER_DEFAULTS["parallel"]))
-        self._host = QLineEdit(settings.get("host") or SERVER_DEFAULTS["host"])
-        basic.addRow("--host", self._host)
         self._port = self._int_field(basic, "--port", 1, 65535, settings.get("port", SERVER_DEFAULTS["port"]))
         self._update_context_availability()
         layout.addLayout(basic)
@@ -338,40 +456,6 @@ class LocalTranslationSettings(QGroupBox):
         self._flusher_url.setText(url)
         self._flusher_url.setCursorPosition(0)
 
-    def _add_path(self, layout, label_key, value, default, button_key, download):
-        label = QLabel(t(label_key))
-        layout.addWidget(label)
-        row = QHBoxLayout()
-        light = QLabel()
-        light.setFixedSize(10, 10)
-        row.addWidget(light)
-        field = QLineEdit(value)
-        field.setPlaceholderText(str(default))
-        label.setBuddy(field)
-        row.addWidget(field, 1)
-        open_button = QPushButton(t("local_open_folder"))
-        open_button.clicked.connect(lambda: self._open_path(field))
-        row.addWidget(open_button)
-        download_button = QPushButton(t(button_key))
-        download_button.clicked.connect(download)
-        row.addWidget(download_button)
-        layout.addLayout(row)
-        return field, light
-
-    def _int_field(self, layout, label, minimum, maximum, value, *, step=1):
-        field = QSpinBox()
-        field.setRange(minimum, maximum)
-        field.setSingleStep(step)
-        field.setValue(value)
-        layout.addRow(label, field)
-        return field
-
-    def _float_field(self, minimum, maximum):
-        field = QDoubleSpinBox()
-        field.setDecimals(3)
-        field.setRange(minimum, maximum)
-        field.setSingleStep(0.05)
-        return field
 
     def _load_model_options(self):
         options = sampling_options(self._model, self._model_options)
@@ -395,14 +479,11 @@ class LocalTranslationSettings(QGroupBox):
         return options
 
     def _update_context_availability(self):
-        supported = self._model in PLAMO_MODELS
         self._context_turns.setEnabled(True)
         self._glossary_edit.setEnabled(True)
         self._glossary_browse.setEnabled(True)
         self._update_glossary_buttons()
-        self._host.setEnabled(not supported)
-        self._host.setToolTip("PLaMo uses loopback only (127.0.0.1)." if supported else "")
-        self._port.setToolTip("PLaMo Google-style /translate port." if supported else "")
+        self._port.setToolTip("PLaMo Google-style /translate port." if self._model in PLAMO_MODELS else "")
         self._context_turns.setToolTip(t("context_turns_hint"))
 
     def _update_glossary_buttons(self):
@@ -479,7 +560,6 @@ class LocalTranslationSettings(QGroupBox):
             "ctx_size": self._ctx_size.value(),
             "n_predict": self._n_predict.value(),
             "parallel": self._parallel.value(),
-            "host": self._host.text().strip() or SERVER_DEFAULTS["host"],
             "port": self._port.value(),
             "cache_ram": self._cache_ram.value(),
             "model_options": {**self._model_options, sampling_key(self._model): self._sampling_options()},
@@ -523,21 +603,6 @@ class LocalTranslationSettings(QGroupBox):
         if self._confirmation_downloads is downloads:
             self._check_runtime(confirming=True)
 
-    @staticmethod
-    def _custom_path(field):
-        path = field.text().strip()
-        return "" if path == field.placeholderText() else path
-
-    @staticmethod
-    def _directory(field):
-        return resolve_user_path(field.text().strip() or field.placeholderText())
-
-    @staticmethod
-    def _set_light(light, color, message):
-        colors = {"gray": "#80868b", "red": "#d63a43", "yellow": "#dda000", "green": "#2c9d52"}
-        light.setStyleSheet(f"background-color: {colors[color]}; border-radius: 5px;")
-        light.setToolTip(message)
-        light.setAccessibleName(message)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -552,23 +617,6 @@ class LocalTranslationSettings(QGroupBox):
         self.cancel_confirmation()
         super().hideEvent(event)
 
-    def _discard_probe(self):
-        process = self._probe_process
-        self._probe_process = None
-        if process is None:
-            return
-        if process.state() == QProcess.ProcessState.NotRunning:
-            process.deleteLater()
-            return
-
-        def finish_discard(state):
-            if state == QProcess.ProcessState.NotRunning:
-                process.deleteLater()
-            elif state == QProcess.ProcessState.Running:
-                process.kill()
-
-        process.stateChanged.connect(finish_discard)
-        finish_discard(process.state())
 
     def _invalidate_build(self):
         self._discard_probe()
@@ -637,51 +685,14 @@ class LocalTranslationSettings(QGroupBox):
         self._set_light(self._model_light, "green" if exists else "red", t(key).format(filename=self._model))
         return exists
 
-    def _open_path(self, field):
-        try:
-            directory = self._directory(field)
-            directory.mkdir(parents=True, exist_ok=True)
-            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(directory))):
-                raise OSError(str(directory))
-        except (OSError, RuntimeError, ValueError) as error:
-            SilentMessageBox.warning(self, t("local_open_folder"), t("local_open_failed").format(error=error))
 
     def _choose_runtime(self):
-        chooser = QDialog(self)
-        chooser.setWindowTitle(t("local_download_update"))
-        layout = QVBoxLayout(chooser)
-        packages = QComboBox()
-        for package in LLAMA_PACKAGES:
-            packages.addItem(f"{package.filename} ({package.size})", package)
-        packages.activated.connect(chooser.accept)
-        layout.addWidget(packages)
-        release = QLabel(f'<a href="{LLAMA_RELEASE_URL}">{t("local_release_page")}</a>')
-        release.setOpenExternalLinks(True)
-        layout.addWidget(release)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(t("local_continue"))
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(t("local_cancel"))
-        buttons.accepted.connect(chooser.accept)
-        buttons.rejected.connect(chooser.reject)
-        layout.addWidget(buttons)
-        if chooser.exec() == QDialog.DialogCode.Accepted:
-            self._show_download(packages.currentData(), self._runtime_edit)
+        asset = self._choose_runtime_asset(LLAMA_PACKAGES, LLAMA_RELEASE_URL, "local_release_page")
+        if asset is not None:
+            self._show_download(asset, self._runtime_edit)
             self._check_runtime()
-        chooser.deleteLater()
 
     def _download_model(self):
         self._show_download(MODEL_ASSETS[self._model], self._model_edit)
         self._check_model()
 
-    def _show_download(self, asset, field):
-        try:
-            directory = self._directory(field)
-        except (OSError, RuntimeError, ValueError) as error:
-            SilentMessageBox.warning(self, t("local_download"), t("local_download_failed").format(error=error))
-            return
-        dialog = _DownloadDialog(self, asset, directory)
-        try:
-            dialog.exec()
-        finally:
-            dialog.stop_worker()
-            dialog.deleteLater()

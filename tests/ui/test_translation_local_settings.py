@@ -289,3 +289,16 @@ def test_flusher_section_url_copy_and_model_visibility(qt):
         assert "flusher_url" not in panel.get_settings()
     finally:
         panel.close()
+
+
+def test_host_field_removed_for_all_local_models(qt):
+    from livetranslate.translation.local.catalog import MODEL_ASSETS
+    from livetranslate.ui.settings.translation_local import LocalTranslationSettings
+    panel = LocalTranslationSettings({"host": "0.0.0.0"})
+    try:
+        for model in MODEL_ASSETS:
+            panel._model_combo.setCurrentText(model)
+            assert not hasattr(panel, "_host")
+            assert "host" not in panel.get_settings()
+    finally:
+        panel.close()

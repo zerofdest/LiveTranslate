@@ -1,3 +1,5 @@
+
+from livetranslate.config.defaults import STARTUP_CONFIG, DEFAULT_TARGET_LANGUAGE, DEFAULT_SOURCE_LANGUAGE, API_MODEL_DEFAULTS, API_TIMEOUT, API_CONNECT_TIMEOUT, API_MAX_RETRIES, DIRECT_TRANSLATOR_THINKING_STYLE
 import json
 import logging
 import re
@@ -18,13 +20,13 @@ from livetranslate.translation.prompts import (
 
 
 def make_openai_client(
-    api_base: str, api_key: str, proxy: str = "none", timeout=None, max_retries=0
+    api_base: str, api_key: str, proxy: str = API_MODEL_DEFAULTS["proxy"], timeout=None, max_retries=API_MAX_RETRIES
 ) -> OpenAI:
     # openai 3.x rejects an empty key; keyless servers (Ollama, llama.cpp) accept any value
     # SDK retries would multiply the timeout; a late subtitle is useless, the next sentence retries
-    kwargs = {"base_url": api_base, "api_key": api_key or "none", "max_retries": max_retries}
+    kwargs = {"base_url": api_base, "api_key": api_key or STARTUP_CONFIG["translation"]["api_key"], "max_retries": max_retries}
     if timeout is not None:
-        kwargs["timeout"] = httpx.Timeout(timeout, connect=5.0)
+        kwargs["timeout"] = httpx.Timeout(timeout, connect=API_CONNECT_TIMEOUT)
     if proxy == "system":
         pass
     elif proxy in ("none", "", None):
@@ -145,17 +147,17 @@ class Translator:
         api_base,
         api_key,
         model,
-        target_language="zh-hans",
-        max_tokens=256,
-        temperature=0.3,
+        target_language=DEFAULT_TARGET_LANGUAGE,
+        max_tokens=STARTUP_CONFIG["translation"]["max_tokens"],
+        temperature=STARTUP_CONFIG["translation"]["temperature"],
         system_prompt=None,
-        proxy="none",
-        no_system_role=False,
-        json_response=False,
-        timeout=10,
+        proxy=API_MODEL_DEFAULTS["proxy"],
+        no_system_role=API_MODEL_DEFAULTS["no_system_role"],
+        json_response=API_MODEL_DEFAULTS["json_response"],
+        timeout=API_TIMEOUT,
         overrides=None,
         extra_body=None,
-        thinking_style="off",
+        thinking_style=DIRECT_TRANSLATOR_THINKING_STYLE,
         prompt_profile=OPENAI_PROFILE,
         glossary_file=None,
     ):
@@ -191,7 +193,7 @@ class Translator:
         self._system_prompt_template = (
             PROMPT_DEFAULTS[prompt_profile] if system_prompt is None else system_prompt
         )
-        self._context_turns = 0
+        self._context_turns = API_MODEL_DEFAULTS["context_turns"]
         self._history = []  # list of raw ASR source texts only
         self._last_prompt_tokens = 0
         self._last_completion_tokens = 0
@@ -307,7 +309,7 @@ class Translator:
             if len(self._history) > max_keep:
                 self._history = self._history[-self._context_turns:]
 
-    def _build_request_kwargs(self, system_prompt, text, source_language="auto"):
+    def _build_request_kwargs(self, system_prompt, text, source_language=DEFAULT_SOURCE_LANGUAGE):
         if self.uses_plamo_gateway:
             raise RuntimeError("PLaMo uses the local Google-style gateway, not chat completions")
         kwargs = dict(
@@ -405,7 +407,7 @@ class Translator:
                 return True
         return False
 
-    def _translate_sync(self, system_prompt, text, source_language="auto"):
+    def _translate_sync(self, system_prompt, text, source_language=DEFAULT_SOURCE_LANGUAGE):
         kwargs = self._build_request_kwargs(system_prompt, text, source_language=source_language)
         raw = self._prompt_profile == HYMT_PROFILE
         if raw:

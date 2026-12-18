@@ -1,5 +1,7 @@
 """Send Hy-MT3 diagnostics to the managed llama.cpp console, not to the API."""
 
+from livetranslate.config.defaults import LOCAL_HOST
+
 import json
 import logging
 import os
@@ -25,7 +27,7 @@ def console(message):
     if not port or not token:
         return
     try:
-        with socket.create_connection(("127.0.0.1", int(port)), timeout=0.5) as conn:
+        with socket.create_connection((LOCAL_HOST, int(port)), timeout=0.5) as conn:
             conn.sendall(_encode({"token": token, "message": message}))
             conn.recv(1)
     except (OSError, ValueError, UnicodeError) as error:
@@ -54,7 +56,7 @@ class ConsoleRelay:
     """Receive authenticated GUI events and forward to the server-tab control socket."""
 
     def __init__(self):
-        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.listener = socket.create_server((LOCAL_HOST, 0))
         self.listener.settimeout(0.1)
         self.token = secrets.token_hex(32)
         self._stopped = threading.Event()

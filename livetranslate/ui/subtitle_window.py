@@ -8,6 +8,8 @@ Usage:
   - OBS: Window Capture → select "LiveTranslate Subtitle" → check "Allow Transparency"
 """
 
+from livetranslate.config.defaults import SUBTITLE_LINE_DEFAULTS
+
 import ctypes
 import time
 import math
@@ -72,12 +74,13 @@ class _SubtitleTextWidget(QWidget):
         super().__init__(parent)
         self._text = ""
         self._wrapped_lines = []
-        self._font = QFont("Microsoft YaHei", 24)
-        self._color = QColor(255, 255, 255)
-        self._outline_enabled = True
-        self._outline_color = QColor(0, 0, 0)
-        self._outline_width = 2
-        self._align = "center"
+        self._font = QFont(SUBTITLE_LINE_DEFAULTS["font_family"], SUBTITLE_LINE_DEFAULTS["font_size"])
+        self._color = QColor(SUBTITLE_LINE_DEFAULTS["color"])
+        self._color.setAlpha(SUBTITLE_LINE_DEFAULTS["opacity"])
+        self._outline_enabled = SUBTITLE_LINE_DEFAULTS["outline_enabled"]
+        self._outline_color = QColor(SUBTITLE_LINE_DEFAULTS["outline_color"])
+        self._outline_width = SUBTITLE_LINE_DEFAULTS["outline_width"]
+        self._align = SUBTITLE_LINE_DEFAULTS["align"]
         self._bg_pixmap = None
         self._text_cache = None
         self._last_width = 0
@@ -87,9 +90,9 @@ class _SubtitleTextWidget(QWidget):
         self._content_opacity_val = 1.0
         self._slide_offset_x_val = 0.0
         self._slide_offset_y_val = 0.0
-        self._entry_animation = "none"
-        self._exit_animation = "none"
-        self._animation_duration = 300
+        self._entry_animation = SUBTITLE_LINE_DEFAULTS["entry_animation"]
+        self._exit_animation = SUBTITLE_LINE_DEFAULTS["exit_animation"]
+        self._animation_duration = SUBTITLE_LINE_DEFAULTS["animation_duration"]
         self._anim_group = None
         self._pending_text = None
 
@@ -123,19 +126,19 @@ class _SubtitleTextWidget(QWidget):
     slide_offset_y = pyqtProperty(float, _get_slide_offset_y, _set_slide_offset_y)
 
     def set_config(self, cfg: dict):
-        self._font = QFont(cfg.get("font_family", "Microsoft YaHei"), cfg.get("font_size", 24))
-        c = QColor(cfg.get("color", "#FFFFFF"))
-        c.setAlpha(cfg.get("opacity", 255))
+        self._font = QFont(cfg.get("font_family", SUBTITLE_LINE_DEFAULTS["font_family"]), cfg.get("font_size", SUBTITLE_LINE_DEFAULTS["font_size"]))
+        c = QColor(cfg.get("color", SUBTITLE_LINE_DEFAULTS["color"]))
+        c.setAlpha(cfg.get("opacity", SUBTITLE_LINE_DEFAULTS["opacity"]))
         self._color = c
-        self._outline_enabled = cfg.get("outline_enabled", True)
-        self._outline_color = QColor(cfg.get("outline_color", "#000000"))
-        self._outline_width = cfg.get("outline_width", 2)
-        self._align = cfg.get("align", "center")
-        resolved = _resolve_image_path(cfg.get("bg_image", ""))
+        self._outline_enabled = cfg.get("outline_enabled", SUBTITLE_LINE_DEFAULTS["outline_enabled"])
+        self._outline_color = QColor(cfg.get("outline_color", SUBTITLE_LINE_DEFAULTS["outline_color"]))
+        self._outline_width = cfg.get("outline_width", SUBTITLE_LINE_DEFAULTS["outline_width"])
+        self._align = cfg.get("align", SUBTITLE_LINE_DEFAULTS["align"])
+        resolved = _resolve_image_path(cfg.get("bg_image", SUBTITLE_LINE_DEFAULTS["bg_image"]))
         self._bg_pixmap = QPixmap(resolved) if resolved else None
-        self._entry_animation = cfg.get("entry_animation", "none")
-        self._exit_animation = cfg.get("exit_animation", "none")
-        self._animation_duration = cfg.get("animation_duration", 300)
+        self._entry_animation = cfg.get("entry_animation", SUBTITLE_LINE_DEFAULTS["entry_animation"])
+        self._exit_animation = cfg.get("exit_animation", SUBTITLE_LINE_DEFAULTS["exit_animation"])
+        self._animation_duration = cfg.get("animation_duration", SUBTITLE_LINE_DEFAULTS["animation_duration"])
         self._text_cache = None
         self._update_height()
         self.update()
@@ -450,7 +453,7 @@ class SubtitleWindow(QWidget):
         self._sentences = []  # [(original, {lang: text, ...}), ...]
         self._drag_pos = None
         self._bg_pixmap = None
-        self._click_through = bool(self._settings.get("click_through", False))
+        self._click_through = bool(self._settings.get("click_through", DEFAULT_SUBTITLE_WIN_SETTINGS["click_through"]))
         # Qt clears the extended style on show/raise/flag changes, so re-assert it
         # on a timer rather than only once.
         self._ct_timer = QTimer(self)
@@ -500,7 +503,7 @@ class SubtitleWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
 
         s = self._settings
-        w = s.get("window_width", 1000)
+        w = s.get("window_width", DEFAULT_SUBTITLE_WIN_SETTINGS["window_width"])
         saved_x = s.get("window_x")
         saved_y = s.get("window_y")
         if saved_x is not None and saved_y is not None:
@@ -521,7 +524,7 @@ class SubtitleWindow(QWidget):
         self._content.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self._content_layout = QVBoxLayout(self._content)
         self._content_layout.setContentsMargins(16, 8, 16, 8)
-        self._content_layout.setSpacing(s.get("line_spacing", 8))
+        self._content_layout.setSpacing(s.get("line_spacing", DEFAULT_SUBTITLE_WIN_SETTINGS["line_spacing"]))
 
         self._rebuild_text_widgets()
 
@@ -538,7 +541,7 @@ class SubtitleWindow(QWidget):
         self._text_widgets = []
 
         for line_cfg in self._settings.get("lines", []):
-            if not line_cfg.get("enabled", True):
+            if not line_cfg.get("enabled", SUBTITLE_LINE_DEFAULTS["enabled"]):
                 continue
             tw = _SubtitleTextWidget()
             tw.set_config(line_cfg)
@@ -548,19 +551,19 @@ class SubtitleWindow(QWidget):
 
     def _apply_background(self):
         s = self._settings
-        resolved = _resolve_image_path(s.get("bg_image", ""))
+        resolved = _resolve_image_path(s.get("bg_image", DEFAULT_SUBTITLE_WIN_SETTINGS["bg_image"]))
         if resolved:
             self._bg_pixmap = QPixmap(resolved)
             self._content.setStyleSheet("background: transparent;")
         else:
             self._bg_pixmap = None
-            color = s.get("bg_color", "#000000")
-            opacity = s.get("bg_opacity", 0)
+            color = s.get("bg_color", DEFAULT_SUBTITLE_WIN_SETTINGS["bg_color"])
+            opacity = s.get("bg_opacity", DEFAULT_SUBTITLE_WIN_SETTINGS["bg_opacity"])
             if opacity == 0:
                 self._content.setStyleSheet("background: transparent;")
             else:
                 rgba = _hex_to_rgba(color, opacity)
-                radius = s.get("border_radius", 8)
+                radius = s.get("border_radius", DEFAULT_SUBTITLE_WIN_SETTINGS["border_radius"])
                 self._content.setStyleSheet(f"background: {rgba}; border-radius: {radius}px;")
         self.update()
 
@@ -622,7 +625,7 @@ class SubtitleWindow(QWidget):
         self._text_widgets = []
 
         for line_cfg in self._settings.get("lines", []):
-            if not line_cfg.get("enabled", True):
+            if not line_cfg.get("enabled", SUBTITLE_LINE_DEFAULTS["enabled"]):
                 continue
             tw = _SubtitleTextWidget()
             tw.set_config(line_cfg)
@@ -630,21 +633,21 @@ class SubtitleWindow(QWidget):
             self._text_widgets.append(tw)
             self._content_layout.addWidget(tw)
 
-        self._content_layout.setSpacing(self._settings.get("line_spacing", 8))
+        self._content_layout.setSpacing(self._settings.get("line_spacing", DEFAULT_SUBTITLE_WIN_SETTINGS["line_spacing"]))
 
-        w = self._settings.get("window_width", 1000)
+        w = self._settings.get("window_width", DEFAULT_SUBTITLE_WIN_SETTINGS["window_width"])
         self.setFixedWidth(w)
 
         self._apply_background()
         self._refresh_display()
-        self.set_click_through(self._settings.get("click_through", False))
+        self.set_click_through(self._settings.get("click_through", DEFAULT_SUBTITLE_WIN_SETTINGS["click_through"]))
 
         # Reset auto-hide timer with new settings
         self._restart_auto_hide_timer()
 
     # --- Auto-hide ---
     def _restart_auto_hide_timer(self):
-        timeout = self._settings.get("auto_hide_timeout", 0)
+        timeout = self._settings.get("auto_hide_timeout", DEFAULT_SUBTITLE_WIN_SETTINGS["auto_hide_timeout"])
         self._auto_hide_timer.stop()
         if timeout > 0 and self._sentences:
             self._auto_hide_timer.setInterval(timeout * 1000)
@@ -654,8 +657,8 @@ class SubtitleWindow(QWidget):
         if self._is_hidden_by_timeout:
             return
         self._is_hidden_by_timeout = True
-        anim_type = self._settings.get("auto_hide_animation", "fade")
-        duration = self._settings.get("auto_hide_duration", 300)
+        anim_type = self._settings.get("auto_hide_animation", DEFAULT_SUBTITLE_WIN_SETTINGS["auto_hide_animation"])
+        duration = self._settings.get("auto_hide_duration", DEFAULT_SUBTITLE_WIN_SETTINGS["auto_hide_duration"])
         for tw in self._text_widgets:
             tw.animate_out(anim_type=anim_type, duration=duration)
 
@@ -663,8 +666,8 @@ class SubtitleWindow(QWidget):
         if not self._is_hidden_by_timeout:
             return
         self._is_hidden_by_timeout = False
-        anim_type = self._settings.get("auto_hide_animation", "fade")
-        duration = self._settings.get("auto_hide_duration", 300)
+        anim_type = self._settings.get("auto_hide_animation", DEFAULT_SUBTITLE_WIN_SETTINGS["auto_hide_animation"])
+        duration = self._settings.get("auto_hide_duration", DEFAULT_SUBTITLE_WIN_SETTINGS["auto_hide_duration"])
         # Reverse the hide animation type for restore
         restore_type = anim_type
         if anim_type == "slide_down":
@@ -774,7 +777,7 @@ class SubtitleWindow(QWidget):
         """Count the longest displayed translation without text normalization."""
         lengths = []
         for cfg in self._settings.get("lines", []):
-            if not cfg.get("enabled", True) or cfg.get("type") not in (PRIMARY_TRANSLATION, EXTRA_TRANSLATION):
+            if not cfg.get("enabled", SUBTITLE_LINE_DEFAULTS["enabled"]) or cfg.get("type") not in (PRIMARY_TRANSLATION, EXTRA_TRANSLATION):
                 continue
             lengths.append(len(subtitle_translation(cfg, translations)))
         return max(lengths, default=0)
@@ -814,7 +817,7 @@ class SubtitleWindow(QWidget):
     def _insert_sentence(self, original: str, translations: dict):
         """Insert a single sentence and refresh display."""
 
-        max_sentences = self._settings.get("sentences", 1)
+        max_sentences = self._settings.get("sentences", DEFAULT_SUBTITLE_WIN_SETTINGS["sentences"])
         self._sentences.append((original, translations))
         if len(self._sentences) > max_sentences:
             self._sentences = self._sentences[-max_sentences:]
@@ -842,14 +845,14 @@ class SubtitleWindow(QWidget):
             self._fit_height_snap()
             return
 
-        lines_cfg = [ln for ln in self._settings.get("lines", []) if ln.get("enabled", True)]
+        lines_cfg = [ln for ln in self._settings.get("lines", []) if ln.get("enabled", SUBTITLE_LINE_DEFAULTS["enabled"])]
         wi = 0
 
         for cfg in lines_cfg:
             if wi >= len(self._text_widgets):
                 break
             tw = self._text_widgets[wi]
-            line_type = cfg.get("type", "original")
+            line_type = cfg.get("type", SUBTITLE_LINE_DEFAULTS["type"])
 
             if line_type == "original":
                 texts = [s[0] for s in sentences if s[0]]

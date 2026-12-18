@@ -1,5 +1,7 @@
 """Normalize, match, compile and restore committed llama.cpp glossaries."""
 
+from livetranslate.config.defaults import LOCAL_TRANSLATION_DEFAULTS
+
 import json
 import os
 import tempfile
@@ -162,7 +164,7 @@ def glossary_needs_update(local, previous, *, force=False):
     value = str(local.get("glossary_path") or "").strip()
     keys = ("glossary_prepared_path", "glossary_revision", "glossary_enabled")
     return (force or previous.get("glossary_prepared_path") != value
-            or previous.get("glossary_format", "plamo3") != glossary_format(local)
+            or previous.get("glossary_format", LOCAL_TRANSLATION_DEFAULTS["glossary_format"]) != glossary_format(local)
             or not all(key in previous for key in keys))
 
 

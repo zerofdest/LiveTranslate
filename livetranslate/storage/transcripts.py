@@ -5,6 +5,8 @@ appending immediately as each segment is recognized so nothing is lost
 when the in-memory message buffer rotates.
 """
 
+from livetranslate.config.defaults import USER_DEFAULTS
+
 import logging
 import threading
 from pathlib import Path
@@ -18,7 +20,7 @@ class TranscriptWriter:
 
     def __init__(self, base_dir: Path):
         self._base_dir = Path(base_dir)
-        self._enabled = True
+        self._enabled = USER_DEFAULTS["auto_save_transcript"]
         self._lock = threading.Lock()
         self._files = {}
         self._paths = {}

@@ -1,5 +1,9 @@
 """Local Google-compatible PLaMo gateway and service."""
 
+from livetranslate.config.defaults import API_TIMEOUT, PROMPT_DEFAULTS, PLAMO_PROFILE, LOCAL_HOST
+
+from livetranslate.config.defaults import LOCAL_TRANSLATION_DEFAULTS
+
 import json
 import logging
 import threading
@@ -161,7 +165,6 @@ class Handler(BaseHTTPRequestHandler):
         self.handle_translation(fields)
 
 
-
 class PlamoService:
     def __init__(self, backend_port, model, *, settings_path=SETTINGS_PATH,
                  history_path=HISTORY_PATH, glossary_output=GLOSSARY_JSON_PATH):
@@ -194,8 +197,8 @@ class PlamoService:
     def _prepared_glossary(self, local):
         """Load compiled JSON only when the committed glossary revision changes."""
         revision = local.get("glossary_revision")
-        if (not revision or not local.get("glossary_enabled")
-                or local.get("glossary_format", "plamo3") != "plamo3"):
+        if (not revision or not local.get("glossary_enabled", LOCAL_TRANSLATION_DEFAULTS["glossary_enabled"])
+                or local.get("glossary_format", LOCAL_TRANSLATION_DEFAULTS["glossary_format"]) != "plamo3"):
             return []
         with self._glossary_lock:
             if revision != self._glossary_revision:
@@ -220,17 +223,17 @@ class PlamoService:
         # PLaMo accepts a context description, not a language-instruction template.
         # Read it from the committed settings on every request and keep it literal.
         prompts = settings.get("translation_prompts")
-        prompt = prompts.get("plamo3", "") if isinstance(prompts, dict) else ""
+        prompt = prompts.get(PLAMO_PROFILE, PROMPT_DEFAULTS[PLAMO_PROFILE]) if isinstance(prompts, dict) else PROMPT_DEFAULTS[PLAMO_PROFILE]
         if not isinstance(prompt, str):
             log.warning("Ignoring invalid PLaMo context description")
-            prompt = ""
+            prompt = PROMPT_DEFAULTS[PLAMO_PROFILE]
         local = settings.get("llama_cpp_local") or {}
         glossary = load_matching_glossary(sanitize(text), self._prepared_glossary(local))
         pfml = build_pfml3_prompt(
             text, target_lang, source_lang=source_lang, prompt=prompt,
             source_history=read_source_history(text, self.history_path), glossary=glossary,
         )
-        timeout = max(1, float(settings.get("timeout", 10)))
+        timeout = max(1, float(settings.get("timeout", API_TIMEOUT)))
         usage = {"prompt_tokens": 0, "completion_tokens": 0}
         request_label = f"[PLaMo #{next(self._request_ids)}]"
         attempt_counts = []
@@ -243,7 +246,7 @@ class PlamoService:
             # Log the exact submitted PFML, not a reformatted reconstruction.
             # Retried completions submit the same prompt and get their own block.
             self._console(f"{attempt_label} BEGIN PFML3\n{pfml}\n{attempt_label} END PFML3")
-            result = _request("127.0.0.1", self.backend_port, "/v1/completions",
+            result = _request(LOCAL_HOST, self.backend_port, "/v1/completions",
                               body, "application/json", timeout)
             reported = result.get("usage") or {}
             prompt_tokens = reported.get("prompt_tokens")
@@ -283,7 +286,7 @@ class PlamoService:
 
 def make_server(port, service):
     # Both the public gateway and internal model server are local-only.
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    httpd = ThreadingHTTPServer((LOCAL_HOST, port), Handler)
     httpd.daemon_threads = True
     httpd.service = service
     return httpd

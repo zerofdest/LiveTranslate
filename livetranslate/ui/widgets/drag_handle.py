@@ -1,5 +1,7 @@
 """Overlay header, model and language selectors."""
 
+from livetranslate.config.defaults import OVERLAY_DEFAULTS, DEFAULT_SOURCE_LANGUAGE
+
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QCursor, QFont
 from PyQt6.QtWidgets import (
@@ -189,6 +191,7 @@ class DragHandle(QWidget):
         self._ct_check.setFont(QFont("Consolas", 8))
         self._ct_check.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._ct_check.setStyleSheet(_CHECK_CSS)
+        self._ct_check.setChecked(OVERLAY_DEFAULTS["click_through"])
         self._ct_check.toggled.connect(self.click_through_toggled.emit)
         row2a.addWidget(self._ct_check)
 
@@ -196,7 +199,7 @@ class DragHandle(QWidget):
         self._topmost_check.setFont(QFont("Consolas", 8))
         self._topmost_check.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._topmost_check.setStyleSheet(_CHECK_CSS)
-        self._topmost_check.setChecked(True)
+        self._topmost_check.setChecked(OVERLAY_DEFAULTS["topmost"])
         self._topmost_check.toggled.connect(self.topmost_toggled.emit)
         row2a.addWidget(self._topmost_check)
 
@@ -204,7 +207,7 @@ class DragHandle(QWidget):
         self._auto_scroll.setFont(QFont("Consolas", 8))
         self._auto_scroll.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._auto_scroll.setStyleSheet(_CHECK_CSS)
-        self._auto_scroll.setChecked(True)
+        self._auto_scroll.setChecked(OVERLAY_DEFAULTS["auto_scroll"])
         self._auto_scroll.toggled.connect(self.auto_scroll_toggled.emit)
         row2a.addWidget(self._auto_scroll)
 
@@ -212,7 +215,7 @@ class DragHandle(QWidget):
         self._taskbar_check.setFont(QFont("Consolas", 8))
         self._taskbar_check.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._taskbar_check.setStyleSheet(_CHECK_CSS)
-        self._taskbar_check.setChecked(False)
+        self._taskbar_check.setChecked(OVERLAY_DEFAULTS["taskbar"])
         self._taskbar_check.toggled.connect(self.taskbar_toggled.emit)
         row2a.addWidget(self._taskbar_check)
 
@@ -260,7 +263,7 @@ class DragHandle(QWidget):
             self._source_lang.addItem(f"{code} - {label}", code)
         self._source_lang.currentIndexChanged.connect(
             lambda idx: self.source_language_changed.emit(
-                self._source_lang.currentData() or "auto"
+                self._source_lang.currentData() or DEFAULT_SOURCE_LANGUAGE
             )
         )
         row2b.addWidget(self._source_lang, 2)

@@ -1,5 +1,9 @@
 """Start LiveTranslate and manage its optional llama-server Terminal tab."""
 
+from livetranslate.config.defaults import LOCAL_HOST
+
+from livetranslate.config.defaults import LOCAL_TRANSLATION_DEFAULTS
+
 import argparse
 import json
 import os
@@ -62,7 +66,7 @@ def _open_server_tab(terminal, window, app, command):
             return None
 
     token = secrets.token_hex(16)
-    with socket.create_server(("127.0.0.1", 0)) as listener:
+    with socket.create_server((LOCAL_HOST, 0)) as listener:
         listener.settimeout(0.2)
         port = listener.getsockname()[1]
         tab = subprocess.Popen(
@@ -156,11 +160,11 @@ def _prepare_plamo_gateway(command):
     service = PlamoService(0, Path(command[2]).name)
     gateway = make_server(public_port, service)
     try:
-        with socket.create_server(("127.0.0.1", 0)) as internal:
+        with socket.create_server((LOCAL_HOST, 0)) as internal:
             backend_port = internal.getsockname()[1]
         service.backend_port = backend_port
         command[command.index("--port") + 1] = str(backend_port)
-        command[command.index("--host") + 1] = "127.0.0.1"
+        command[command.index("--host") + 1] = LOCAL_HOST
         # Give the raw completion API an explicit model identity.
         command.extend(("--alias", service.model))
         # PFML3 already contains its explicit BOS. Disable a second automatic
@@ -173,7 +177,7 @@ def _prepare_plamo_gateway(command):
 
 
 def _run_server_tab(port, token):
-    with socket.create_connection(("127.0.0.1", port), timeout=5) as connection:
+    with socket.create_connection((LOCAL_HOST, port), timeout=5) as connection:
         connection.sendall((token + "\n").encode("ascii"))
         with connection.makefile("rb") as stream:
             line = stream.readline(65536)
@@ -187,8 +191,8 @@ def _run_server_tab(port, token):
         try:
             if _is_plamo_command(command):
                 command, gateway = _prepare_plamo_gateway(command)
-                print(f"[PLaMo] Gateway: http://127.0.0.1:{gateway.server_port}/translate; "
-                      f"backend: 127.0.0.1:{gateway.service.backend_port}", flush=True)
+                print(f"[PLaMo] Gateway: http://{LOCAL_HOST}:{gateway.server_port}/translate; "
+                      f"backend: {LOCAL_HOST}:{gateway.service.backend_port}", flush=True)
             print(f"[llama.cpp] Starting {Path(command[2]).name}", flush=True)
             process = subprocess.Popen(
                 command, cwd=Path(command[0]).parent,
@@ -252,7 +256,7 @@ def _prepare_committed_local():
             print(f"[llama.cpp] Glossary error: {error}; translating without glossary.", flush=True)
         _atomic_text(SETTINGS_FILE, json.dumps(settings, ensure_ascii=False, indent=2))
     if profile == "plamo3":
-        clear_history(context_turns=local.get("context_turns", 3))
+        clear_history(context_turns=local.get("context_turns", LOCAL_TRANSLATION_DEFAULTS["context_turns"]))
 
 
 def _launch(window):

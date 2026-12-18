@@ -1,4 +1,4 @@
-"""Pinned downloads used by the local translation settings."""
+"""Pinned downloads and installation shared by local engines."""
 
 import hashlib
 import shutil
@@ -7,9 +7,6 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 import httpx
-
-
-from livetranslate.translation.local.catalog import LLAMA_EXECUTABLE
 
 
 class DownloadCancelled(Exception):
@@ -25,7 +22,7 @@ def _check_cancelled(cancelled):
         raise DownloadCancelled
 
 
-def _install_runtime(archive_path, work_dir, destination, cancelled):
+def _install_runtime(archive_path, work_dir, destination, cancelled, executable_name):
     extracted = work_dir / "extracted"
     with zipfile.ZipFile(archive_path) as archive:
         for member in archive.infolist():
@@ -35,9 +32,9 @@ def _install_runtime(archive_path, work_dir, destination, cancelled):
                 raise ValueError(f"Invalid ZIP path: {member.filename}")
             archive.extract(member, extracted)
 
-    executables = list(extracted.rglob(LLAMA_EXECUTABLE))
+    executables = list(extracted.rglob(executable_name))
     if len(executables) != 1 or not executables[0].is_file():
-        raise ValueError(f"Expected one {LLAMA_EXECUTABLE} in the ZIP")
+        raise ValueError(f"Expected one {executable_name} in the ZIP")
     package_dir = executables[0].parent
     files = [path for path in package_dir.rglob("*") if path.is_file()]
     files.sort(key=lambda path: path == executables[0])
@@ -109,12 +106,18 @@ def download_asset(asset, directory, cancelled, progress, installing):
         if digest is not None:
             if digest.hexdigest() != asset.sha256:
                 raise ValueError("SHA-256 checksum mismatch")
-            installing()
-            _install_runtime(staged, work_dir, directory, cancelled)
+            if asset.runtime_executable:
+                installing()
+                _install_runtime(staged, work_dir, directory, cancelled, asset.runtime_executable)
+            else:
+                # Verified checksum manifests are regular files, not ZIP installers.
+                staged.replace(directory / asset.filename)
         else:
             with staged.open("rb") as model:
-                if len(header := model.read(24)) != 24 or header[:4] != b"GGUF":
-                    raise ValueError("The download does not have a valid GGUF header")
+                if len(header := model.read(24)) != 24 or header[:4] not in asset.model_magic:
+                    raise ValueError("The download does not have a valid GGUF header"
+                                     if asset.model_magic == (b"GGUF",) else
+                                     "The download does not have a valid model header")
             staged.replace(directory / asset.filename)
     except _RollbackError:
         keep_backups = True

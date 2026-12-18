@@ -1,5 +1,7 @@
 """HTTP/1.0 requests for the Google-compatible gateway and llama-server."""
 
+from livetranslate.config.defaults import LOCAL_HOST
+
 import http.client
 import json
 import urllib.parse
@@ -36,7 +38,7 @@ def _request(host, port, path, body, content_type, timeout):
 
 def flusher_url(port, source_lang, target_lang):
     """Build a YoutubeLiveChatFlusher URL with its literal substitution token."""
-    return f"http://127.0.0.1:{port}/translate?q=$q&sl={source_lang}&tl={target_lang}"
+    return f"http://{LOCAL_HOST}:{port}/translate?q=$q&sl={source_lang}&tl={target_lang}"
 
 
 def request_google(url, text, source_lang, target_lang, timeout):

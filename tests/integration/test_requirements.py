@@ -19,5 +19,5 @@ def test_client_requirement_manifest():
         line.split(">=", 1)[0].lower()
         for line in requirements if line and not line.startswith("#")
     }
-    assert packages == {"numpy", "pyyaml", "httpx", "websockets", "openai", "psutil", "pyaudiowpatch", "pyqt6"}
+    assert packages == {"numpy", "pyyaml", "httpx", "openai", "psutil", "pyaudiowpatch", "pyqt6"}
     assert "numpy>=2.3.4,<2.6" in requirements

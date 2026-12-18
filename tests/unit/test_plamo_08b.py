@@ -16,6 +16,19 @@ def settings(model, **options):
 
 
 class Plamo08BTests(unittest.TestCase):
+    def test_local_host_fixed_for_every_model_and_legacy_value(self):
+        for model in MODEL_ASSETS:
+            baseline = server_command(settings(model, port=8765))
+            for legacy_host in ("0.0.0.0", "::", "192.168.1.20", "localhost", None):
+                with self.subTest(model=model, legacy_host=legacy_host):
+                    config = settings(model, port=8765, host=legacy_host)
+                    argv = server_command(config)
+                    self.assertEqual(argv, baseline)
+                    self.assertEqual(argv.count("--host"), 1)
+                    self.assertEqual(argv[argv.index("--host") + 1], "127.0.0.1")
+                    endpoint = local_model_config(config)["api_base"]
+                    self.assertTrue(endpoint.startswith("http://127.0.0.1:8765/"))
+
     def test_download_registration_and_default_selection(self):
         asset = MODEL_ASSETS[PLAMO_08B_MODEL]
         self.assertEqual(asset.filename, "plamo-3-translate-0.8b-Q4_K_M.gguf")

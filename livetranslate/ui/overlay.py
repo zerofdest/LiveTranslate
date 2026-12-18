@@ -1,3 +1,5 @@
+
+from livetranslate.config.defaults import OVERLAY_DEFAULTS
 import ctypes
 from pathlib import Path
 
@@ -47,8 +49,8 @@ class SubtitleOverlay(QWidget):
         super().__init__()
         self._config = config
         self._messages = {}
-        self._max_messages = 50
-        self._click_through = False
+        self._max_messages = OVERLAY_DEFAULTS["max_messages"]
+        self._click_through = OVERLAY_DEFAULTS["click_through"]
         self._height_before_compact = None
         self._mode_anim = None
         self._pos_save_timer = QTimer(self)
@@ -67,21 +69,22 @@ class SubtitleOverlay(QWidget):
         self.update_asr_device_signal.connect(self._on_update_asr_device)
 
     def _setup_ui(self):
-        self.setWindowFlags(
-            Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint
-            | Qt.WindowType.Tool
-        )
+        flags = Qt.WindowType.FramelessWindowHint
+        if OVERLAY_DEFAULTS["topmost"]:
+            flags |= Qt.WindowType.WindowStaysOnTopHint
+        if not OVERLAY_DEFAULTS["taskbar"]:
+            flags |= Qt.WindowType.Tool
+        self.setWindowFlags(flags)
         self.setWindowTitle("LiveTranslate")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
 
         screen = QApplication.primaryScreen()
         geo = screen.availableGeometry()
-        width = 620
-        height = 500
-        x = geo.right() - width - 20
-        y = geo.bottom() - height - 60
+        width = OVERLAY_DEFAULTS["width"]
+        height = OVERLAY_DEFAULTS["height"]
+        x = geo.right() - width - OVERLAY_DEFAULTS["right_margin"]
+        y = geo.bottom() - height - OVERLAY_DEFAULTS["bottom_margin"]
         self.setGeometry(x, y, width, height)
         self.setMinimumSize(480, 200)
 

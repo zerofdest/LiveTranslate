@@ -11,7 +11,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QApplication
-    import yaml
+    from copy import deepcopy
+    from livetranslate.config.defaults import STARTUP_CONFIG
     import livetranslate.ui.settings.panel as control_panel
     from livetranslate.config import settings as settings_store
 
@@ -34,7 +35,7 @@ class SettingsTransactionQtTests(unittest.TestCase):
         self.settings = root / "user_settings.json"
         self.glossary = root / "glossary.json"
         self.settings.write_text("{}", encoding="utf-8")
-        config = yaml.safe_load((RESOURCE_DIR / "config.yaml").read_text(encoding="utf-8"))
+        config = deepcopy(STARTUP_CONFIG)
         self.patches = [
             patch.object(control_panel, "SETTINGS_FILE", self.settings),
             patch.object(settings_store, "SETTINGS_FILE", self.settings),
@@ -46,6 +47,8 @@ class SettingsTransactionQtTests(unittest.TestCase):
             item.start()
             self.addCleanup(item.stop)
         self.panel = control_panel.ControlPanel(config, saved_settings={})
+        # These tests exercise transaction semantics, not local engine prerequisites.
+        self.panel._crispasr_local.check_for_confirmation = lambda: self.panel._crispasr_confirmation_checked(True)
         self.addCleanup(self.panel.deleteLater)
         self.addCleanup(self.panel.close)
         self.panel.show()

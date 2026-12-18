@@ -1,8 +1,10 @@
+
+from livetranslate.config.defaults import DEFAULT_TARGET_LANGUAGE, DEFAULT_SOURCE_LANGUAGE, DEFAULT_UI_LANGUAGE
 import locale
 import yaml
 
 _strings: dict = {}
-_lang = "en"
+_lang = DEFAULT_UI_LANGUAGE
 from livetranslate.paths import LOCALE_DIR as _dir
 
 # UI languages are independent of ASR and translation languages.
@@ -29,13 +31,13 @@ def _detect_system_lang() -> str:
             return "ja"
     except Exception:
         pass
-    return "en"
+    return DEFAULT_UI_LANGUAGE
 
 
 def set_lang(lang: str):
     global _lang, _strings
     if lang not in dict(UI_LANGUAGES) or not (_dir / f"{lang}.yaml").is_file():
-        lang = "en"
+        lang = DEFAULT_UI_LANGUAGE
     f = _dir / f"{lang}.yaml"
     _strings = yaml.safe_load(f.read_text("utf-8")) or {}
     _lang = lang
@@ -113,7 +115,6 @@ PLAMO_TARGET_CODES = (
 )
 _TARGET_NAMES = dict(TARGET_LANGUAGES)
 PLAMO_TARGET_LANGUAGES = tuple((code, _TARGET_NAMES[code]) for code in PLAMO_TARGET_CODES)
-DEFAULT_TARGET_LANGUAGE = "zh-hans"
 
 
 def target_languages_for_model(model=None):
@@ -125,7 +126,7 @@ def target_languages_for_model(model=None):
 
 def source_language_selection(code):
     """Keep a valid source-language selection from the current catalog."""
-    return code if isinstance(code, str) and code in dict(SOURCE_LANGUAGES) else "auto"
+    return code if isinstance(code, str) and code in dict(SOURCE_LANGUAGES) else DEFAULT_SOURCE_LANGUAGE
 
 
 def target_language_selection(code, model=None):

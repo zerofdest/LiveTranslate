@@ -1,5 +1,7 @@
 """Subtitle line roles and translation selection, independent of Qt."""
 
+from livetranslate.config.defaults import SUBTITLE_LINE_DEFAULTS
+
 PRIMARY_TRANSLATION = "primary_translation"
 EXTRA_TRANSLATION = "translation"
 
@@ -9,7 +11,7 @@ def extra_target_languages(lines):
     return {
         line["lang"]
         for line in lines
-        if line.get("enabled", True)
+        if line.get("enabled", SUBTITLE_LINE_DEFAULTS["enabled"])
         and line.get("type") == EXTRA_TRANSLATION
         and line.get("lang")
     }

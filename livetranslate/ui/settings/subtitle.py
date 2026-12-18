@@ -3,6 +3,8 @@ Subtitle window settings dialog.
 Configures text lines, background, alignment for the subtitle window.
 """
 
+from livetranslate.config.defaults import SUBTITLE_LINE_DEFAULTS, EXTRA_SUBTITLE_LINE_DEFAULTS
+
 import os
 from copy import deepcopy
 
@@ -138,7 +140,7 @@ class LineEditDialog(QDialog):
 
         grid.addWidget(QLabel(t("subwin_enabled")), r, 0)
         self._enabled = QCheckBox()
-        self._enabled.setChecked(self._cfg.get("enabled", True))
+        self._enabled.setChecked(self._cfg.get("enabled", SUBTITLE_LINE_DEFAULTS["enabled"]))
         grid.addWidget(self._enabled, r, 1)
         r += 1
 
@@ -147,7 +149,7 @@ class LineEditDialog(QDialog):
         self._type_combo.addItem(t("subwin_original"), "original")
         self._type_combo.addItem(t("subwin_primary_translation"), PRIMARY_TRANSLATION)
         self._type_combo.addItem(t("subwin_extra_translation"), EXTRA_TRANSLATION)
-        idx = self._type_combo.findData(self._cfg.get("type", "original"))
+        idx = self._type_combo.findData(self._cfg.get("type", SUBTITLE_LINE_DEFAULTS["type"]))
         if idx >= 0:
             self._type_combo.setCurrentIndex(idx)
         self._type_combo.currentIndexChanged.connect(self._update_lang_visibility)
@@ -171,7 +173,7 @@ class LineEditDialog(QDialog):
         grid.addWidget(QLabel(t("subwin_font")), r, 0)
         self._font_combo = QComboBox()
         self._font_combo.addItems(QFontDatabase.families())
-        idx = self._font_combo.findText(self._cfg.get("font_family", "Microsoft YaHei"))
+        idx = self._font_combo.findText(self._cfg.get("font_family", SUBTITLE_LINE_DEFAULTS["font_family"]))
         if idx >= 0:
             self._font_combo.setCurrentIndex(idx)
         grid.addWidget(self._font_combo, r, 1)
@@ -181,13 +183,13 @@ class LineEditDialog(QDialog):
         self._size_spin = QSpinBox()
         self._size_spin.setRange(8, 120)
         self._size_spin.setSuffix(" pt")
-        self._size_spin.setValue(self._cfg.get("font_size", 24))
+        self._size_spin.setValue(self._cfg.get("font_size", SUBTITLE_LINE_DEFAULTS["font_size"]))
         grid.addWidget(self._size_spin, r, 1)
         r += 1
 
         lbl_color = QLabel(t("subwin_color"))
         grid.addWidget(lbl_color, r, 0)
-        self._color_btn = _ColorButton(self._cfg.get("color", "#FFFFFF"))
+        self._color_btn = _ColorButton(self._cfg.get("color", SUBTITLE_LINE_DEFAULTS["color"]))
         grid.addWidget(self._color_btn, r, 1)
         self._color_controls.append(lbl_color)
         self._color_controls.append(self._color_btn)
@@ -197,7 +199,7 @@ class LineEditDialog(QDialog):
         self._opacity_spin = QSpinBox()
         self._opacity_spin.setRange(0, 100)
         self._opacity_spin.setSuffix("%")
-        self._opacity_spin.setValue(round(self._cfg.get("opacity", 255) / 255 * 100))
+        self._opacity_spin.setValue(round(self._cfg.get("opacity", SUBTITLE_LINE_DEFAULTS["opacity"]) / 255 * 100))
         grid.addWidget(self._opacity_spin, r, 1)
         r += 1
 
@@ -206,7 +208,7 @@ class LineEditDialog(QDialog):
         self._align_combo.addItem(t("subwin_align_left"), "left")
         self._align_combo.addItem(t("subwin_align_center"), "center")
         self._align_combo.addItem(t("subwin_align_right"), "right")
-        idx = self._align_combo.findData(self._cfg.get("align", "center"))
+        idx = self._align_combo.findData(self._cfg.get("align", SUBTITLE_LINE_DEFAULTS["align"]))
         if idx >= 0:
             self._align_combo.setCurrentIndex(idx)
         grid.addWidget(self._align_combo, r, 1)
@@ -214,12 +216,12 @@ class LineEditDialog(QDialog):
 
         grid.addWidget(QLabel(t("subwin_outline")), r, 0)
         self._outline_check = QCheckBox()
-        self._outline_check.setChecked(self._cfg.get("outline_enabled", True))
+        self._outline_check.setChecked(self._cfg.get("outline_enabled", SUBTITLE_LINE_DEFAULTS["outline_enabled"]))
         grid.addWidget(self._outline_check, r, 1)
         r += 1
 
         grid.addWidget(QLabel(t("subwin_outline_color")), r, 0)
-        self._outline_color_btn = _ColorButton(self._cfg.get("outline_color", "#000000"))
+        self._outline_color_btn = _ColorButton(self._cfg.get("outline_color", SUBTITLE_LINE_DEFAULTS["outline_color"]))
         grid.addWidget(self._outline_color_btn, r, 1)
         r += 1
 
@@ -227,12 +229,12 @@ class LineEditDialog(QDialog):
         self._outline_width = QSpinBox()
         self._outline_width.setRange(0, 10)
         self._outline_width.setSuffix(" px")
-        self._outline_width.setValue(self._cfg.get("outline_width", 2))
+        self._outline_width.setValue(self._cfg.get("outline_width", SUBTITLE_LINE_DEFAULTS["outline_width"]))
         grid.addWidget(self._outline_width, r, 1)
         r += 1
 
         grid.addWidget(QLabel(t("subwin_bg_image")), r, 0)
-        img_row, self._bg_image_edit = _make_image_rows(self._cfg.get("bg_image", ""), lambda: None)
+        img_row, self._bg_image_edit = _make_image_rows(self._cfg.get("bg_image", SUBTITLE_LINE_DEFAULTS["bg_image"]), lambda: None)
         grid.addLayout(img_row, r, 1)
         r += 1
 
@@ -249,7 +251,7 @@ class LineEditDialog(QDialog):
         self._entry_anim_combo = QComboBox()
         for label, val in anim_items:
             self._entry_anim_combo.addItem(label, val)
-        idx = self._entry_anim_combo.findData(self._cfg.get("entry_animation", "none"))
+        idx = self._entry_anim_combo.findData(self._cfg.get("entry_animation", SUBTITLE_LINE_DEFAULTS["entry_animation"]))
         if idx >= 0:
             self._entry_anim_combo.setCurrentIndex(idx)
         grid.addWidget(self._entry_anim_combo, r, 1)
@@ -259,7 +261,7 @@ class LineEditDialog(QDialog):
         self._exit_anim_combo = QComboBox()
         for label, val in anim_items:
             self._exit_anim_combo.addItem(label, val)
-        idx = self._exit_anim_combo.findData(self._cfg.get("exit_animation", "none"))
+        idx = self._exit_anim_combo.findData(self._cfg.get("exit_animation", SUBTITLE_LINE_DEFAULTS["exit_animation"]))
         if idx >= 0:
             self._exit_anim_combo.setCurrentIndex(idx)
         grid.addWidget(self._exit_anim_combo, r, 1)
@@ -269,7 +271,7 @@ class LineEditDialog(QDialog):
         self._anim_duration_spin = QSpinBox()
         self._anim_duration_spin.setRange(50, 3000)
         self._anim_duration_spin.setSuffix(" ms")
-        self._anim_duration_spin.setValue(self._cfg.get("animation_duration", 300))
+        self._anim_duration_spin.setValue(self._cfg.get("animation_duration", SUBTITLE_LINE_DEFAULTS["animation_duration"]))
         grid.addWidget(self._anim_duration_spin, r, 1)
 
         layout.addLayout(grid)
@@ -336,19 +338,19 @@ class SubtitleSettingsWidget(QWidget):
 
     def update_settings(self, settings: dict):
         self._settings = _merge_settings(DEFAULT_SUBTITLE_WIN_SETTINGS, settings)
-        self._spacing_spin.setValue(self._settings.get("line_spacing", 8))
-        self._width_spin.setValue(self._settings.get("window_width", 1000))
-        self._bg_color_btn.set_color(self._settings.get("bg_color", "#000000"))
-        self._bg_opacity_spin.setValue(round(self._settings.get("bg_opacity", 0) / 255 * 100))
-        self._border_radius_spin.setValue(self._settings.get("border_radius", 8))
-        self._win_bg_image_edit.setText(self._settings.get("bg_image", ""))
-        self._auto_hide_spin.setValue(self._settings.get("auto_hide_timeout", 0))
-        idx = self._hide_anim_combo.findData(self._settings.get("auto_hide_animation", "fade"))
+        self._spacing_spin.setValue(self._settings.get("line_spacing", DEFAULT_SUBTITLE_WIN_SETTINGS["line_spacing"]))
+        self._width_spin.setValue(self._settings.get("window_width", DEFAULT_SUBTITLE_WIN_SETTINGS["window_width"]))
+        self._bg_color_btn.set_color(self._settings.get("bg_color", DEFAULT_SUBTITLE_WIN_SETTINGS["bg_color"]))
+        self._bg_opacity_spin.setValue(round(self._settings.get("bg_opacity", DEFAULT_SUBTITLE_WIN_SETTINGS["bg_opacity"]) / 255 * 100))
+        self._border_radius_spin.setValue(self._settings.get("border_radius", DEFAULT_SUBTITLE_WIN_SETTINGS["border_radius"]))
+        self._win_bg_image_edit.setText(self._settings.get("bg_image", DEFAULT_SUBTITLE_WIN_SETTINGS["bg_image"]))
+        self._auto_hide_spin.setValue(self._settings.get("auto_hide_timeout", DEFAULT_SUBTITLE_WIN_SETTINGS["auto_hide_timeout"]))
+        idx = self._hide_anim_combo.findData(self._settings.get("auto_hide_animation", DEFAULT_SUBTITLE_WIN_SETTINGS["auto_hide_animation"]))
         if idx >= 0:
             self._hide_anim_combo.setCurrentIndex(idx)
-        self._hide_duration_spin.setValue(self._settings.get("auto_hide_duration", 300))
+        self._hide_duration_spin.setValue(self._settings.get("auto_hide_duration", DEFAULT_SUBTITLE_WIN_SETTINGS["auto_hide_duration"]))
         self._load_display_timing_settings()
-        self._click_through_check.setChecked(self._settings.get("click_through", False))
+        self._click_through_check.setChecked(self._settings.get("click_through", DEFAULT_SUBTITLE_WIN_SETTINGS["click_through"]))
         self._refresh_lines_list()
 
     def _load_display_timing_settings(self):
@@ -397,7 +399,7 @@ class SubtitleSettingsWidget(QWidget):
         self._width_spin = QSpinBox()
         self._width_spin.setRange(200, 3840)
         self._width_spin.setSuffix(" px")
-        self._width_spin.setValue(self._settings.get("window_width", 1000))
+        self._width_spin.setValue(self._settings.get("window_width", DEFAULT_SUBTITLE_WIN_SETTINGS["window_width"]))
         self._width_spin.valueChanged.connect(self._on_change)
         g.addWidget(self._width_spin, r, 1)
         r += 1
@@ -406,14 +408,14 @@ class SubtitleSettingsWidget(QWidget):
         self._spacing_spin = QSpinBox()
         self._spacing_spin.setRange(0, 40)
         self._spacing_spin.setSuffix(" px")
-        self._spacing_spin.setValue(self._settings.get("line_spacing", 8))
+        self._spacing_spin.setValue(self._settings.get("line_spacing", DEFAULT_SUBTITLE_WIN_SETTINGS["line_spacing"]))
         self._spacing_spin.valueChanged.connect(self._on_change)
         g.addWidget(self._spacing_spin, r, 1)
         r += 1
 
         self._bg_color_label = QLabel(t("subwin_bg_color"))
         g.addWidget(self._bg_color_label, r, 0)
-        self._bg_color_btn = _ColorButton(self._settings.get("bg_color", "#000000"))
+        self._bg_color_btn = _ColorButton(self._settings.get("bg_color", DEFAULT_SUBTITLE_WIN_SETTINGS["bg_color"]))
         self._bg_color_btn.color_changed.connect(self._on_change)
         g.addWidget(self._bg_color_btn, r, 1)
         r += 1
@@ -423,7 +425,7 @@ class SubtitleSettingsWidget(QWidget):
         self._bg_opacity_spin = QSpinBox()
         self._bg_opacity_spin.setRange(0, 100)
         self._bg_opacity_spin.setSuffix("%")
-        self._bg_opacity_spin.setValue(round(self._settings.get("bg_opacity", 0) / 255 * 100))
+        self._bg_opacity_spin.setValue(round(self._settings.get("bg_opacity", DEFAULT_SUBTITLE_WIN_SETTINGS["bg_opacity"]) / 255 * 100))
         self._bg_opacity_spin.valueChanged.connect(self._on_change)
         g.addWidget(self._bg_opacity_spin, r, 1)
         r += 1
@@ -437,14 +439,14 @@ class SubtitleSettingsWidget(QWidget):
         self._border_radius_spin = QSpinBox()
         self._border_radius_spin.setRange(0, 30)
         self._border_radius_spin.setSuffix(" px")
-        self._border_radius_spin.setValue(self._settings.get("border_radius", 8))
+        self._border_radius_spin.setValue(self._settings.get("border_radius", DEFAULT_SUBTITLE_WIN_SETTINGS["border_radius"]))
         self._border_radius_spin.valueChanged.connect(self._on_change)
         g.addWidget(self._border_radius_spin, r, 1)
         r += 1
 
         g.addWidget(QLabel(t("subwin_bg_image")), r, 0)
         img_row, self._win_bg_image_edit = _make_image_rows(
-            self._settings.get("bg_image", ""), self._on_win_bg_image_change
+            self._settings.get("bg_image", DEFAULT_SUBTITLE_WIN_SETTINGS["bg_image"]), self._on_win_bg_image_change
         )
         g.addLayout(img_row, r, 1)
         r += 1
@@ -453,7 +455,7 @@ class SubtitleSettingsWidget(QWidget):
         self._auto_hide_spin = QSpinBox()
         self._auto_hide_spin.setRange(0, 120)
         self._auto_hide_spin.setSuffix(" " + t("subwin_auto_hide_sec"))
-        self._auto_hide_spin.setValue(self._settings.get("auto_hide_timeout", 0))
+        self._auto_hide_spin.setValue(self._settings.get("auto_hide_timeout", DEFAULT_SUBTITLE_WIN_SETTINGS["auto_hide_timeout"]))
         self._auto_hide_spin.valueChanged.connect(self._on_change)
         g.addWidget(self._auto_hide_spin, r, 1)
         r += 1
@@ -462,7 +464,7 @@ class SubtitleSettingsWidget(QWidget):
         self._hide_anim_combo = QComboBox()
         for label, val in [(t("subwin_anim_none"), "none"), (t("subwin_anim_fade"), "fade"), (t("subwin_anim_slide_down"), "slide_down")]:
             self._hide_anim_combo.addItem(label, val)
-        idx = self._hide_anim_combo.findData(self._settings.get("auto_hide_animation", "fade"))
+        idx = self._hide_anim_combo.findData(self._settings.get("auto_hide_animation", DEFAULT_SUBTITLE_WIN_SETTINGS["auto_hide_animation"]))
         if idx >= 0:
             self._hide_anim_combo.setCurrentIndex(idx)
         self._hide_anim_combo.currentIndexChanged.connect(self._on_change)
@@ -473,7 +475,7 @@ class SubtitleSettingsWidget(QWidget):
         self._hide_duration_spin = QSpinBox()
         self._hide_duration_spin.setRange(50, 3000)
         self._hide_duration_spin.setSuffix(" ms")
-        self._hide_duration_spin.setValue(self._settings.get("auto_hide_duration", 300))
+        self._hide_duration_spin.setValue(self._settings.get("auto_hide_duration", DEFAULT_SUBTITLE_WIN_SETTINGS["auto_hide_duration"]))
         self._hide_duration_spin.valueChanged.connect(self._on_change)
         g.addWidget(self._hide_duration_spin, r, 1)
         r += 1
@@ -504,7 +506,7 @@ class SubtitleSettingsWidget(QWidget):
         g.addWidget(QLabel(t("subwin_click_through")), r, 0)
         self._click_through_check = QCheckBox(t("subwin_click_through_hint"))
         self._click_through_check.setChecked(
-            self._settings.get("click_through", False)
+            self._settings.get("click_through", DEFAULT_SUBTITLE_WIN_SETTINGS["click_through"])
         )
         self._click_through_check.toggled.connect(self._on_change)
         g.addWidget(self._click_through_check, r, 1)
@@ -574,20 +576,20 @@ class SubtitleSettingsWidget(QWidget):
         self._lines_list.clear()
         lines = self._settings.get("lines", DEFAULT_SUBTITLE_WIN_SETTINGS["lines"])
         for cfg in lines:
-            line_type = cfg.get("type", "original")
-            enabled = cfg.get("enabled", True)
+            line_type = cfg.get("type", SUBTITLE_LINE_DEFAULTS["type"])
+            enabled = cfg.get("enabled", SUBTITLE_LINE_DEFAULTS["enabled"])
             if line_type == PRIMARY_TRANSLATION:
                 label = f"{t('subwin_primary_translation')} ({self._target_language})"
             elif line_type == EXTRA_TRANSLATION:
                 label = f"{t('subwin_extra_translation')} ({cfg.get('lang', '')})"
             else:
                 label = t("subwin_original")
-            font = cfg.get("font_family", "Microsoft YaHei")
-            size = cfg.get("font_size", 24)
-            color = cfg.get("color", "#FFF")
-            align = cfg.get("align", "center")
-            outline = t("subwin_outline") if cfg.get("outline_enabled", True) else ""
-            entry = cfg.get("entry_animation", "none")
+            font = cfg.get("font_family", SUBTITLE_LINE_DEFAULTS["font_family"])
+            size = cfg.get("font_size", SUBTITLE_LINE_DEFAULTS["font_size"])
+            color = cfg.get("color", SUBTITLE_LINE_DEFAULTS["color"])
+            align = cfg.get("align", SUBTITLE_LINE_DEFAULTS["align"])
+            outline = t("subwin_outline") if cfg.get("outline_enabled", SUBTITLE_LINE_DEFAULTS["outline_enabled"]) else ""
+            entry = cfg.get("entry_animation", SUBTITLE_LINE_DEFAULTS["entry_animation"])
             parts = [
                 "✓" if enabled else "✗",
                 label,
@@ -624,23 +626,7 @@ class SubtitleSettingsWidget(QWidget):
             self._edit_line(item)
 
     def _add_line(self):
-        new_line = {
-            "type": "translation",
-            "lang": "en",
-            "enabled": True,
-            "font_family": "Microsoft YaHei",
-            "font_size": 24,
-            "color": "#FFFFFF",
-            "opacity": 255,
-            "outline_enabled": True,
-            "outline_color": "#000000",
-            "outline_width": 2,
-            "align": "center",
-            "bg_image": "",
-            "entry_animation": "none",
-            "exit_animation": "none",
-            "animation_duration": 300,
-        }
+        new_line = dict(EXTRA_SUBTITLE_LINE_DEFAULTS)
         dlg = LineEditDialog(
             new_line, self, model=self._model_provider(), target_language=self._target_language,
         )

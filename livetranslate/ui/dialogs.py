@@ -1,3 +1,5 @@
+
+from livetranslate.config.defaults import API_MODEL_DEFAULTS, API_OVERRIDE_DEFAULTS
 import json
 import re
 
@@ -24,7 +26,6 @@ from PyQt6.QtWidgets import (
 
 from livetranslate.ui.message_box import SilentMessageBox
 from livetranslate.i18n import t
-
 
 
 def available_screen_height(widget: QWidget) -> int:
@@ -108,7 +109,7 @@ class ModelEditDialog(QDialog):
         self._json_response.setToolTip(t("json_response_hint"))
         self._context_turns = QSpinBox()
         self._context_turns.setRange(0, 20)
-        self._context_turns.setValue(0)
+        self._context_turns.setValue(API_MODEL_DEFAULTS["context_turns"])
         self._context_turns.setToolTip(t("context_turns_hint"))
 
         price_suffix = t("price_suffix")
@@ -152,17 +153,17 @@ class ModelEditDialog(QDialog):
         self._adv_temperature.setRange(0.0, 2.0)
         self._adv_temperature.setDecimals(2)
         self._adv_temperature.setSingleStep(0.1)
-        self._adv_temperature.setValue(0.3)
+        self._adv_temperature.setValue(API_OVERRIDE_DEFAULTS["temperature"])
 
         self._adv_top_p = QDoubleSpinBox()
         self._adv_top_p.setRange(0.0, 1.0)
         self._adv_top_p.setDecimals(2)
         self._adv_top_p.setSingleStep(0.05)
-        self._adv_top_p.setValue(1.0)
+        self._adv_top_p.setValue(API_OVERRIDE_DEFAULTS["top_p"])
 
         self._adv_max_tokens = QSpinBox()
         self._adv_max_tokens.setRange(1, 32768)
-        self._adv_max_tokens.setValue(256)
+        self._adv_max_tokens.setValue(API_OVERRIDE_DEFAULTS["max_tokens"])
 
         self._adv_freq_penalty = QDoubleSpinBox()
         self._adv_freq_penalty.setRange(-2.0, 2.0)
@@ -176,6 +177,10 @@ class ModelEditDialog(QDialog):
 
         self._adv_seed = QSpinBox()
         self._adv_seed.setRange(0, 2_000_000_000)
+
+        self._adv_freq_penalty.setValue(API_OVERRIDE_DEFAULTS["frequency_penalty"])
+        self._adv_presence_penalty.setValue(API_OVERRIDE_DEFAULTS["presence_penalty"])
+        self._adv_seed.setValue(API_OVERRIDE_DEFAULTS["seed"])
 
         self._adv_rows = {
             "temperature": self._make_override_row(self._adv_temperature),
@@ -208,12 +213,14 @@ class ModelEditDialog(QDialog):
         root.addWidget(make_scroll_area(content), 1)
 
         # --- Populate from model_data ---
+        if model_data is None:
+            model_data = API_MODEL_DEFAULTS
         if model_data:
-            self._name.setText(model_data.get("name", ""))
-            self._api_base.setText(model_data.get("api_base", ""))
-            self._api_key.setText(model_data.get("api_key", ""))
-            self._model.setText(model_data.get("model", ""))
-            proxy = model_data.get("proxy", "none")
+            self._name.setText(model_data.get("name", API_MODEL_DEFAULTS["name"]))
+            self._api_base.setText(model_data.get("api_base", API_MODEL_DEFAULTS["api_base"]))
+            self._api_key.setText(model_data.get("api_key", API_MODEL_DEFAULTS["api_key"]))
+            self._model.setText(model_data.get("model", API_MODEL_DEFAULTS["model"]))
+            proxy = model_data.get("proxy", API_MODEL_DEFAULTS["proxy"])
             if proxy == "system":
                 self._proxy_mode.setCurrentIndex(1)
             elif proxy not in ("none", "system") and proxy:
@@ -221,15 +228,15 @@ class ModelEditDialog(QDialog):
                 self._proxy_url.setText(proxy)
             else:
                 self._proxy_mode.setCurrentIndex(0)
-            self._no_system_role.setChecked(model_data.get("no_system_role", False))
-            style = model_data.get("thinking_style", "auto")
+            self._no_system_role.setChecked(model_data.get("no_system_role", API_MODEL_DEFAULTS["no_system_role"]))
+            style = model_data.get("thinking_style", API_MODEL_DEFAULTS["thinking_style"])
             style_idx = self._thinking_style.findData(style)
             if style_idx >= 0:
                 self._thinking_style.setCurrentIndex(style_idx)
-            self._json_response.setChecked(model_data.get("json_response", False))
-            self._context_turns.setValue(model_data.get("context_turns", 0))
-            self._input_price.setValue(model_data.get("input_price", 0))
-            self._output_price.setValue(model_data.get("output_price", 0))
+            self._json_response.setChecked(model_data.get("json_response", API_MODEL_DEFAULTS["json_response"]))
+            self._context_turns.setValue(model_data.get("context_turns", API_MODEL_DEFAULTS["context_turns"]))
+            self._input_price.setValue(model_data.get("input_price", API_MODEL_DEFAULTS["input_price"]))
+            self._output_price.setValue(model_data.get("output_price", API_MODEL_DEFAULTS["output_price"]))
 
             overrides = model_data.get("overrides") or {}
             for key, (cb, _row, widget) in self._adv_rows.items():

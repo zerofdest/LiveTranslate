@@ -24,7 +24,6 @@ def layout(tmp_path, monkeypatch):
         "APP_DIR": root,
         "DATA_DIR": data,
         "PYCACHE_DIR": root / "__pycache__",
-        "TOOLS_DIR": root / "tools",
         "MODEL_DIR": root / "models",
         "SETTINGS_FILE": data / "user_settings.json",
         "LOG_DIR": data / "logs",

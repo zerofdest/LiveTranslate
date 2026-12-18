@@ -1,3 +1,5 @@
+from livetranslate.config.defaults import API_MODEL_DEFAULTS
+
 import statistics
 import threading
 import time
@@ -68,13 +70,13 @@ def run_benchmark(models, source_lang, target_lang, timeout_s, prompt, result_ca
             client = make_openai_client(
                 m["api_base"],
                 m["api_key"],
-                proxy=m.get("proxy", "none"),
+                proxy=m.get("proxy", API_MODEL_DEFAULTS["proxy"]),
                 timeout=timeout_s,
             )
             totals = []
 
             for i, text in enumerate(sentences):
-                if m.get("no_system_role"):
+                if m.get("no_system_role", API_MODEL_DEFAULTS["no_system_role"]):
                     messages = [{"role": "user", "content": f"{prompt}\n{text}"}]
                 else:
                     messages = [

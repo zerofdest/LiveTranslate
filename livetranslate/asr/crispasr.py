@@ -1,307 +1,370 @@
-"""CrispASR Realtime transport for server VAD and commit-only ASR."""
-
-import asyncio
-import base64
-import json
+"""Local Silero endpoint detection and independent GPU CrispASR inference."""
+from dataclasses import dataclass
 import logging
+import math
+from pathlib import Path
+import queue
 import threading
-from collections import deque
+import time
 
 import numpy as np
-from websockets.asyncio.client import connect
-from websockets.exceptions import WebSocketException
-from websockets.uri import parse_uri
+
+from livetranslate.asr.local_settings import (
+    ASR_DEFAULT, ASR_MODELS, VAD_DEFAULT, VAD_MODELS, DEFAULTS,
+    MAX_SPEECH_MIN_S, MAX_SPEECH_MAX_S, shared_asr_parameters,
+)
+from livetranslate.asr.native import FRAME_SAMPLES, SAMPLE_RATE, get_library
+from livetranslate.i18n import source_language_selection
+from livetranslate.paths import CRISPASR_DIR, MODEL_DIR, resolve_user_path
 
 log = logging.getLogger("LiveTranslate.ASR.CrispASR")
+BACKENDS = {"cohere-transcribe-2": "cohere_v2",
+            "cohere-transcribe-2-nano": "cohere_v2", "haas-ja-v1.0": "haas"}
+# Native GPU inference cannot be cancelled mid-call. Serialize GPU model
+# lifetimes across old/new capture sessions to avoid overlapping model loads.
+_GPU_SESSION_LOCK = threading.Lock()
+_STOP = object()
 
-DEFAULT_CRISPASR_URL = "ws://127.0.0.1:8082/v1/realtime"
-SAMPLE_RATE = 16000
-_MAX_QUEUED_SAMPLES = 12 * SAMPLE_RATE
-_COMMIT = '{"type":"input_audio_buffer.commit"}'
+
+@dataclass(frozen=True)
+class ASRSettings:
+    runtime_dir: Path
+    asr_path: Path
+    vad_path: Path
+    backend: str
+    language: str
+    threshold: float
+    neg_threshold: float
+    min_silence_ms: int
+    max_speech: float = DEFAULTS["max_speech"]
+
+    @property
+    def model_key(self):
+        return self.runtime_dir, self.asr_path, self.vad_path, self.backend
+
+    @property
+    def vad_parameters(self):
+        return self.threshold, self.neg_threshold, self.min_silence_ms, self.max_speech
+
+    @classmethod
+    def from_settings(cls, settings, language):
+        asr_model = settings.get("asr_model") or ASR_DEFAULT
+        vad_model = settings.get("vad_model") or VAD_DEFAULT
+        if asr_model not in ASR_MODELS or vad_model not in VAD_MODELS:
+            raise ValueError("Unsupported CrispASR model selection")
+        p = shared_asr_parameters(settings)
+        threshold, neg = float(p["vad_threshold"]), float(p["neg_threshold"])
+        silence = int(p["vad_min_silence_duration_ms"])
+        max_speech = float(p["max_speech"])
+        if not MAX_SPEECH_MIN_S <= max_speech <= MAX_SPEECH_MAX_S:
+            raise ValueError("Max speech must be between 0.032 and 3600 seconds")
+        if not (0 <= neg <= threshold <= 1) or not (0 <= silence <= 2**31 - 1):
+            raise ValueError("VAD requires 0 <= neg_threshold <= threshold <= 1 and nonnegative silence duration")
+        return cls(
+            resolve_user_path(settings.get("crispasr_path") or CRISPASR_DIR).resolve(),
+            resolve_user_path(settings.get("model_path") or MODEL_DIR).resolve() / ASR_MODELS[asr_model].filename,
+            resolve_user_path(settings.get("vad_model_path") or MODEL_DIR).resolve() / VAD_MODELS[vad_model].filename,
+            BACKENDS[asr_model], source_language_selection(language), threshold, neg, silence, max_speech,
+        )
+
+
+class VADEndpointDetector:
+    """Own audio on the 512-sample grid; emit confirmed or length-limited segments."""
+
+    def __init__(self, threshold, neg_threshold, min_silence_ms, max_speech=DEFAULTS["max_speech"]):
+        self.update_parameters(threshold, neg_threshold, min_silence_ms, max_speech)
+        self.current_sample = 0
+        self.previous_frame = None
+        self.start_sample = None
+        self.pending_end_sample = None
+        self.last_end_sample = 0
+        self.frames = []
+
+    def update_parameters(self, threshold, neg_threshold, min_silence_ms, max_speech):
+        """Apply on the VAD worker only, preserving all timing and PCM state."""
+        self.threshold = threshold
+        self.neg_threshold = neg_threshold
+        self.min_silence_samples = math.ceil(min_silence_ms * SAMPLE_RATE / 1000)
+        self.max_speech_samples = math.ceil(max_speech * SAMPLE_RATE)
+
+    @property
+    def in_speech(self):
+        return self.start_sample is not None
+
+    def process(self, frame, probability):
+        if len(frame) != FRAME_SAMPLES:
+            raise ValueError("VAD detector requires 512 samples")
+        frame_start = self.current_sample
+        self.current_sample += FRAME_SAMPLES
+        frame = frame.copy()
+        if probability >= self.threshold:
+            if not self.in_speech:
+                # One complete frame of look-back, or stream start. Never
+                # replay a frame already included in the preceding segment.
+                self.start_sample = max(self.last_end_sample, frame_start - FRAME_SAMPLES, 0)
+                self.frames = []
+                if self.previous_frame is not None and self.start_sample < frame_start:
+                    self.frames.append(self.previous_frame)
+            self.pending_end_sample = None
+        if self.in_speech:
+            self.frames.append(frame)
+        result = None
+        if self.in_speech and probability < self.neg_threshold:
+            if self.pending_end_sample is None:
+                # Requested endpoint: END of the first low-probability frame.
+                self.pending_end_sample = self.current_sample
+            if self.current_sample - self.pending_end_sample >= self.min_silence_samples:
+                # A forced cut may have already submitted the pending endpoint.
+                # Never emit empty audio, replay audio or move the boundary back.
+                length = self.pending_end_sample - self.start_sample
+                if length > 0:
+                    result = np.concatenate(self.frames[:length // FRAME_SAMPLES])
+                self.last_end_sample = max(self.last_end_sample, self.pending_end_sample)
+                self.start_sample = self.pending_end_sample = None
+                self.frames = []
+        if self.in_speech and self.current_sample - self.start_sample >= self.max_speech_samples:
+            result = np.concatenate(self.frames)
+            self.last_end_sample = self.start_sample = self.current_sample
+            self.frames = []
+            # Keep the VAD speech state and any pending silence candidate.
+            # New audio starts exactly at this boundary, without pre-roll.
+        # The hysteresis band preserves the candidate; only >= threshold
+        # cancels it. Confirmation is evaluated on a low-probability frame.
+        self.previous_frame = frame
+        return result
 
 
 class CrispASREngine:
-    """Keep socket I/O off the capture thread and replace sessions at source boundaries."""
+    """Two workers per uninterrupted capture generation; no network transport."""
 
-    def __init__(self, url, max_speech_duration, on_result, on_connection):
-        parse_uri(url)
-        self.url = url
+    def __init__(self, settings, on_result, on_connection):
+        self.settings = settings
         self.on_result = on_result
         self.on_connection = on_connection
         self._session = None
-        self.set_max_speech_duration(max_speech_duration)
-
-    def start(self, generation):
-        self.suspend()
-        session = _CaptureSession(self, generation)
-        self._session = session
-        session.thread.start()
+        self._retired = []
 
     @property
     def vad_status(self):
         session = self._session
-        return session.vad_status if session is not None else None
+        return session.vad_status if session is not None and session.ready.is_set() and not session.cancelled.is_set() else None
+
+    def update_runtime_settings(self, settings):
+        """Publish a complete immutable snapshot without replacing workers."""
+        if self.settings.model_key != settings.model_key:
+            raise ValueError("Model changes require a new ASR engine")
+        self.settings = settings
+        if self._session is not None:
+            self._session.update_runtime_settings(settings)
+
+    def start(self, generation):
+        self.suspend()
+        self._retired = [s for s in self._retired if s.alive]
+        self._session = _CaptureSession(self, generation)
+        self._session.start()
 
     def feed_audio(self, chunk):
-        session = self._session
-        if session is not None:
-            session.feed_audio(chunk)
-
-    def set_max_speech_duration(self, seconds):
-        self.max_samples = max(1, round(float(seconds) * SAMPLE_RATE))
-        session = self._session
-        if session is not None:
-            session.wake_sender()
+        if self._session is not None:
+            self._session.feed_audio(chunk)
 
     def suspend(self):
         session, self._session = self._session, None
         if session is not None:
             session.cancel()
-        return session
-
-    def shutdown(self):
-        session = self.suspend()
-        if session is not None:
-            session.thread.join(timeout=1.5)
+            self._retired.append(session)
 
     def finish(self, timeout=10.0):
         session = self._session
         if session is None:
             return
         session.finish()
-        session.thread.join(timeout=timeout)
-        if session.thread.is_alive():
-            log.warning("Timed out waiting for CrispASR's final transcription")
-            self.shutdown()
+        session.join(timeout)
+        if session.alive:
+            log.warning("Timed out waiting for local CrispASR; cancelling remaining work")
+            session.cancel()
+
+    def shutdown(self):
+        self.suspend()
+        deadline = time.monotonic() + 1.5
+        for session in self._retired:
+            session.join(max(0, deadline - time.monotonic()))
+        self._retired = [s for s in self._retired if s.alive]
 
 
 class _CaptureSession:
-    """Own the PCM queue and WebSocket for one uninterrupted capture session."""
-
     def __init__(self, engine, generation):
-        self._engine = engine
-        self._generation = generation
-        self._lock = threading.Lock()
-        self._audio = deque()
-        self._queued_samples = 0
-        self._overloaded = False
-        self._connected = False
-        self._vad_status = None
-        self._finishing = False
-        self._cancelled = False
-        self._loop = None
-        self.thread = threading.Thread(target=self._run_thread, name="CrispASR", daemon=True)
+        self.engine = engine
+        self.generation = generation
+        self.settings = engine.settings
+        self.cancelled = threading.Event()
+        self.ready = threading.Event()
+        self.asr_ready = threading.Event()
+        self.vad_status = None
+        self.audio = queue.Queue()
+        self.segments = queue.Queue(maxsize=64)
+        self.lock = threading.Lock()
+        self.queued_samples = 0
+        self.finishing = False
+        self.error = None
+        self.asr_thread = threading.Thread(target=self._run_asr, name="CrispASR-GPU", daemon=True)
+        self.vad_thread = threading.Thread(target=self._run_vad, name="Silero-VAD-CPU", daemon=True)
 
     @property
-    def vad_status(self):
-        with self._lock:
-            return self._vad_status if self._connected and not self._cancelled else None
+    def alive(self):
+        return self.vad_thread.is_alive() or self.asr_thread.is_alive()
+
+    def start(self):
+        self.asr_thread.start()
+        self.vad_thread.start()
+
+    def join(self, timeout):
+        deadline = time.monotonic() + timeout
+        for thread in (self.vad_thread, self.asr_thread):
+            thread.join(max(0, deadline - time.monotonic()))
+
+    def update_runtime_settings(self, settings):
+        with self.lock:
+            self.settings = settings
 
     def feed_audio(self, chunk):
-        with self._lock:
-            if not self._connected or self._finishing or self._cancelled or self._overloaded:
+        with self.lock:
+            if not self.ready.is_set() or self.finishing or self.cancelled.is_set():
                 return
-            self._queued_samples += len(chunk)
-            if self._queued_samples > _MAX_QUEUED_SAMPLES:
-                self._overloaded = True
-            else:
-                self._audio.append(chunk)
-            self._loop.call_soon_threadsafe(self._wake.set)
-
-    def wake_sender(self):
-        with self._lock:
-            if self._loop is not None:
-                self._loop.call_soon_threadsafe(self._wake.set)
+            pcm = np.array(chunk, dtype=np.float32, order="C", copy=True).reshape(-1)
+            if self.queued_samples + len(pcm) > 12 * SAMPLE_RATE:
+                # Never silently skip frames and then join unrelated audio.
+                self.error = "VAD audio queue exceeded 12 seconds"
+                self.cancelled.set()
+                self.audio.put(_STOP)
+                return
+            self.queued_samples += len(pcm)
+            self.audio.put(pcm)
 
     def cancel(self):
-        with self._lock:
-            self._cancelled = True
-            if self._loop is not None:
-                self._loop.call_soon_threadsafe(self._task.cancel)
+        with self.lock:
+            self.cancelled.set()
+            self.audio.put(_STOP)
 
     def finish(self):
-        with self._lock:
-            self._finishing = True
-            if self._loop is not None:
-                callback = self._wake.set if self._connected else self._task.cancel
-                self._loop.call_soon_threadsafe(callback)
+        with self.lock:
+            self.finishing = True
+            self.audio.put(_STOP)
 
-    def _run_thread(self):
+    def _fail(self, exc):
+        log.error("Local CrispASR: %s", exc, exc_info=True)
+        self.cancel()
+        self.engine.on_connection(self.generation, False)
+
+    def _run_asr(self):
+        cfg = self.settings
+        model = None
+        acquired = False
         try:
-            asyncio.run(self._run())
-        except asyncio.CancelledError:
-            pass
-
-    async def _run(self):
-        with self._lock:
-            if self._cancelled or self._finishing:
+            # The preceding generation may still be inside a native ASR call.
+            while not self.cancelled.is_set():
+                if _GPU_SESSION_LOCK.acquire(timeout=0.1):
+                    acquired = True
+                    break
+            if not acquired or self.cancelled.is_set():
                 return
-            self._loop = asyncio.get_running_loop()
-            self._task = asyncio.current_task()
-            self._wake = asyncio.Event()
-        last_error = None
-        try:
-            while not self._finishing:
+            for path in (cfg.asr_path, cfg.vad_path):
+                if not path.is_file():
+                    raise FileNotFoundError(path)
+            self.library = get_library(cfg.runtime_dir)
+            model = self.library.open_asr(cfg.asr_path, cfg.backend, cfg.language)
+            log.info("Local ASR loaded: backend=%s, language=%s, use_gpu=True", cfg.backend, cfg.language)
+            # Session open registers ggml backends. CPU VAD can now initialize.
+            self.asr_ready.set()
+            while not self.cancelled.is_set():
                 try:
-                    async with connect(self._engine.url, open_timeout=3, close_timeout=0.5,
-                                       ping_interval=None, proxy=None) as socket:
-                        await self._check_session(socket)
-                        with self._lock:
-                            self._connected = True
-                            self._vad_status = "SILENCE"
-                        self._engine.on_connection(self._generation, True)
-                        log.info("CrispASR connected with server VAD and commit-only transcription")
-                        last_error = None
-                        await self._exchange(socket)
-                except (OSError, ValueError, WebSocketException) as exc:
-                    if self._finishing or str(exc) != last_error:
-                        log.warning("CrispASR connection: %s", exc)
-                    self._engine.on_connection(self._generation, False)
-                    last_error = str(exc)
-                finally:
-                    with self._lock:
-                        self._connected = False
-                        self._vad_status = None
-                        self._audio.clear()
-                        self._queued_samples = 0
-                        self._overloaded = False
-                if not self._finishing:
-                    await asyncio.sleep(2)
+                    item = self.segments.get(timeout=0.1)
+                except queue.Empty:
+                    continue
+                if item is _STOP:
+                    break
+                pcm, language = item
+                # The language is a per-inference argument, not a model-load option.
+                model.language = language
+                start = time.perf_counter()
+                text = model.transcribe(pcm).strip()
+                elapsed = (time.perf_counter() - start) * 1000
+                if text and not self.cancelled.is_set():
+                    self.engine.on_result(self.generation, text, elapsed, language)
+        except Exception as exc:
+            self._fail(exc)
         finally:
-            with self._lock:
-                self._loop = None
-
-    @staticmethod
-    async def _check_session(socket):
-        try:
-            event = json.loads(await asyncio.wait_for(socket.recv(), timeout=3))
-        except TimeoutError as exc:
-            raise ConnectionError("No session.created from CrispASR. Check the /v1/realtime URL") from exc
-        if not isinstance(event, dict) or event.get("type") != "session.created":
-            raise ValueError("Expected session.created from the CrispASR /v1/realtime endpoint")
-        if event.get("server_vad") is not True:
-            raise ValueError("CrispASR server VAD is disabled. Start it with --vad -vm firered")
-        if event.get("partial_transcription") is True:
-            raise ValueError("CrispASR must use a commit-only ASR backend (partial transcription disabled)")
-
-    async def _exchange(self, socket):
-        self._sent_samples = 0
-        self._samples_at_client_commit = 0
-        self._speech_start = None
-        self._server_commit_pending = False
-        self._client_commit_pending = False
-        self._probe_commits = True
-        receiver = asyncio.create_task(self._receive(socket))
-        sender = asyncio.create_task(self._send(socket))
-        try:
-            done, _ = await asyncio.wait((receiver, sender), return_when=asyncio.FIRST_COMPLETED)
-            for task in done:
-                task.result()
-        finally:
-            receiver.cancel()
-            sender.cancel()
-            await asyncio.gather(receiver, sender, return_exceptions=True)
-
-    async def _receive(self, socket):
-        while True:
-            event = json.loads(await socket.recv())
-            if not isinstance(event, dict):
-                raise ConnectionError("Invalid CrispASR Realtime event")
-            event_type = event.get("type")
-            if event_type == "input_audio_buffer.speech_started":
-                self._speech_start = self._sent_samples
-                with self._lock:
-                    self._vad_status = "SPEECH"
-            elif event_type == "input_audio_buffer.speech_stopped":
-                self._speech_start = None
-                with self._lock:
-                    self._vad_status = "SILENCE"
-                self._server_commit_pending = True
-            elif event_type == "input_audio_buffer.vad_failed":
-                raise ValueError("CrispASR server VAD failed. Check the FireRedVAD model and server log")
-            elif event_type == "error":
-                raise ValueError(f"CrispASR server error: {event.get('error')}")
-            elif event_type == "conversation.item.input_audio_transcription.completed":
-                if self._server_commit_pending:
-                    self._server_commit_pending = False
-                elif self._client_commit_pending:
-                    self._client_commit_pending = False
-                elif self._speech_start is not None:
-                    # CrispASR's own turn cap can commit mid-speech without a stop event.
-                    self._speech_start = self._sent_samples
-                text = (event.get("transcript") or "").strip()
-                if text:
-                    self._engine.on_result(self._generation, text, event.get("processing_ms") or 0)
-            else:
-                continue  # Ignore all events other than the supported final ASR and VAD events.
-            self._wake.set()
-
-    def _limit_reached(self):
-        return (
-            self._speech_start is not None
-            and self._sent_samples - self._speech_start >= self._engine.max_samples
-        )
-
-    async def _confirm_limit(self, socket):
-        # A Pong arrives after CrispASR processes preceding appends. Give any
-        # speech_stopped event a chance to win before a manual commit clears VAD.
-        start = self._speech_start
-        if self._probe_commits:
-            pong = await socket.ping()
             try:
-                await asyncio.wait_for(pong, timeout=0.25)
-            except TimeoutError:
-                self._probe_commits = False
-                log.debug("CrispASR did not answer the commit probe in time")
-        await asyncio.sleep(0)
-        return self._speech_start == start and self._limit_reached()
+                if model is not None:
+                    model.close()
+            finally:
+                if acquired:
+                    _GPU_SESSION_LOCK.release()
 
-    async def _send(self, socket):
-        while True:
-            self._wake.clear()
-            with self._lock:
-                if self._overloaded:
-                    raise ConnectionError("Audio queue exceeded 12 seconds. Restarting the WebSocket session")
-                finishing = self._finishing and not self._audio
-            if self._server_commit_pending or self._client_commit_pending:
-                await self._wake.wait()
-                continue
-            if self._limit_reached() and await self._confirm_limit(socket):
-                log.debug("CrispASR max speech duration reached (%.2fs)",
-                          (self._sent_samples - self._speech_start) / SAMPLE_RATE)
-                await self._commit(socket)
-                continue
-            if self._server_commit_pending:
-                continue  # The VAD may have stopped during the commit probe.
-            if finishing:
-                if self._sent_samples > self._samples_at_client_commit:
-                    await self._commit(socket)
-                    while self._client_commit_pending or self._server_commit_pending:
-                        self._wake.clear()
-                        await self._wake.wait()
+    def _put_segment(self, segment, language):
+        # VAD must not block on ASR; a stalled ASR is an explicit error.
+        try:
+            self.segments.put_nowait((segment, language))
+        except queue.Full:
+            raise RuntimeError("Local ASR segment queue full; GPU inference cannot keep up")
+
+    def _run_vad(self):
+        cfg = self.settings
+        vad = None
+        try:
+            while not self.asr_ready.wait(0.1):
+                if self.cancelled.is_set():
+                    return
+            if self.cancelled.is_set():
                 return
-            with self._lock:
-                chunk = self._audio.popleft() if self._audio else None
-                if chunk is not None:
-                    self._queued_samples -= len(chunk)
-            if chunk is None:
-                await self._wake.wait()
-                continue
-            pcm = (np.clip(chunk, -1.0, 1.0) * 32768).clip(-32768, 32767).astype("<i2")
-            self._sent_samples += len(chunk)
-            await socket.send(json.dumps({
-                "type": "input_audio_buffer.append",
-                "audio": base64.b64encode(pcm.tobytes()).decode("ascii"),
-            }))
-            await asyncio.sleep(0)
-
-    async def _commit(self, socket):
-        self._samples_at_client_commit = self._sent_samples
-        self._speech_start = None
-        self._client_commit_pending = True
-        # A forced commit resets the server turn, not necessarily the actual speech.
-        # Wait for a new VAD boundary rather than reporting a false speech stop.
-        with self._lock:
-            if self._vad_status == "SPEECH":
-                self._vad_status = "WAITING"
-        await socket.send(_COMMIT)
+            vad = self.library.open_vad(cfg.vad_path)
+            detector = VADEndpointDetector(*cfg.vad_parameters)
+            applied_parameters = cfg.vad_parameters
+            remainder = np.empty(0, dtype=np.float32)
+            self.vad_status = "SILENCE"
+            self.ready.set()
+            self.engine.on_connection(self.generation, True)
+            log.info("Local streaming Silero ready: CPU, threshold=%s, neg_threshold=%s, silence=%sms, max_speech=%ss",
+                     cfg.threshold, cfg.neg_threshold, cfg.min_silence_ms, cfg.max_speech)
+            while not self.cancelled.is_set():
+                chunk = self.audio.get()
+                if chunk is _STOP:
+                    break
+                with self.lock:
+                    self.queued_samples -= len(chunk)
+                data = np.concatenate((remainder, chunk)) if len(remainder) else chunk
+                end = len(data) // FRAME_SAMPLES * FRAME_SAMPLES
+                for offset in range(0, end, FRAME_SAMPLES):
+                    if self.cancelled.is_set():
+                        break
+                    frame = data[offset:offset + FRAME_SAMPLES]
+                    probability = vad.probability(frame)
+                    # Capture one settings snapshot at the frame boundary.
+                    # VAD state is only mutated on this worker, never by the GUI.
+                    with self.lock:
+                        live = self.settings
+                    if live.vad_parameters != applied_parameters:
+                        detector.update_parameters(*live.vad_parameters)
+                        applied_parameters = live.vad_parameters
+                    segment = detector.process(frame, probability)
+                    self.vad_status = "SPEECH" if detector.in_speech else "SILENCE"
+                    if segment is not None:
+                        self._put_segment(segment, live.language)
+                remainder = data[end:].copy()
+            if self.error:
+                raise RuntimeError(self.error)
+            # Do not synthesize silence or force an unconfirmed endpoint on stop.
+            # Drain only segments already emitted by the detector.
+            if not self.cancelled.is_set():
+                while not self.cancelled.is_set():
+                    try:
+                        self.segments.put(_STOP, timeout=0.1)
+                        break
+                    except queue.Full:
+                        pass
+        except Exception as exc:
+            self._fail(exc)
+        finally:
+            self.ready.clear()
+            self.vad_status = None
+            if vad is not None:
+                vad.close()

@@ -1,3 +1,5 @@
+
+from livetranslate.config.defaults import USER_DEFAULTS, DEFAULT_SOURCE_LANGUAGE, API_MODEL_DEFAULTS
 import logging
 import os
 from copy import deepcopy
@@ -31,7 +33,8 @@ from livetranslate.ui.dialogs import (
     available_screen_height,
     make_scroll_area,
 )
-from livetranslate.asr.crispasr import DEFAULT_CRISPASR_URL
+from livetranslate.asr.local_settings import CRISPASR_SETTINGS, asr_restart_key
+from livetranslate.ui.settings.crispasr_local import CrispASRLocalSettings
 from livetranslate.i18n import (
     t, SOURCE_LANGUAGES, TARGET_LANGUAGES, UI_LANGUAGES, get_lang,
     source_language_selection, target_language_selection,
@@ -86,10 +89,10 @@ class ControlPanel(QWidget):
                     "api_base": tc["api_base"],
                     "api_key": tc["api_key"],
                     "model": tc["model"],
-                    "context_turns": tc.get("context_turns", 0),
+                    "context_turns": tc.get("context_turns", API_MODEL_DEFAULTS["context_turns"]),
                 }
             ]
-            self._current_settings["active_model"] = 0
+            self._current_settings["active_model"] = USER_DEFAULTS["active_model"]
 
         self._current_settings["target_language"] = target_language_selection(
             self._current_settings.get("target_language", config["translation"]["target_language"]),
@@ -106,6 +109,7 @@ class ControlPanel(QWidget):
         self._collect_draft_settings()
         self._draft_baseline = deepcopy(self._draft_settings)
         self._current_settings = deepcopy(self._draft_settings)
+        self._startup_asr_key = asr_restart_key(self._current_settings)
 
         footer = QHBoxLayout()
         footer.addStretch()
@@ -133,6 +137,7 @@ class ControlPanel(QWidget):
         self._confirmation_pending = False
         self._reset_positions_pending = False
         self._glossary_update_pending = False
+        self._crispasr_local.cancel_confirmation()
         self._local_translation.cancel_confirmation()
         self._subtitle_widget._debounce_timer.stop()
         self._confirm_button.setEnabled(True)
@@ -215,7 +220,7 @@ class ControlPanel(QWidget):
         for code, native in SOURCE_LANGUAGES:
             label = t("asr_lang_auto") if code == "auto" else native
             self._asr_lang.addItem(f"{code} - {label}", code)
-        lang = s.get("asr_language", self._config["asr"].get("language", "auto"))
+        lang = s.get("asr_language", self._config["asr"].get("language", DEFAULT_SOURCE_LANGUAGE))
         idx = self._asr_lang.findData(source_language_selection(lang))
         if idx >= 0:
             self._asr_lang.setCurrentIndex(idx)
@@ -232,7 +237,7 @@ class ControlPanel(QWidget):
                 self._audio_device.addItem(name)
         except Exception:
             pass
-        saved_audio = s.get("audio_device")
+        saved_audio = s.get("audio_device", USER_DEFAULTS["audio_device"])
         if saved_audio == "__disabled__":
             self._audio_device.setCurrentIndex(0)
         elif saved_audio:
@@ -254,7 +259,7 @@ class ControlPanel(QWidget):
                 self._mic_device.addItem(name)
         except Exception:
             pass
-        saved_mic = s.get("mic_device")
+        saved_mic = s.get("mic_device", USER_DEFAULTS["mic_device"])
         if saved_mic:
             if saved_mic == "__default__":
                 self._mic_device.setCurrentIndex(1)
@@ -278,26 +283,13 @@ class ControlPanel(QWidget):
 
         layout.addWidget(asr_group)
 
-        self._crispasr_group = QGroupBox(t("group_crispasr_server"))
+        self._crispasr_group = QGroupBox(t("group_crispasr_local"))
         crispasr_layout = QGridLayout(self._crispasr_group)
-        self._crispasr_default_url = self._config["asr"].get("crispasr_url") or DEFAULT_CRISPASR_URL
-        self._crispasr_url_edit = QLineEdit(s.get("crispasr_url") or self._crispasr_default_url)
-        self._crispasr_url_edit.setPlaceholderText(self._crispasr_default_url)
-        crispasr_layout.addWidget(QLabel(t("crispasr_websocket_url")), 0, 0)
-        crispasr_layout.addWidget(self._crispasr_url_edit, 0, 1)
-        crispasr_hint = QLabel(t("crispasr_server_hint"))
-        crispasr_hint.setWordWrap(True)
-        crispasr_layout.addWidget(crispasr_hint, 1, 0, 1, 2)
         layout.addWidget(self._crispasr_group)
 
-        self._max_speech = QDoubleSpinBox()
-        self._max_speech.setRange(2.0, 30.0)
-        self._max_speech.setSingleStep(1.0)
-        self._max_speech.setValue(s.get("max_speech_duration", self._config["asr"]["max_speech_duration"]))
-        self._max_speech.setSuffix(" s")
-        self._max_speech.setToolTip(t("crispasr_max_speech_hint"))
-        crispasr_layout.addWidget(QLabel(t("label_max_speech")), 2, 0)
-        crispasr_layout.addWidget(self._max_speech, 2, 1)
+        self._crispasr_local = CrispASRLocalSettings(s.get(CRISPASR_SETTINGS) or {})
+        self._crispasr_local.confirmation_checked.connect(self._crispasr_confirmation_checked)
+        crispasr_layout.addWidget(self._crispasr_local, 1, 0, 1, 2)
 
         layout.addStretch()
         return widget
@@ -314,7 +306,7 @@ class ControlPanel(QWidget):
         self._translation_backend = QComboBox()
         self._translation_backend.addItem(t("translation_openai"), "openai_compatible")
         self._translation_backend.addItem(t("translation_llama_local"), LOCAL_BACKEND)
-        backend = self._translation_backend.findData(s.get("translation_backend"))
+        backend = self._translation_backend.findData(s.get("translation_backend", USER_DEFAULTS["translation_backend"]))
         self._translation_backend.setCurrentIndex(max(0, backend))
         backend_label.setBuddy(self._translation_backend)
         backend_row.addWidget(backend_label)
@@ -400,7 +392,7 @@ class ControlPanel(QWidget):
         net_layout.addWidget(QLabel(t("label_timeout")), 0, 0)
         self._timeout_spin = QSpinBox()
         self._timeout_spin.setRange(1, 60)
-        self._timeout_spin.setValue(s.get("timeout", 5))
+        self._timeout_spin.setValue(s.get("timeout", USER_DEFAULTS["timeout"]))
         self._timeout_spin.setSuffix(" s")
         self._timeout_spin.valueChanged.connect(
             lambda v: self._draft_settings.update({"timeout": v})
@@ -444,7 +436,7 @@ class ControlPanel(QWidget):
         self._preset_keys = [k for k, _ in preset_names]
         for _, label in preset_names:
             self._style_preset.addItem(label)
-        current_preset = s.get("preset", "default")
+        current_preset = s.get("preset", DEFAULT_STYLE["preset"])
         if current_preset in self._preset_keys:
             self._style_preset.setCurrentIndex(self._preset_keys.index(current_preset))
         else:
@@ -839,7 +831,7 @@ class ControlPanel(QWidget):
         ts_layout = QHBoxLayout(ts_group)
         self._auto_save_transcript_cb = QCheckBox(t("label_auto_save_transcript"))
         self._auto_save_transcript_cb.setToolTip(t("auto_save_transcript_tooltip"))
-        self._auto_save_transcript_cb.setChecked(s.get("auto_save_transcript", True))
+        self._auto_save_transcript_cb.setChecked(s.get("auto_save_transcript", USER_DEFAULTS["auto_save_transcript"]))
         ts_layout.addWidget(self._auto_save_transcript_cb, 1)
         ts_open_btn = QPushButton(t("btn_open_transcripts"))
         ts_open_btn.clicked.connect(self._open_transcripts_folder)
@@ -860,10 +852,10 @@ class ControlPanel(QWidget):
 
     def _refresh_model_list(self):
         self._model_list.clear()
-        active = self._draft_settings.get("active_model", 0)
+        active = self._draft_settings.get("active_model", USER_DEFAULTS["active_model"])
         for i, m in enumerate(self._draft_settings.get("models", [])):
             prefix = ">>> " if i == active else "    "
-            proxy = m.get("proxy", "none")
+            proxy = m.get("proxy", API_MODEL_DEFAULTS["proxy"])
             proxy_tag = f"  [proxy: {proxy}]" if proxy != "none" else ""
             text = (
                 f"{prefix}{m['name']}{proxy_tag}\n     {m['api_base']}  |  {m['model']}"
@@ -877,8 +869,8 @@ class ControlPanel(QWidget):
 
     def _emit_models_list_changed(self):
         models = self._current_settings.get("models", [])
-        active_idx = self._current_settings.get("active_model", 0)
-        if self._current_settings.get("translation_backend") == LOCAL_BACKEND:
+        active_idx = self._current_settings.get("active_model", USER_DEFAULTS["active_model"])
+        if self._current_settings.get("translation_backend", USER_DEFAULTS["translation_backend"]) == LOCAL_BACKEND:
             self.models_list_changed.emit([local_model_config(self._current_settings)], 0)
         else:
             self.models_list_changed.emit(models, active_idx)
@@ -919,7 +911,7 @@ class ControlPanel(QWidget):
         if row < 0 or row >= len(models) or len(models) <= 1:
             return
         models.pop(row)
-        active = self._draft_settings.get("active_model", 0)
+        active = self._draft_settings.get("active_model", USER_DEFAULTS["active_model"])
         if row < active:
             self._draft_settings["active_model"] = active - 1
         elif active >= len(models):
@@ -941,7 +933,7 @@ class ControlPanel(QWidget):
 
         source_lang = self._bench_lang.currentText()
         target_lang = self._bench_target.currentText()
-        timeout_s = self._draft_settings.get("timeout", 5)
+        timeout_s = self._draft_settings.get("timeout", USER_DEFAULTS["timeout"])
 
         self._bench_btn.setEnabled(False)
         self._bench_btn.setText(t("testing"))
@@ -974,12 +966,21 @@ class ControlPanel(QWidget):
     def _confirm_settings(self):
         if self._confirmation_pending:
             return
-        if self._translation_backend.currentData() == LOCAL_BACKEND:
-            self._confirmation_pending = True
-            self._confirm_button.setEnabled(False)
-            self._tabs.setEnabled(False)
+        self._confirmation_pending = True
+        self._confirm_button.setEnabled(False)
+        self._tabs.setEnabled(False)
+        self._crispasr_local.check_for_confirmation()
+
+    def _crispasr_confirmation_checked(self, ready):
+        if not self._confirmation_pending:
+            return
+        if ready and self._translation_backend.currentData() == LOCAL_BACKEND:
             self._local_translation.check_for_confirmation()
-        else:
+            return
+        self._confirmation_pending = False
+        self._confirm_button.setEnabled(True)
+        self._tabs.setEnabled(True)
+        if ready:
             self._commit_confirmed_settings()
 
     def _local_confirmation_checked(self, ready):
@@ -1001,12 +1002,13 @@ class ControlPanel(QWidget):
         proposed = _merge_draft_changes(self._draft_baseline, self._draft_settings, self._current_settings)
         # Model-list edits and its selected index form one consistent unit.
         if self._draft_settings.get("models") != self._draft_baseline.get("models"):
-            proposed["active_model"] = self._draft_settings.get("active_model", 0)
+            proposed["active_model"] = self._draft_settings.get("active_model", USER_DEFAULTS["active_model"])
         active = self._active_model_for(proposed)
         proposed["target_language"] = target_language_selection(
             proposed.get("target_language", self._config["translation"]["target_language"]), active)
         previous_local = self._current_settings.get(LOCAL_BACKEND) or {}
         local = proposed[LOCAL_BACKEND]
+        local.pop("host", None)
         glossary_output = (GLOSSARY_JSON_PATH if glossary_format(local) == "plamo3"
                            else HYMT_GLOSSARY_PATH)
         compile_glossary = bool(str(local.get("glossary_path") or "").strip()) and (
@@ -1044,6 +1046,7 @@ class ControlPanel(QWidget):
 
         if (
             server_command(proposed) != self._startup_server_command
+            or asr_restart_key(proposed) != self._startup_asr_key
             or proposed["ui_lang"] != self._startup_ui_lang
         ):
             self.restart_requested.emit()
@@ -1104,9 +1107,12 @@ class ControlPanel(QWidget):
 
     def _collect_draft_settings(self):
         self._draft_settings["asr_language"] = self._get_asr_lang_code()
-        self._draft_settings["crispasr_url"] = (
-            self._crispasr_url_edit.text().strip() or self._crispasr_default_url
-        )
+        self._draft_settings.pop("crispasr_url", None)
+        self._draft_settings.pop("max_speech_duration", None)
+        self._draft_settings[CRISPASR_SETTINGS] = {
+            **(self._draft_settings.get(CRISPASR_SETTINGS) or {}), **self._crispasr_local.get_settings()
+        }
+        self._draft_settings[CRISPASR_SETTINGS].pop("port", None)
         audio_idx = self._audio_device.currentIndex()
         if audio_idx == 0:
             self._draft_settings["audio_device"] = "__disabled__"
@@ -1121,7 +1127,6 @@ class ControlPanel(QWidget):
             self._draft_settings["mic_device"] = "__default__"
         else:
             self._draft_settings["mic_device"] = self._mic_device.currentText()
-        self._draft_settings["max_speech_duration"] = round(self._max_speech.value(), 2)
         self._draft_settings["timeout"] = self._timeout_spin.value()
         if hasattr(self, "_auto_save_transcript_cb"):
             self._draft_settings["auto_save_transcript"] = (
@@ -1134,14 +1139,15 @@ class ControlPanel(QWidget):
         self._draft_settings[LOCAL_BACKEND] = {
             **(self._draft_settings.get(LOCAL_BACKEND) or {}), **self._local_translation.get_settings()
         }
+        self._draft_settings[LOCAL_BACKEND].pop("host", None)  # retired legacy setting
         self._subtitle_widget._debounce_timer.stop()
         self._draft_settings["subtitle_mode"] = deepcopy(self._subtitle_widget.get_settings())
 
     def _apply_settings(self):
         """Publish committed settings only, including initial startup."""
         safe_keys = (
-            "asr_language", "crispasr_url", "audio_device", "mic_device",
-            "max_speech_duration", "timeout", "auto_save_transcript", "style",
+            "asr_language", CRISPASR_SETTINGS, "audio_device", "mic_device",
+            "timeout", "auto_save_transcript", "style",
             "translation_backend", "ui_lang", LOCAL_BACKEND, "subtitle_mode",
             "target_language", "active_model",
         )
@@ -1155,10 +1161,10 @@ class ControlPanel(QWidget):
 
     @staticmethod
     def _active_model_for(settings):
-        if settings.get("translation_backend") == LOCAL_BACKEND:
+        if settings.get("translation_backend", USER_DEFAULTS["translation_backend"]) == LOCAL_BACKEND:
             return local_model_config(settings)
         models = settings.get("models", [])
-        idx = settings.get("active_model", 0)
+        idx = settings.get("active_model", USER_DEFAULTS["active_model"])
         if 0 <= idx < len(models):
             return deepcopy(models[idx])
         return None

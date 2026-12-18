@@ -1,5 +1,11 @@
 """Shared settings for the llama.cpp panel and startup command."""
 
+from livetranslate.config.defaults import API_MODEL_DEFAULTS, DIRECT_TRANSLATOR_THINKING_STYLE
+
+from livetranslate.config.defaults import LOCAL_TRANSLATION_DEFAULTS, USER_DEFAULTS
+
+from livetranslate.config.defaults import LOCAL_HOST, HY_MT_OPTIONS, PLAMO_OPTIONS, SERVER_DEFAULTS
+
 
 from livetranslate.translation.local.catalog import MODEL_ASSETS, PLAMO_MODEL, PLAMO_MODELS, HYMT_18B_MODELS, HYMT_7B_MODELS
 
@@ -7,35 +13,11 @@ from livetranslate.translation.local.catalog import MODEL_ASSETS, PLAMO_MODEL, P
 from livetranslate.paths import DEFAULT_LLAMA_DIR, MODEL_DIR as DEFAULT_MODEL_DIR, HYMT_GLOSSARY_FILE, resolve_user_path
 LOCAL_BACKEND = "llama_cpp_local"
 LLAMA_SERVER_EXECUTABLE = "llama-server.exe"
-HY_MT_OPTIONS = {
-    "temperature": 0.7,
-    "top_p": 0.6,
-    "top_k": 20,
-    "min_p": 0.0,
-    "repeat_penalty": 1.05,
-    "no_prefill_assistant": False,
-}
-PLAMO_OPTIONS = {
-    "temperature": 0.0,
-    "top_p": None,
-    "top_k": None,
-    "min_p": None,
-    "repeat_penalty": None,
-    "no_prefill_assistant": True,
-}
-SERVER_DEFAULTS = {
-    "ctx_size": 192,
-    "n_predict": 64,
-    "parallel": 1,
-    "host": "127.0.0.1",
-    "port": 9999,
-    "cache_ram": 0,
-}
 
 
 def selected_model(settings):
     model = settings.get("model")
-    return model if model in MODEL_ASSETS else PLAMO_MODEL
+    return model if model in MODEL_ASSETS else LOCAL_TRANSLATION_DEFAULTS["model"]
 
 
 SAMPLING_GROUPS = {
@@ -61,25 +43,20 @@ def local_model_config(settings):
     """Build the client configuration for the committed local server settings."""
     local = settings.get(LOCAL_BACKEND) or {}
     model = selected_model(local)
-    host = (local.get("host") or SERVER_DEFAULTS["host"]).strip()
-    if host in ("0.0.0.0", "::", "[::]"):
-        host = "127.0.0.1"
-    elif ":" in host and not host.startswith("["):
-        host = f"[{host}]"
     options = sampling_options(model, local.get("model_options") or {})
     port = local.get("port", SERVER_DEFAULTS["port"])
-    api_base = (f"http://127.0.0.1:{port}/translate" if model in PLAMO_MODELS
-                else f"http://{host}:{port}/v1")
+    api_base = (f"http://{LOCAL_HOST}:{port}/translate" if model in PLAMO_MODELS
+                else f"http://{LOCAL_HOST}:{port}/v1")
     # llama-server's n_predict may be negative (unlimited or context-bound).
     n_predict = local.get("n_predict", SERVER_DEFAULTS["n_predict"])
     return {
         "name": model, "model": model,
         "api_base": api_base,
-        "api_key": "", "proxy": "none",
+        "api_key": "", "proxy": API_MODEL_DEFAULTS["proxy"],
         "prompt_profile": "plamo3" if model in PLAMO_MODELS else "hymt3",
-        "thinking_style": "off",
-        "context_turns": local.get("context_turns", 3),
-        **({"glossary_file": str(HYMT_GLOSSARY_FILE) if local.get("glossary_enabled")
+        "thinking_style": DIRECT_TRANSLATOR_THINKING_STYLE,
+        "context_turns": local.get("context_turns", LOCAL_TRANSLATION_DEFAULTS["context_turns"]),
+        **({"glossary_file": str(HYMT_GLOSSARY_FILE) if local.get("glossary_enabled", LOCAL_TRANSLATION_DEFAULTS["glossary_enabled"])
             and local.get("glossary_format") == "hymt3" else None} if model not in PLAMO_MODELS else {}),
         "overrides": {"temperature": options["temperature"],
                       "max_tokens": n_predict},
@@ -88,17 +65,16 @@ def local_model_config(settings):
 
 def server_command(settings):
     """Return the effective launch arguments, or None for an API backend."""
-    if settings.get("translation_backend") != LOCAL_BACKEND:
+    if settings.get("translation_backend", USER_DEFAULTS["translation_backend"]) != LOCAL_BACKEND:
         return None
     local = settings.get(LOCAL_BACKEND) or {}
     model = selected_model(local)
-    runtime_dir = resolve_user_path(local.get("llama_path") or DEFAULT_LLAMA_DIR)
-    model_dir = resolve_user_path(local.get("model_path") or DEFAULT_MODEL_DIR)
-    argv = [str(runtime_dir / LLAMA_SERVER_EXECUTABLE), "-m", str(model_dir / model)]
+    runtime_dir = resolve_user_path(local.get("llama_path") or DEFAULT_LLAMA_DIR).resolve()
+    model_dir = resolve_user_path(local.get("model_path") or DEFAULT_MODEL_DIR).resolve()
+    argv = [str(runtime_dir / LLAMA_SERVER_EXECUTABLE), "-m", str(model_dir / model),
+            "--host", LOCAL_HOST]
     for key, default in SERVER_DEFAULTS.items():
         value = local.get(key, default)
-        if key == "host":
-            value = (value or "").strip() or default
         argv.extend((f"--{key.replace('_', '-')}", str(value)))
 
     options = sampling_options(model, local.get("model_options") or {})
