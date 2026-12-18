@@ -1,5 +1,5 @@
 
-from livetranslate.config.defaults import STARTUP_CONFIG, AUDIO_DIRECT_CHUNK_DURATION
+from livetranslate.config.defaults import STARTUP_CONFIG
 import logging
 import threading
 import queue
@@ -61,7 +61,12 @@ def list_input_devices():
 class AudioCapture:
     """Capture system audio via WASAPI loopback using pyaudiowpatch."""
 
-    def __init__(self, device=STARTUP_CONFIG["audio"]["device"], sample_rate=STARTUP_CONFIG["audio"]["sample_rate"], chunk_duration=AUDIO_DIRECT_CHUNK_DURATION):
+    def __init__(
+        self,
+        device=STARTUP_CONFIG["audio"]["device"],
+        sample_rate=STARTUP_CONFIG["audio"]["sample_rate"],
+        chunk_duration=STARTUP_CONFIG["audio"]["chunk_duration"],
+    ):
         self.sample_rate = sample_rate
         self.chunk_duration = chunk_duration
         self.audio_queue = queue.Queue(maxsize=100)

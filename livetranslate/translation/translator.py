@@ -20,14 +20,19 @@ from livetranslate.translation.prompts import (
 )
 
 
+def _api_timeout(timeout):
+    """Apply the same HTTP phase timeouts at construction and hot update."""
+    return httpx.Timeout(timeout, connect=API_CONNECT_TIMEOUT)
+
+
 def make_openai_client(
-    api_base: str, api_key: str, proxy: str = API_MODEL_DEFAULTS["proxy"], timeout=None, max_retries=API_MAX_RETRIES
+    api_base: str, api_key: str, proxy: str = API_MODEL_DEFAULTS["proxy"], timeout=API_TIMEOUT, max_retries=API_MAX_RETRIES
 ) -> OpenAI:
     # openai 3.x rejects an empty key; keyless servers (Ollama, llama.cpp) accept any value
     # SDK retries would multiply the timeout; a late subtitle is useless, the next sentence retries
     kwargs = {"base_url": api_base, "api_key": api_key or STARTUP_CONFIG["translation"]["api_key"], "max_retries": max_retries}
     if timeout is not None:
-        kwargs["timeout"] = httpx.Timeout(timeout, connect=API_CONNECT_TIMEOUT)
+        kwargs["timeout"] = _api_timeout(timeout)
     if proxy == "system":
         pass
     elif proxy in ("none", "", None):
@@ -218,7 +223,7 @@ class Translator:
     def set_timeout(self, timeout: int):
         self._timeout = timeout
         if self._client is not None:
-            self._client = self._client.copy(timeout=timeout)
+            self._client = self._client.copy(timeout=_api_timeout(timeout))
 
     def set_context_turns(self, n: int):
         self._context_turns = n

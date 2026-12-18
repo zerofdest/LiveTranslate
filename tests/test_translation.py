@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from livetranslate.config.defaults import API_TIMEOUT, API_CONNECT_TIMEOUT, USER_DEFAULTS
 from livetranslate.translation import glossary as glossary
 from livetranslate.translation import translator as tm
 from livetranslate.translation.hymt import prompt as hymt
@@ -50,6 +51,46 @@ def test_openai_translation_request_response_and_errors(monkeypatch):
         t.translate("failed", "ja")
     assert create.call_count == 2
     assert t.source_history_snapshot() == ("日本語",)
+
+
+def test_api_timeout_defaults_and_hot_update(tmp_path, monkeypatch):
+    # Use the actual SDK timeout configuration, without sending a request.
+    with tm.make_openai_client("http://127.0.0.1:1234/v1", "") as api:
+        assert api.timeout.connect == API_CONNECT_TIMEOUT
+        assert api.timeout.read == api.timeout.write == api.timeout.pool == API_TIMEOUT
+
+    t = tm.Translator("http://127.0.0.1:1234/v1", "", "model")
+    try:
+        assert t._timeout == USER_DEFAULTS["timeout"] == API_TIMEOUT == 5
+
+        def assert_timeout(value):
+            timeout = t._client.timeout
+            assert timeout.connect == API_CONNECT_TIMEOUT
+            assert timeout.read == timeout.write == timeout.pool == value
+            assert t._timeout == value
+
+        assert_timeout(5)
+        for value in (20, 2, 5):
+            t.set_timeout(value)
+            assert_timeout(value)
+    finally:
+        t._client.close()
+
+    # The independent gateway reads persisted settings, not the GUI snapshot.
+    settings = tmp_path / "settings.json"
+    service = gateway.PlamoService(1234, "model", settings_path=settings,
+                                  history_path=tmp_path / "history.txt",
+                                  glossary_output=tmp_path / "glossary.json")
+    request = Mock(return_value=completion())
+    monkeypatch.setattr(gateway, "_request", request)
+    for saved, expected in (({}, 5), ({"timeout": 20}, 20)):
+        settings.write_text(json.dumps(saved), encoding="utf-8")
+        service.translate("Original", "ja", "en")
+        assert request.call_args.args[-1] == expected
+
+    settings.unlink()
+    service.translate("Original", "ja", "en")
+    assert request.call_args.args[-1] == API_TIMEOUT
 
 
 def test_openai_repetition_never_enters_source_history(monkeypatch):

@@ -18,7 +18,9 @@ from livetranslate.pipeline.controller import LiveTranslateApp
 @pytest.fixture
 def capture(monkeypatch):
     monkeypatch.setattr(audio_capture.pyaudio, "PyAudio", Mock())
-    capture = audio_capture.AudioCapture(chunk_duration=0.032)
+    capture = audio_capture.AudioCapture()
+    assert capture.chunk_duration == 0.032
+    assert capture.sample_rate == 16000
     capture._native_rate = 48000
     capture._stream = Mock()
     capture._stream.get_read_available.return_value = 1536

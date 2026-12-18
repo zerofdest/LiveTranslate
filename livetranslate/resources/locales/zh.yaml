@@ -157,9 +157,9 @@ prompt_webid: "WebID 身份认证"
 prompt_custom: "自定义"
 btn_restore_default: "恢复默认"
 btn_apply_prompt: "应用提示词"
-group_timeout: "模型连接超时"
+group_timeout: "翻译 API 超时"
 group_network: "网络配置"
-label_timeout: "模型连接超时"
+label_timeout: "翻译 API 超时"
 
 # 基准测试标签页
 label_source: "源语言:"

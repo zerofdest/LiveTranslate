@@ -157,9 +157,9 @@ prompt_webid: "WebID / ID Verify"
 prompt_custom: "Custom"
 btn_restore_default: "Restore Default"
 btn_apply_prompt: "Apply Prompt"
-group_timeout: "Model Connect Timeout"
+group_timeout: "Translation API Timeout"
 group_network: "Network"
-label_timeout: "Model Connect Timeout"
+label_timeout: "Translation API Timeout"
 
 # Benchmark tab
 label_source: "Source:"

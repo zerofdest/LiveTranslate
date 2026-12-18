@@ -45,19 +45,21 @@ STARTUP_CONFIG = {
 }
 
 
+# Shared translation API defaults (seconds).
+API_TIMEOUT = 5
+API_CONNECT_TIMEOUT = 5.0
+API_MAX_RETRIES = 0
+
+
 # Settings stored in user_settings.json (missing keys use these values).
 USER_DEFAULTS = {
     "active_model": 0,
     "audio_device": STARTUP_CONFIG["audio"]["device"],  # system output
     "mic_device": None,  # disabled
     "translation_backend": "openai_compatible",
-    "timeout": 5,  # Settings UI initial value, seconds
+    "timeout": API_TIMEOUT,
     "auto_save_transcript": True,
 }
-# API runtime fallback used by direct callers before UI settings are applied.
-API_TIMEOUT = 10
-API_CONNECT_TIMEOUT = 5.0
-API_MAX_RETRIES = 0
 API_MODEL_DEFAULTS = {
     "name": "",
     "api_base": "",
@@ -80,7 +82,6 @@ API_OVERRIDE_DEFAULTS = {
     "seed": 0,
 }
 DIRECT_TRANSLATOR_THINKING_STYLE = "off"
-AUDIO_DIRECT_CHUNK_DURATION = 0.5
 GLOSSARY_INDEX_FORMAT = "shared-index-v1"
 LOCAL_TRANSLATION_DEFAULTS = {
     "model": "plamo-3-translate-2b-Q4_K_M.gguf",

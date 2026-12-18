@@ -157,9 +157,9 @@ prompt_webid: "WebID 身分認證"
 prompt_custom: "自訂"
 btn_restore_default: "還原預設值"
 btn_apply_prompt: "套用提示詞"
-group_timeout: "模型連線逾時"
+group_timeout: "翻譯 API 逾時"
 group_network: "網路設定"
-label_timeout: "模型連線逾時"
+label_timeout: "翻譯 API 逾時"
 
 # Benchmark tab
 label_source: "來源語言:"
