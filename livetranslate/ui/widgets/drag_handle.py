@@ -10,7 +10,7 @@ from PyQt6.QtWidgets import (
 )
 from livetranslate.i18n import (
     t, SOURCE_LANGUAGES, TARGET_LANGUAGES, DEFAULT_TARGET_LANGUAGE,
-    source_language_selection, target_language_selection, target_languages_for_model,
+    source_language_selection, source_languages_for_model, target_language_selection, target_languages_for_model,
 )
 
 
@@ -295,12 +295,13 @@ class DragHandle(QWidget):
             self._target_lang.setCurrentIndex(idx)
             self._target_lang.blockSignals(False)
 
-    def set_source_language(self, lang: str):
-        idx = self._source_lang.findData(source_language_selection(lang))
+    def set_source_language(self, lang: str, asr_model=None):
+        idx = self._source_lang.findData(source_language_selection(lang, asr_model))
         if idx >= 0:
-            self._source_lang.blockSignals(True)
+            blocked = self._source_lang.blockSignals(True)
             self._source_lang.setCurrentIndex(idx)
-            self._source_lang.blockSignals(False)
+            self._source_lang.setEnabled(len(source_languages_for_model(asr_model)) > 1)
+            self._source_lang.blockSignals(blocked)
 
     def set_target_model(self, model):
         previous = self._target_lang.currentData()

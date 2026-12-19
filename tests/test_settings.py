@@ -55,6 +55,25 @@ def test_model_and_language_fallback_commit_in_one_write(service):
     assert len(events) == 3
 
 
+def test_haas_source_language_is_normalized_in_committed_settings(service):
+    svc, path, writes = service
+    saved = svc.snapshot()
+    saved[CRISPASR_SETTINGS] = {"asr_model": "haas-ja-v1.0"}
+    saved["asr_language"] = "en"
+    restored = SettingsService(deepcopy(STARTUP_CONFIG), saved, path=path)
+    assert restored.snapshot()["asr_language"] == "ja"
+
+    assert svc.commit_changes({CRISPASR_SETTINGS: {"asr_model": "haas-ja-v1.0"}}).restart_required
+    assert svc.snapshot()["asr_language"] == json.loads(path.read_text())["asr_language"] == "ja"
+    writes.assert_called_once()
+    assert svc.commit_changes({"asr_language": "zh"})
+    assert svc.snapshot()["asr_language"] == "ja"
+    writes.assert_called_once()
+    assert svc.commit_changes({CRISPASR_SETTINGS: {"asr_model": "cohere-transcribe-2"},
+                               "asr_language": "en"})
+    assert svc.snapshot()["asr_language"] == "en"
+
+
 def test_failed_save_does_not_publish_or_mutate(service):
     svc, path, writes = service
     before, disk = svc.snapshot(), path.read_bytes()
@@ -247,17 +266,35 @@ def test_drafts_cancel_and_confirm_without_restarting(transaction, qt):
     assert p._crispasr_local._max_speech.value() == 6.5
     assert p._crispasr_local._vad_min_speech_duration_ms.value() == 350
     p._crispasr_local._asr_combo.setCurrentText("haas-ja-v1.0")
+    assert p._asr_lang.currentData() == "ja"
+    assert not p._asr_lang.isEnabled()
+    assert p._local_translation._flusher_source_lang == "ja"
+    assert p.get_settings()["asr_language"] == "en"  # Still a draft.
+    p.close()
+    p.show()
+    qt.processEvents()
+    assert p._asr_lang.currentData() == "en"
+    assert p._asr_lang.isEnabled()
+    p._crispasr_local._asr_combo.setCurrentText("haas-ja-v1.0")
+    p._crispasr_local._asr_combo.setCurrentText("cohere-transcribe-2")
+    assert p._asr_lang.isEnabled()
+    p._crispasr_local._asr_combo.setCurrentText("haas-ja-v1.0")
     p._confirm_settings()
-    assert json.loads(path.read_text())[CRISPASR_SETTINGS]["asr_model"] == "haas-ja-v1.0"
+    saved = json.loads(path.read_text())
+    assert saved[CRISPASR_SETTINGS]["asr_model"] == "haas-ja-v1.0"
+    assert saved["asr_language"] == "ja"
     restart.assert_called_once()
     applied.assert_called_once()
 
 
-def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkeypatch):
+@pytest.mark.parametrize("haas", [False, True])
+def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkeypatch, haas):
     path = tmp_path / "settings.json"
     model = {"name": "API", "model": "api", "api_base": "http://localhost/v1", "api_key": "none"}
     path.write_text(json.dumps({"models": [model, {**model, "name": "PLaMo", "model": "plamo-3-translate-8b"}],
-                               "active_model": 0, "target_language": "fa", "ui_lang": "en"}))
+                               "active_model": 0, "target_language": "fa", "ui_lang": "en",
+                               "asr_language": "en", CRISPASR_SETTINGS: {
+                                   "asr_model": "haas-ja-v1.0" if haas else "cohere-transcribe-2"}}))
     monkeypatch.setattr(gui, "SETTINGS_FILE", path)
     monkeypatch.setattr(store, "SETTINGS_FILE", path)
     monkeypatch.setattr(gui, "initialize_layout", Mock())
@@ -300,6 +337,17 @@ def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkey
         service = panel.settings_service
         asr = controller.LiveTranslateApp._configure_crispasr
         asr.assert_called_once()
+        asr_menu = next(action.menu() for action in menu.actions()
+                        if action.text() == t("tray_menu_asr_lang"))
+        expected = "ja" if haas else "en"
+        assert handle._source_lang.currentData() == service.snapshot()["asr_language"] == expected
+        assert handle._source_lang.isEnabled() == (not haas)
+        assert panel._asr_lang.isEnabled() == (not haas)
+        assert panel._asr_lang.currentData() == expected
+        for action in asr_menu.actions():
+            code = action.text().split(" - ", 1)[0]
+            assert action.isEnabled() == (not haas or code == "ja")
+            assert action.isChecked() == (code == expected)
         writes.reset_mock()
 
         handle._model_combo.setCurrentIndex(1)

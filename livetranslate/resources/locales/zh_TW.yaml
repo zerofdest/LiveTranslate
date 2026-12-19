@@ -240,7 +240,7 @@ tray_show_panel: "顯示設定"
 tray_menu_overlay: "浮動視窗"
 tray_menu_model: "翻譯模型"
 tray_menu_target_lang: "目標語言"
-tray_menu_asr_lang: "語言提示"
+tray_menu_asr_lang: "源語言"
 tray_more_langs: "更多..."
 
 # Overlay模式

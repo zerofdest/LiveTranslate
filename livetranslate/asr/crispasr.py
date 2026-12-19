@@ -68,7 +68,7 @@ class ASRSettings:
             resolve_user_path(settings.get("crispasr_path") or CRISPASR_DIR).resolve(),
             resolve_user_path(settings.get("model_path") or MODEL_DIR).resolve() / ASR_MODELS[asr_model].filename,
             resolve_user_path(settings.get("vad_model_path") or MODEL_DIR).resolve() / VAD_MODELS[vad_model].filename,
-            BACKENDS[asr_model], source_language_selection(language), threshold, neg, silence, max_speech, speech,
+            BACKENDS[asr_model], source_language_selection(language, asr_model), threshold, neg, silence, max_speech, speech,
         )
 
 

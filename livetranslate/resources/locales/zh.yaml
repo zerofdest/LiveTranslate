@@ -240,7 +240,7 @@ tray_show_panel: "显示设置"
 tray_menu_overlay: "悬浮窗"
 tray_menu_model: "翻译模型"
 tray_menu_target_lang: "目标语言"
-tray_menu_asr_lang: "语言提示"
+tray_menu_asr_lang: "源语言"
 tray_more_langs: "更多..."
 
 # 悬浮窗模式

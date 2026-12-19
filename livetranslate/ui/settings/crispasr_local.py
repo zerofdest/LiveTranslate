@@ -17,6 +17,7 @@ from livetranslate.ui.settings.runtime_validation import (
 
 class CrispASRLocalSettings(RuntimeConfirmation, LocalSettingsHelpers, QWidget):
     confirmation_checked = pyqtSignal(bool)
+    asr_model_changed = pyqtSignal(str)
 
     def __init__(self, settings):
         super().__init__()
@@ -36,6 +37,7 @@ class CrispASRLocalSettings(RuntimeConfirmation, LocalSettingsHelpers, QWidget):
 
         self._asr_combo = self._add_model_combo(
             layout, "crispasr_asr_model", ASR_MODELS, settings.get("asr_model"), ASR_DEFAULT)
+        self._asr_combo.currentTextChanged.connect(self.asr_model_changed.emit)
         self._model_edit, self._model_light = self._add_path(
             layout, "local_model_path", settings.get("model_path") or str(MODEL_DIR),
             MODEL_DIR, "local_download", self._download_asr,
@@ -87,10 +89,13 @@ class CrispASRLocalSettings(RuntimeConfirmation, LocalSettingsHelpers, QWidget):
         layout.addLayout(form)
         return combo
 
+    def selected_asr_model(self):
+        return self._asr_combo.currentText()
+
     def get_settings(self):
         return {
             "crispasr_path": self._custom_path(self._runtime_edit),
-            "asr_model": self._asr_combo.currentText(),
+            "asr_model": self.selected_asr_model(),
             "model_path": self._custom_path(self._model_edit),
             "vad_model": self._vad_combo.currentText(),
             "vad_model_path": self._custom_path(self._vad_edit),

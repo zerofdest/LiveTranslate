@@ -130,7 +130,7 @@ Verify the following under **Settings → VAD / ASR**:
 
 > With this launch configuration, the Realtime API port is `--ws-port + 1`. Use `/v1/realtime`; do not enter the HTTP endpoint or port 8081.
 
-Select the system default or a specific audio output device (or disable system audio and use the microphone alone), the source language hint, and the translation target. Start or resume capture as needed. The ASR status indicates whether it is connecting, connected (FireRedVAD), or disconnected.
+Select the system default or a specific audio output device (or disable system audio and use the microphone alone), the source Source Language, and the translation target. Start or resume capture as needed. The ASR status indicates whether it is connecting, connected (FireRedVAD), or disconnected.
 
 ### 5. Configure the Translation API
 

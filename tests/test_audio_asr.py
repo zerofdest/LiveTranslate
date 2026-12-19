@@ -311,6 +311,13 @@ def test_min_speech_defaults_and_validation():
             ASRSettings.from_settings({"vad_min_speech_duration_ms": invalid}, "ja")
 
 
+@pytest.mark.parametrize("language", ["auto", "ja", "en", "zh", None])
+def test_haas_asr_settings_force_japanese(language):
+    assert ASRSettings.from_settings({"asr_model": "haas-ja-v1.0"}, language).language == "ja"
+    for model in ("cohere-transcribe-2", "cohere-transcribe-2-nano"):
+        assert ASRSettings.from_settings({"asr_model": model}, language).language == (language or "auto")
+
+
 def test_native_streaming_vad_keeps_context_and_frees_it():
     lib = Mock()
     lib.vad_defaults.return_value = VADContextParams(4, True, 0)

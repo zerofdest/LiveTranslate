@@ -37,7 +37,7 @@ from livetranslate.asr.local_settings import CRISPASR_SETTINGS
 from livetranslate.ui.settings.crispasr_local import CrispASRLocalSettings
 from livetranslate.i18n import (
     t, SOURCE_LANGUAGES, TARGET_LANGUAGES, UI_LANGUAGES, get_lang,
-    source_language_selection,
+    source_language_selection, source_languages_for_model,
 )
 from livetranslate.ui.settings.subtitle import SubtitleSettingsWidget
 from livetranslate.subtitles.defaults import DEFAULT_SUBTITLE_WIN_SETTINGS, _merge_settings
@@ -259,6 +259,7 @@ class ControlPanel(QWidget):
 
         self._crispasr_local = CrispASRLocalSettings(s.get(CRISPASR_SETTINGS) or {})
         self._crispasr_local.confirmation_checked.connect(self._crispasr_confirmation_checked)
+        self._apply_asr_language_selection()
         crispasr_layout.addWidget(self._crispasr_local, 1, 0, 1, 2)
 
         layout.addStretch()
@@ -317,6 +318,7 @@ class ControlPanel(QWidget):
         layout.addWidget(glossary_section)
         layout.addWidget(self._local_translation)
         self._asr_lang.currentIndexChanged.connect(self._update_flusher_languages)
+        self._crispasr_local.asr_model_changed.connect(self._on_asr_model_changed)
         self._update_flusher_languages()
 
         self._prompt_group = QGroupBox()
@@ -708,16 +710,25 @@ class ControlPanel(QWidget):
             self._subtitle_widget.set_target_language(lang)
             self._update_flusher_languages()
 
+    def _apply_asr_language_selection(self, code=None):
+        model = self._crispasr_local.selected_asr_model()
+        selected = source_language_selection(
+            self._asr_lang.currentData() if code is None else code, model)
+        blocked = self._asr_lang.blockSignals(True)
+        self._asr_lang.setCurrentIndex(self._asr_lang.findData(selected))
+        self._asr_lang.setEnabled(len(source_languages_for_model(model)) > 1)
+        self._asr_lang.blockSignals(blocked)
+
+    def _on_asr_model_changed(self, _model):
+        self._apply_asr_language_selection()
+        self._update_flusher_languages()
+
     def sync_external_asr_language(self, code):
         self._draft_settings["asr_language"] = code
         self._draft_baseline["asr_language"] = code
         if not self._reload_draft:
-            idx = self._asr_lang.findData(code)
-            if idx >= 0:
-                self._asr_lang.blockSignals(True)
-                self._asr_lang.setCurrentIndex(idx)
-                self._asr_lang.blockSignals(False)
-                self._update_flusher_languages()
+            self._apply_asr_language_selection(code)
+            self._update_flusher_languages()
 
     def sync_external_subtitle_click_through(self, checked):
         self._draft_settings.setdefault("subtitle_mode", {})["click_through"] = checked
@@ -812,7 +823,7 @@ class ControlPanel(QWidget):
 
     def _get_asr_lang_code(self) -> str:
         """Get the language code from the ASR language combo (stored as userData)."""
-        return self._asr_lang.currentData() or "auto"
+        return source_language_selection(self._asr_lang.currentData(), self._crispasr_local.selected_asr_model())
 
     def _refresh_model_list(self):
         self._model_list.clear()

@@ -7,7 +7,7 @@ from PyQt6.QtCore import QObject, pyqtSignal
 
 from livetranslate.config import settings as store
 from livetranslate.config.defaults import API_MODEL_DEFAULTS, USER_DEFAULTS
-from livetranslate.asr.local_settings import CRISPASR_SETTINGS, asr_restart_key
+from livetranslate.asr.local_settings import ASR_DEFAULT, CRISPASR_SETTINGS, asr_restart_key
 from livetranslate.i18n import get_lang, source_language_selection, target_language_selection, UI_LANGUAGES
 from livetranslate.translation.local.config import LOCAL_BACKEND, local_model_config, server_command
 from livetranslate.translation.prompts import OPENAI_PROFILE, translation_prompts
@@ -121,8 +121,9 @@ class SettingsService(QObject):
             raise ValueError("Invalid translation backend")
         proposed["target_language"] = target_language_selection(
             proposed.get("target_language", self._config["translation"]["target_language"]), active_model_for(proposed))
-        if "asr_language" in proposed:
-            proposed["asr_language"] = source_language_selection(proposed["asr_language"])
+        asr_model = (proposed.get(CRISPASR_SETTINGS) or {}).get("asr_model") or ASR_DEFAULT
+        proposed["asr_language"] = source_language_selection(
+            proposed.get("asr_language", self._config["asr"].get("language")), asr_model)
         if "ui_lang" in proposed and proposed["ui_lang"] not in dict(UI_LANGUAGES):
             raise ValueError("Invalid UI language")
         proposed["translation_prompts"] = translation_prompts(proposed)

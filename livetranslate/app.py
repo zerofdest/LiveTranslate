@@ -37,12 +37,13 @@ from livetranslate.ui.tray import WindowVisibilityAction, SilentTrayNotification
 from livetranslate.ui.settings.panel import ControlPanel
 from livetranslate.config.settings import _load_saved_settings
 from livetranslate.config.service import SettingsService, model_list_for
+from livetranslate.asr.local_settings import CRISPASR_SETTINGS
 from livetranslate.paths import SETTINGS_FILE, LOG_DIR, initialize_layout
 from livetranslate.ui.dialogs import ModelEditDialog
 from livetranslate.launcher import LAUNCHED_ENV, RESTART_EXIT_CODE, restart_after_exit
 from livetranslate.i18n import (
     t, set_lang, get_lang, SOURCE_LANGUAGES, UI_LANGUAGES, DEFAULT_TARGET_LANGUAGE,
-    target_languages_for_model, target_language_selection,
+    source_languages_for_model, source_language_selection, target_languages_for_model, target_language_selection,
 )
 
 
@@ -517,7 +518,7 @@ def main():
 
     menu.addMenu(lang_menu)
 
-    # --- ASR language hint submenu ---
+    # --- ASR Source Language submenu ---
     asr_lang_menu = QMenu(t("tray_menu_asr_lang"))
     asr_lang_action_group = QActionGroup(asr_lang_menu)
     asr_lang_action_group.setExclusive(True)
@@ -531,17 +532,23 @@ def main():
         _asr_lang_actions[code] = action
 
     def _sync_asr_language_controls(*_):
-        code = service.snapshot().get("asr_language", DEFAULT_SOURCE_LANGUAGE)
-        overlay.set_source_language(code)
-        if code in _asr_lang_actions:
-            _asr_lang_actions[code].setChecked(True)
+        settings = service.snapshot()
+        model = (settings.get(CRISPASR_SETTINGS) or {}).get("asr_model")
+        code = source_language_selection(settings.get("asr_language", DEFAULT_SOURCE_LANGUAGE), model)
+        overlay.set_source_language(code, model)
+        allowed = dict(source_languages_for_model(model))
+        for lang, action in _asr_lang_actions.items():
+            action.setEnabled(lang in allowed)
+            _set_checked(action, lang == code)
 
     def _switch_asr_language(code):
         _commit({"asr_language": code}, restore=_sync_asr_language_controls)
 
     service.committed.connect(
         lambda previous, current, origin: _sync_asr_language_controls()
-        if origin == "startup" or previous.get("asr_language") != current.get("asr_language") else None)
+        if (origin == "startup" or previous.get("asr_language") != current.get("asr_language")
+            or (previous.get(CRISPASR_SETTINGS) or {}).get("asr_model")
+            != (current.get(CRISPASR_SETTINGS) or {}).get("asr_model")) else None)
 
     menu.addMenu(asr_lang_menu)
     menu.addSeparator()
