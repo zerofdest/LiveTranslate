@@ -2,9 +2,9 @@
 
 import os
 import psutil
-from PyQt6.QtCore import QTimer, Qt
-from PyQt6.QtGui import QFont
-from PyQt6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QVBoxLayout, QWidget
+from PyQt6.QtCore import QTimer, Qt, QRectF
+from PyQt6.QtGui import QColor, QFont, QPainter, QPen
+from PyQt6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QSizePolicy, QVBoxLayout, QWidget
 
 
 
@@ -22,6 +22,80 @@ _BAR_CSS_TPL = """
         border-radius: 2px;
     }}
 """
+
+
+class VADProbabilityBar(QWidget):
+    """Native-frame probability on a linear 0–1 scale, with hysteresis markers."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.reading = None
+        self.setFont(QFont("Consolas", 8))
+        self.setFixedHeight(14)
+        self.setMinimumWidth(104)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setAccessibleName("VAD frame probability")
+
+    def set_reading(self, reading):
+        if self.reading == reading:
+            return
+        previous = self.reading
+        self.reading = reading
+        if reading is None:
+            self.setToolTip("")
+        elif previous is None or (
+            previous.threshold, previous.neg_threshold, previous.status
+        ) != (reading.threshold, reading.neg_threshold, reading.status):
+            self.setToolTip(
+                f"Silero frame probability (0–100%)\n"
+                f"Orange: threshold = {reading.threshold:.1%}\n"
+                f"Blue: neg_threshold = {reading.neg_threshold:.1%}\n"
+                f"Detector state: {reading.status}"
+            )
+        self.update()
+
+    def paintEvent(self, event):
+        reading = self.reading
+        if reading is None:
+            return
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        # Keep the numeric value off the scale so it never obscures a marker.
+        text_width = self.fontMetrics().horizontalAdvance("100.0%") + 5
+        track = QRectF(1, 1, max(1, self.width() - text_width - 3), self.height() - 2)
+        painter.setPen(QPen(QColor(255, 255, 255, 30), 1))
+        painter.setBrush(QColor(255, 255, 255, 15))
+        painter.drawRoundedRect(track, 3, 3)
+
+        inner = track.adjusted(1, 1, -1, -1)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#dcdcaa" if reading.status == "SPEECH" else "#777d89"))
+        fill = QRectF(inner)
+        fill.setWidth(inner.width() * reading.probability)
+        if fill.width() > 0:
+            painter.drawRect(fill)
+
+        # Draw on top of the fill, including both ends of the scale.
+        # Split the line vertically when the two thresholds are identical.
+        same = reading.threshold == reading.neg_threshold
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        for value, color, top, bottom in (
+            (reading.neg_threshold, "#79b8ff", track.top(),
+             track.center().y() if same else track.bottom()),
+            (reading.threshold, "#ffb454", track.center().y() if same else track.top(),
+             track.bottom()),
+        ):
+            x = round(inner.left() + inner.width() * value)
+            painter.setPen(QPen(QColor(color), 2))
+            painter.drawLine(x, round(top), x, round(bottom))
+
+        painter.setPen(QColor("#ddd"))
+        painter.drawText(
+            QRectF(self.width() - text_width, 0, text_width, self.height()),
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+            f"{reading.probability:.1%}",
+        )
 
 
 class MonitorBar(QWidget):
@@ -75,12 +149,9 @@ class MonitorBar(QWidget):
         self._vad_label.setStyleSheet("color: #888; background: transparent;")
         row1.addWidget(self._vad_label)
 
-        self._vad_bar = QProgressBar()
-        self._vad_bar.setRange(0, 100)
-        self._vad_bar.setFixedHeight(14)
-        self._vad_bar.setTextVisible(True)
-        self._vad_bar.setFormat("%v%")
-        self._vad_bar.setStyleSheet(_BAR_CSS_TPL.format(color="#dcdcaa"))
+        self._vad_bar = VADProbabilityBar()
+        self._vad_label.setVisible(False)
+        self._vad_bar.setVisible(False)
         row1.addWidget(self._vad_bar)
 
         layout.addLayout(row1)
@@ -109,20 +180,13 @@ class MonitorBar(QWidget):
         self._update_system()
         self._refresh_stats()
 
-    def update_audio(self, rms: float, vad: str | None, mic_rms=None):
+    def update_audio(self, rms: float, vad_reading, mic_rms=None):
         self._rms_bar.setValue(min(100, int(rms * 500)))
-        show_vad = vad is not None
+        show_vad = vad_reading is not None
         if self._vad_bar.isHidden() == show_vad:
             self._vad_label.setVisible(show_vad)
             self._vad_bar.setVisible(show_vad)
-        if show_vad:
-            if self._vad_bar.format() != vad:
-                self._vad_bar.setFormat(vad)
-                style = _BAR_CSS_TPL.format(color="#dcdcaa")
-                if vad == "SPEECH":
-                    style += "QProgressBar { color: #222; }"
-                self._vad_bar.setStyleSheet(style)
-            self._vad_bar.setValue(100 if vad == "SPEECH" else 0)
+        self._vad_bar.set_reading(vad_reading)
         mic_active = mic_rms is not None
         if self._mic_lbl.isVisible() != mic_active:
             self._mic_lbl.setVisible(mic_active)

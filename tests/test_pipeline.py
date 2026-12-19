@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 
 from livetranslate.pipeline import controller
+from livetranslate.asr.crispasr import VADReading
 from livetranslate.storage.transcripts import TranscriptWriter
 from livetranslate.translation.plamo import history
 from livetranslate.ui.overlay import SubtitleOverlay
@@ -166,4 +167,32 @@ def test_segment_updates_real_overlay_subtitle_and_primary_language(pipeline, qt
         app._transcript.close()
         overlay.close()
         subtitle.close()
+        qt.processEvents()
+
+def test_overlay_monitor_displays_native_probability_and_thresholds(qt):
+    overlay = SubtitleOverlay({})
+    try:
+        bar = overlay._monitor._vad_bar
+        assert bar.isHidden()
+        for reading in (
+            VADReading(.873, .6, .35, "SPEECH"),
+            VADReading(.143, .7, .25, "SPEECH"),
+            VADReading(.021, .7, .25, "SILENCE"),
+        ):
+            worker = threading.Thread(target=overlay.update_monitor, args=(.1, reading))
+            worker.start()
+            worker.join()
+            qt.processEvents()
+            assert not bar.isHidden()
+            assert bar.reading == reading
+            assert f"threshold = {reading.threshold:.1%}" in bar.toolTip()
+            assert f"neg_threshold = {reading.neg_threshold:.1%}" in bar.toolTip()
+            # Exercise the actual paint path, even under offscreen Qt.
+            assert not bar.grab().isNull()
+
+        overlay.update_monitor(0.0, None)
+        qt.processEvents()
+        assert bar.isHidden() and bar.reading is None
+    finally:
+        overlay.close()
         qt.processEvents()

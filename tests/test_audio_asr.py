@@ -9,7 +9,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from livetranslate.asr.crispasr import ASRSettings, CrispASREngine, VADEndpointDetector
+from livetranslate.asr.crispasr import ASRSettings, CrispASREngine, VADEndpointDetector, VADReading
 from livetranslate.asr.native import FRAME_SAMPLES as N, ASRModel, SileroVAD, OpenParams, VADContextParams
 from livetranslate.asr.local_settings import CRISPASR_SETTINGS
 from livetranslate.audio import capture as audio_capture
@@ -198,6 +198,30 @@ def test_live_settings_preserve_workers_buffer_and_language(worker):
     assert [results.get(timeout=1)[3] for _ in range(2)] == ["ja", "en"]
     assert status.empty()
     assert engine.settings == live
+
+
+def test_vad_reading_tracks_native_frames_and_applied_thresholds(worker):
+    engine, lib, _, _, cfg = worker([.2, .8, .1, .45, .45])
+    assert engine.vad_reading is None  # No fabricated startup probability.
+
+    def process(index, expected):
+        engine.feed_audio(frame(index))
+        wait_until(lambda: engine.vad_reading == expected)
+
+    process(0, VADReading(.2, .6, .35, "SILENCE"))
+    process(1, VADReading(.8, .6, .35, "SPEECH"))
+    # The raw probability falls immediately, but speech state is retained
+    # until the configured silence duration is actually confirmed.
+    process(2, VADReading(.1, .6, .35, "SPEECH"))
+    engine.update_runtime_settings(replace(cfg, threshold=.75, neg_threshold=.5))
+    assert engine.vad_reading == VADReading(.1, .6, .35, "SPEECH")
+    process(3, VADReading(.45, .75, .5, "SILENCE"))
+    process(4, VADReading(.45, .75, .5, "SILENCE"))
+    lib.asr.release.set()
+    engine.finish()
+    assert engine.vad_reading is None
+    engine.suspend()
+    assert engine.vad_reading is None
 
 
 def test_vad_confirms_silence_with_preroll_and_excludes_unconfirmed_tail():

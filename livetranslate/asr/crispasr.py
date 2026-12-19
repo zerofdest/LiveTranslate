@@ -68,6 +68,15 @@ class ASRSettings:
         )
 
 
+@dataclass(frozen=True)
+class VADReading:
+    """Latest processed native frame and the thresholds actually used for it."""
+    probability: float
+    threshold: float
+    neg_threshold: float
+    status: str
+
+
 class VADEndpointDetector:
     """Own audio on the 512-sample grid; emit confirmed or length-limited segments."""
 
@@ -145,9 +154,16 @@ class CrispASREngine:
         self._retired = []
 
     @property
-    def vad_status(self):
+    def vad_reading(self):
         session = self._session
-        return session.vad_status if session is not None and session.ready.is_set() and not session.cancelled.is_set() else None
+        if session is None or not session.ready.is_set() or session.cancelled.is_set():
+            return None
+        return session.vad_reading
+
+    @property
+    def vad_status(self):
+        reading = self.vad_reading
+        return reading.status if reading is not None else None
 
     def update_runtime_settings(self, settings):
         """Publish a complete immutable snapshot without replacing workers."""
@@ -199,7 +215,7 @@ class _CaptureSession:
         self.cancelled = threading.Event()
         self.ready = threading.Event()
         self.asr_ready = threading.Event()
-        self.vad_status = None
+        self.vad_reading = None
         self.audio = queue.Queue()
         self.segments = queue.Queue(maxsize=64)
         self.lock = threading.Lock()
@@ -320,7 +336,6 @@ class _CaptureSession:
             detector = VADEndpointDetector(*cfg.vad_parameters)
             applied_parameters = cfg.vad_parameters
             remainder = np.empty(0, dtype=np.float32)
-            self.vad_status = "SILENCE"
             self.ready.set()
             self.engine.on_connection(self.generation, True)
             log.info("Local streaming Silero ready: CPU, threshold=%s, neg_threshold=%s, silence=%sms, max_speech=%ss",
@@ -346,7 +361,12 @@ class _CaptureSession:
                         detector.update_parameters(*live.vad_parameters)
                         applied_parameters = live.vad_parameters
                     segment = detector.process(frame, probability)
-                    self.vad_status = "SPEECH" if detector.in_speech else "SILENCE"
+                    # Publish the whole immutable reading in one assignment, so
+                    # the monitor cannot mix a probability with other thresholds.
+                    self.vad_reading = VADReading(
+                        probability, detector.threshold, detector.neg_threshold,
+                        "SPEECH" if detector.in_speech else "SILENCE",
+                    )
                     if segment is not None:
                         self._put_segment(segment, live.language)
                 remainder = data[end:].copy()
@@ -365,6 +385,6 @@ class _CaptureSession:
             self._fail(exc)
         finally:
             self.ready.clear()
-            self.vad_status = None
+            self.vad_reading = None
             if vad is not None:
                 vad.close()

@@ -267,8 +267,8 @@ class SubtitleOverlay(QWidget):
         self._handle.set_subtitle_checked(checked)
 
     @pyqtSlot(float, object, object)
-    def _on_update_monitor(self, rms: float, vad_status: str | None, mic_rms):
-        self._monitor.update_audio(rms, vad_status, mic_rms)
+    def _on_update_monitor(self, rms: float, vad_reading, mic_rms):
+        self._monitor.update_audio(rms, vad_reading, mic_rms)
 
     @pyqtSlot(int, int, int, int, float)
     def _on_update_stats(self, asr_count, tl_count, prompt_tokens, completion_tokens, cost):
@@ -420,8 +420,8 @@ class SubtitleOverlay(QWidget):
     def update_translation_diagnostics(self, msg_id, diagnostics):
         self.update_translation_diagnostics_signal.emit(msg_id, diagnostics)
 
-    def update_monitor(self, rms, vad_status, mic_rms=None):
-        self.update_monitor_signal.emit(rms, vad_status, mic_rms)
+    def update_monitor(self, rms, vad_reading, mic_rms=None):
+        self.update_monitor_signal.emit(rms, vad_reading, mic_rms)
 
     def update_stats(self, asr_count, tl_count, prompt_tokens, completion_tokens, cost=0.0):
         self.update_stats_signal.emit(

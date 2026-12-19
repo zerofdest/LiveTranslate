@@ -186,6 +186,8 @@ class LiveTranslateApp:
             if self._overlay and self._is_current_crispasr_session(generation):
                 label = "crispasr_connected" if connected else "crispasr_disconnected"
                 self._overlay.update_asr_device(t(label))
+                if not connected:
+                    self._overlay.update_monitor(0.0, None)
 
     def _is_current_crispasr_session(self, generation):
         return (
@@ -512,7 +514,7 @@ class LiveTranslateApp:
                     self._asr.feed_audio(chunk)
                     if self._overlay:
                         rms = float(np.sqrt(np.mean(chunk**2)))
-                        self._overlay.update_monitor(rms, self._asr.vad_status, mic_rms)
+                        self._overlay.update_monitor(rms, self._asr.vad_reading, mic_rms)
 
     def _enqueue_asr(self, result):
         self._asr_queue.put_nowait(result)
