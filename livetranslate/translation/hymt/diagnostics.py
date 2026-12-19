@@ -21,9 +21,10 @@ def _encode(value):
     return (json.dumps(value, ensure_ascii=False) + "\n").encode("utf-8")
 
 
-def console(message):
+def console(message, *, environment=None):
     """Best-effort local IPC; diagnostic failure never interrupts inference."""
-    port, token = os.environ.get(ENV_PORT), os.environ.get(ENV_TOKEN)
+    env = os.environ if environment is None else environment
+    port, token = env.get(ENV_PORT), env.get(ENV_TOKEN)
     if not port or not token:
         return
     try:
@@ -34,13 +35,13 @@ def console(message):
         log.debug("Hy-MT3 console diagnostics unavailable: %s", error)
 
 
-def begin(prompt):
+def begin(prompt, *, writer=console):
     label = f"[Hy-MT3 #{next(_REQUEST_IDS)}]"
-    console(f"{label} BEGIN PROMPT\n{prompt}\n{label} END PROMPT")
+    writer(f"{label} BEGIN PROMPT\n{prompt}\n{label} END PROMPT")
     return label
 
 
-def report_usage(label, usage):
+def report_usage(label, usage, *, writer=console):
     prompt = getattr(usage, "prompt_tokens", None)
     completion = getattr(usage, "completion_tokens", None)
     total = getattr(usage, "total_tokens", None)
@@ -48,7 +49,7 @@ def report_usage(label, usage):
         total = prompt + completion
     fields = zip(("prompt_tokens", "completion_tokens", "total_tokens"),
                  (prompt, completion, total))
-    console(f"{label} " + " ".join(
+    writer(f"{label} " + " ".join(
         f"{key}={value if value is not None else 'N/A'}" for key, value in fields))
 
 

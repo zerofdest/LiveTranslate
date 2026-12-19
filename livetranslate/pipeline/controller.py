@@ -1,12 +1,13 @@
 """Audio, ASR, serial translation and transcript orchestration."""
 
-from livetranslate.config.defaults import DEFAULT_SOURCE_LANGUAGE, API_MODEL_DEFAULTS, API_TIMEOUT
+from livetranslate.config.defaults import DEFAULT_SOURCE_LANGUAGE, API_MODEL_DEFAULTS, API_TIMEOUT, ASR_IGNORED_TEXTS
 
 import logging
 import os
 import queue
 import threading
 import time
+import unicodedata
 from datetime import datetime
 
 import numpy as np
@@ -16,8 +17,8 @@ from livetranslate.ui.message_box import SilentMessageBox
 from livetranslate.asr.crispasr import ASRSettings, CrispASREngine, SAMPLE_RATE
 from livetranslate.audio.capture import AudioCapture
 from livetranslate.translation.translator import Translator, RepetitionError
-from livetranslate.translation.prompts import OPENAI_PROFILE, PLAMO_PROFILE, translation_prompts
-from livetranslate.translation.plamo.history import clear_history
+from livetranslate.translation.prompts import OPENAI_PROFILE, translation_prompts
+from livetranslate.translation.history import clear_history
 from livetranslate.storage.transcripts import TranscriptWriter
 from livetranslate.paths import TRANSCRIPT_DIR
 from livetranslate.ui.overlay import SubtitleOverlay
@@ -68,7 +69,6 @@ class LiveTranslateApp:
         self._asr_queue = queue.Queue()
         self._translation_queue = queue.Queue()
         self._translation_lock = threading.Lock()
-        self._active_translation_model = None
         self._translation_thread = None
 
         self._transcript = TranscriptWriter(TRANSCRIPT_DIR)
@@ -229,18 +229,15 @@ class LiveTranslateApp:
             timeout=timeout,
             overrides=model_config.get("overrides"),
             extra_body=model_config.get("extra_body"),
-            glossary_file=model_config.get("glossary_file"),
-            glossary_revision=model_config.get("glossary_revision"),
+            shared_source_history=model_config.get("shared_source_history", False),
         )
         context_turns = model_config.get("context_turns", API_MODEL_DEFAULTS["context_turns"])
         translator.set_context_turns(context_turns)
-        identity = (profile, model_config["api_base"], model_config["model"])
         with self._translation_lock:
-            if profile == PLAMO_PROFILE and identity != self._active_translation_model:
+            if translator.uses_shared_source_history and not self._translator.uses_shared_source_history:
                 clear_history(context_turns=context_turns)
             self._target_language = selected
             self._translator = translator
-            self._active_translation_model = identity
         self._input_price = model_config.get("input_price", API_MODEL_DEFAULTS["input_price"])
         self._output_price = model_config.get("output_price", API_MODEL_DEFAULTS["output_price"])
 
@@ -281,8 +278,6 @@ class LiveTranslateApp:
         """Translate the completed ASR segment and publish its final translation."""
         plamo = getattr(translator, "uses_plamo_gateway", False) is True
         diagnostics = []
-        source_history = (translator.source_history_snapshot()
-                          if getattr(translator, "uses_hymt_raw", False) is True else None)
         try:
             tl_start = time.perf_counter()
             translated = translator.translate(text, source_lang)
@@ -315,8 +310,7 @@ class LiveTranslateApp:
                 tl_dict = {source_lang: text, target_lang: translated, "": translated}
                 if extra_langs:
                     extra_diagnostics = self._translate_extra_langs(
-                        text, source_lang, extra_langs, tl_dict, translator,
-                        **({"source_history": source_history} if source_history is not None else {}))
+                        text, source_lang, extra_langs, tl_dict, translator)
                     if extra_diagnostics and self._overlay:
                         self._overlay.update_translation_diagnostics(msg_id, " ".join(
                             f"[error: {reason}]" for reason in diagnostics + extra_diagnostics))
@@ -343,14 +337,13 @@ class LiveTranslateApp:
             if self._overlay:
                 self._overlay.update_translation(msg_id, f"[error: {e}]", 0)
 
-    def _translate_extra_langs(self, text, source_lang, extra_langs, tl_dict, translator, *, source_history=None):
+    def _translate_extra_langs(self, text, source_lang, extra_langs, tl_dict, translator):
         """Translate each additional subtitle language sequentially."""
         plamo = getattr(translator, "uses_plamo_gateway", False) is True
         diagnostics = []
         for lang in sorted(extra_langs):
             try:
-                extra = translator.with_target_language(
-                    lang, **({"source_history": source_history} if source_history is not None else {}))
+                extra = translator.with_target_language(lang)
                 result = extra.translate(text, source_lang)
                 if plamo:
                     diagnostics.extend(f"{lang}: {reason}" for reason in extra.last_plamo_warnings)
@@ -376,8 +369,8 @@ class LiveTranslateApp:
             translator = self._translator
             target_lang = self._target_language
             plamo = getattr(translator, "uses_plamo_gateway", False) is True
-            if plamo:
-                text = translator.record_plamo_source(text)
+            if getattr(translator, "uses_shared_source_history", False) is True:
+                text = translator.record_source(text)
 
         extra_langs = set()
         if self._subwin and self._subwin.isVisible():
@@ -480,7 +473,13 @@ class LiveTranslateApp:
     ):
         """Send an already transcribed result to the subtitle and translation pipeline."""
         original_text = text.strip()
+        # Ignore punctuation/whitespace only for matching; accepted text stays unchanged.
         if not original_text or not any(c.isalnum() for c in original_text):
+            return
+        content = "".join(c for c in original_text
+                          if not c.isspace() and not unicodedata.category(c).startswith("P"))
+        # One non-punctuation character or repetitions of that same character.
+        if content in ASR_IGNORED_TEXTS or len(set(content)) == 1:
             return
 
         self._asr_count += 1

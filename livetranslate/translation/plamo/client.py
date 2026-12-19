@@ -44,7 +44,7 @@ def flusher_url(port, source_lang, target_lang):
 def request_google(url, text, source_lang, target_lang, timeout):
     parts = urllib.parse.urlsplit(url)
     if parts.scheme != "http" or not parts.hostname:
-        raise ValueError("PLaMo requires a local HTTP translation endpoint")
+        raise ValueError("Local translation requires a local HTTP translation endpoint")
     # Use a form body rather than a query string to avoid URL-length limits.
     body = urllib.parse.urlencode({"q": text, "sl": source_lang, "tl": target_lang}).encode("ascii")
     return _request(parts.hostname, parts.port or 80, parts.path or "/translate",

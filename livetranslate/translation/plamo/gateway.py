@@ -13,14 +13,14 @@ from itertools import count
 from pathlib import Path
 
 from livetranslate.paths import (
-    SETTINGS_FILE as SETTINGS_PATH, PLAMO_HISTORY_FILE as HISTORY_PATH,
+    SETTINGS_FILE as SETTINGS_PATH, SOURCE_HISTORY_FILE as HISTORY_PATH,
     GLOSSARY_INDEX_FILE,
 )
 from livetranslate.translation.plamo.prompt import (
     normalize_language_code, build_pfml3_prompt, sanitize, STOP_STRINGS,
 )
 from livetranslate.translation.glossary import EMPTY_INDEX, get_glossary_index
-from livetranslate.translation.plamo.history import read_source_history
+from livetranslate.translation.history import read_source_history
 from livetranslate.translation.plamo.client import _request
 
 log = logging.getLogger("LiveTranslate.PLaMo")
@@ -106,9 +106,11 @@ class Handler(BaseHTTPRequestHandler):
         return {key: values[0] for key, values in
                 urllib.parse.parse_qs(query, keep_blank_values=True).items()}
 
+    extract_fields = staticmethod(extract_request_fields)
+
     def handle_translation(self, fields):
         try:
-            text, source_lang, target_lang = extract_request_fields(fields)
+            text, source_lang, target_lang = self.extract_fields(fields)
         except ValueError as exc:
             self.send_json(400, {"error": str(exc)})
             return
@@ -270,9 +272,9 @@ class PlamoService:
         return translated or text, usage, warnings
 
 
-def make_server(port, service):
+def make_server(port, service, *, handler=Handler):
     # Both the public gateway and internal model server are local-only.
-    httpd = ThreadingHTTPServer((LOCAL_HOST, port), Handler)
+    httpd = ThreadingHTTPServer((LOCAL_HOST, port), handler)
     httpd.daemon_threads = True
     httpd.service = service
     return httpd

@@ -2,7 +2,7 @@
 
 from livetranslate.config.defaults import LOCAL_HOST
 
-from livetranslate.config.defaults import LOCAL_TRANSLATION_DEFAULTS
+from livetranslate.config.defaults import LOCAL_TRANSLATION_DEFAULTS, HY_MT_OPTIONS
 
 import argparse
 import json
@@ -20,12 +20,13 @@ from pathlib import Path
 
 import psutil
 
-from livetranslate.translation.local.config import LOCAL_BACKEND, selected_model, server_command
+from livetranslate.translation.local.config import LOCAL_BACKEND, HYMT_GATEWAY_PORT_ENV, server_command
 from livetranslate.paths import APP_DIR, PYCACHE_DIR, SETTINGS_FILE, GLOSSARY_INDEX_FILE, initialize_layout
 from livetranslate.translation.local.catalog import PLAMO_MODELS
-from livetranslate.translation.hymt.diagnostics import ConsoleRelay
+from livetranslate.translation.hymt.diagnostics import ConsoleRelay, console as hymt_console
+from livetranslate.translation.hymt.gateway import HymtService, make_hymt_server
 from livetranslate.translation.plamo.gateway import PlamoService, make_server
-from livetranslate.translation.plamo.history import clear_history
+from livetranslate.translation.history import clear_history
 from livetranslate.translation.glossary import (
     GlossaryIndex, glossary_needs_update,
 )
@@ -243,7 +244,7 @@ def _run_server_tab(port, token):
 
 
 def _prepare_committed_local():
-    """Migrate/recover the shared index and reset PLaMo source history."""
+    """Migrate/recover the shared index and reset shared local source history."""
     settings = json.loads(SETTINGS_FILE.read_text(encoding="utf-8-sig"))
     local = settings.get(LOCAL_BACKEND) or {}
     if local.get("glossary_path"):
@@ -263,8 +264,34 @@ def _prepare_committed_local():
                 raise OSError("Could not persist recovered glossary settings")
             if result.glossary_error:
                 print(f"[llama.cpp] Glossary error: {result.glossary_error}; translating without glossary.", flush=True)
-    if selected_model(local) in PLAMO_MODELS:
-        clear_history(context_turns=local.get("context_turns", LOCAL_TRANSLATION_DEFAULTS["context_turns"]))
+    clear_history(context_turns=local.get("context_turns", LOCAL_TRANSLATION_DEFAULTS["context_turns"]))
+
+
+def _prepare_hymt_gateway(command, console_writer=hymt_console):
+    """Keep llama-server on its configured port; reserve a separate GUI gateway."""
+    backend_port = int(command[command.index("--port") + 1])
+    temperature = (float(command[command.index("--temp") + 1])
+                   if "--temp" in command else HY_MT_OPTIONS["temperature"])
+    max_tokens = int(command[command.index("--n-predict") + 1])
+    service = HymtService(backend_port, Path(command[2]).name,
+                          temperature=temperature, max_tokens=max_tokens,
+                          settings_path=SETTINGS_FILE, console_writer=console_writer)
+    gateway = make_hymt_server(0, service)
+    # If the backend port was available and happened to be selected by the OS,
+    # release it and choose another while reserving the configured port.
+    if gateway.server_port == backend_port:
+        with gateway:
+            replacement = make_hymt_server(0, service)
+        gateway = replacement
+    return gateway
+
+
+def _close_hymt_gateway(gateway, worker):
+    if gateway is not None:
+        if worker is not None:
+            gateway.shutdown()
+            worker.join()
+        gateway.server_close()
 
 
 def _launch(window):
@@ -282,18 +309,28 @@ def _launch(window):
 
         connection = None
         relay = None
+        hymt_gateway = hymt_worker = None
         env = {**os.environ, LAUNCHED_ENV: "1"}
-        # Keep Hy-MT3 on the configured llama-server endpoint. The relay only
-        # transports diagnostic text and never forwards inference requests.
-        if command is not None and not _is_plamo_command(command) and window and terminal:
-            try:
-                relay = ConsoleRelay()
-                env.update(relay.environment())
-            except OSError as error:
-                print(f"[LiveTranslate] Hy-MT3 console diagnostics unavailable: {error}", flush=True)
+        env.pop(HYMT_GATEWAY_PORT_ENV, None)
         try:
+            if command is not None and not _is_plamo_command(command):
+                writer = print
+                if window and terminal:
+                    try:
+                        relay = ConsoleRelay()
+                        relay_env = relay.environment()
+                        def writer(message):
+                            hymt_console(message, environment=relay_env)
+                    except OSError as error:
+                        print(f"[LiveTranslate] Hy-MT3 console diagnostics unavailable: {error}", flush=True)
+                hymt_gateway = _prepare_hymt_gateway(command, writer)
+                worker = threading.Thread(target=hymt_gateway.serve_forever, daemon=True)
+                worker.start()
+                hymt_worker = worker
+                env[HYMT_GATEWAY_PORT_ENV] = str(hymt_gateway.server_port)
             app = subprocess.Popen(_python_module_command("livetranslate.app"), cwd=APP_DIR, env=env)
         except BaseException:
+            _close_hymt_gateway(hymt_gateway, hymt_worker)
             if relay is not None:
                 relay.close()
             raise
@@ -310,6 +347,7 @@ def _launch(window):
             result = app.wait()
         finally:
             try:
+                _close_hymt_gateway(hymt_gateway, hymt_worker)
                 if relay is not None:
                     relay.close()
                 stopped = _stop_server_tab(connection)

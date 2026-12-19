@@ -167,7 +167,16 @@ def test_cancel_pending_validation_cannot_commit(transaction, monkeypatch):
     p, restart, applied, path = transaction(translation_backend=LOCAL_BACKEND)
     probe = Mock()
     monkeypatch.setattr(p._local_translation, "check_for_confirmation", probe)
-    p._local_translation._model_combo.setCurrentText(PLAMO_8B_MODEL)
+    local = p._local_translation
+    local._context_turns.setValue(7)
+    layout = local.layout()
+    # Both controls are in the same form, with Context immediately before Local Model.
+    form = next(layout.itemAt(i).layout() for i in range(layout.count())
+                if layout.itemAt(i).layout() is not None
+                and layout.itemAt(i).layout().indexOf(local._model_combo) >= 0)
+    assert form.getWidgetPosition(local._context_turns)[0] + 1 == form.getWidgetPosition(local._model_combo)[0]
+    local._model_combo.setCurrentText(PLAMO_8B_MODEL)
+    assert local.get_settings()["context_turns"] == 7
     p._confirm_settings()
     probe.assert_called_once()
     p.close()

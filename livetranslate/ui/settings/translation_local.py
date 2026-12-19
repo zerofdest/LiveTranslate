@@ -105,6 +105,9 @@ class LocalTranslationSettings(RuntimeConfirmation, LocalSettingsHelpers, QGroup
         layout.addWidget(self._glossary_section)
 
         form = QFormLayout()
+        self._context_turns = self._int_field(
+            form, t("label_context_turns"), 0, 20, settings.get("context_turns", LOCAL_TRANSLATION_DEFAULTS["context_turns"]),
+        )
         self._model_combo = QComboBox()
         for name in MODEL_ASSETS:
             self._model_combo.addItem(name)
@@ -120,9 +123,6 @@ class LocalTranslationSettings(RuntimeConfirmation, LocalSettingsHelpers, QGroup
         self._model_edit.textChanged.connect(self._check_model)
 
         basic = QFormLayout()
-        self._context_turns = self._int_field(
-            basic, t("label_context_turns"), 0, 20, settings.get("context_turns", LOCAL_TRANSLATION_DEFAULTS["context_turns"]),
-        )
         self._ctx_size = self._int_field(basic, "--ctx-size", 0, 2**31 - 1, settings.get("ctx_size", SERVER_DEFAULTS["ctx_size"]), step=128)
         self._n_predict = self._int_field(basic, "--n-predict", -2, 2**31 - 1, settings.get("n_predict", SERVER_DEFAULTS["n_predict"]), step=64)
         self._parallel = self._int_field(basic, "--parallel", -1, 2**31 - 1, settings.get("parallel", SERVER_DEFAULTS["parallel"]))

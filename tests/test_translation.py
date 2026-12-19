@@ -13,8 +13,9 @@ import pytest
 from livetranslate.config.defaults import API_TIMEOUT, API_CONNECT_TIMEOUT, USER_DEFAULTS
 from livetranslate.translation import glossary as glossary
 from livetranslate.translation import translator as tm
-from livetranslate.translation.hymt import prompt as hymt
-from livetranslate.translation.plamo import client, gateway, history, prompt as plamo
+from livetranslate.translation.hymt import prompt as hymt, gateway as hymt_gateway
+from livetranslate.translation import history
+from livetranslate.translation.plamo import client, gateway, prompt as plamo
 
 
 def response(text, pt=12, ct=4):
@@ -102,57 +103,6 @@ def test_openai_repetition_never_enters_source_history(monkeypatch):
     with pytest.raises(tm.RepetitionError):
         t.translate("original", "en")
     assert t.source_history_snapshot() == ()
-
-
-def test_hymt_raw_prompt_source_context_shared_glossary_and_extra_target(monkeypatch, tmp_path):
-    api = Mock()
-    create = api.completions.create
-    create.return_value = response("translated" + hymt.EOS)
-    monkeypatch.setattr(tm, "make_openai_client", lambda *a, **k: api)
-    source, index = tmp_path / "terms.txt", tmp_path / "glossary_index.json"
-    source.write_text("ぶい,Short\nぶいすぽ,VSPO!\nｶﾞ,Voiced\nunused,Not sent\n", encoding="utf-8")
-    local = {"glossary_path": str(source)}
-    assert glossary.prepare_glossary_settings(local, {}, index) is None
-    t = tm.Translator("http://localhost/v1", "", "hymt", prompt_profile=tm.HYMT_PROFILE,
-                      target_language="zh-hant", system_prompt="Translate {source_lang} into {target_lang}.",
-                      glossary_file=index, glossary_revision=local["glossary_revision"], thinking_style="off")
-    t.set_context_turns(2)
-    for previous in ("too old", "unused", "previous"):
-        t.translate(previous, "ja")
-    snapshot = t.source_history_snapshot()
-    source.unlink()
-    index.unlink()
-    with patch.object(glossary.GlossaryIndex, "load", side_effect=AssertionError("unexpected read")):
-        assert t.translate("ブイスぽ ガ ブイスぽ", "ja") == "translated"
-        args = create.call_args.kwargs
-        raw = hymt.BOS + hymt.USER + (
-            "[Background Information]\nunused\nprevious\n\n"
-            "Reference the following translations:\nブイスぽ translates to VSPO!\nガ translates to Voiced\n\n"
-            "Translate 日本語 into 繁體中文.\n\n[Source Text]\nブイスぽ ガ ブイスぽ") + hymt.ASSISTANT
-        assert args["prompt"] == raw
-        assert args["stream"] is False and "messages" not in args
-        assert t.last_usage == (12, 4)
-        extra = t.with_target_language("en", source_history=snapshot)
-        assert extra.translate("ブイスぽ ガ ブイスぽ", "ja") == "translated"
-        assert create.call_args.kwargs["prompt"] == raw.replace("繁體中文", "English")
-        assert t.source_history_snapshot() == ("previous", "ブイスぽ ガ ブイスぽ")
-        t.set_context_turns(0)
-        t.translate("unrelated", "auto")
-        assert "[Background Information]" not in create.call_args.kwargs["prompt"]
-        assert "Reference the following translations:" not in create.call_args.kwargs["prompt"]
-    api.chat.completions.create.assert_not_called()
-    # An old translator keeps its committed snapshot; a newly configured one loads the new revision.
-    source.write_text("ぶいすぽ,New VSPO\n", encoding="utf-8")
-    updated = dict(local)
-    assert glossary.prepare_glossary_settings(updated, local, index, force=True) is None
-    t.translate("ぶいすぽ", "ja")
-    assert "VSPO!" in create.call_args.kwargs["prompt"]
-    refreshed = tm.Translator("http://localhost/v1", "", "hymt", prompt_profile=tm.HYMT_PROFILE,
-                               glossary_file=index, glossary_revision=updated["glossary_revision"],
-                               thinking_style="off")
-    refreshed.translate("ぶいすぽ", "ja")
-    assert "New VSPO" in create.call_args.kwargs["prompt"]
-    assert "VSPO!" not in create.call_args.kwargs["prompt"]
 
 
 @contextmanager
@@ -281,8 +231,8 @@ def test_plamo_gateway_cache_refreshes_only_on_committed_revision(plamo_session)
     assert plamo.ITEM + "Recovered" in prompt_for_term()
 
 
-def test_plamo_history_is_bounded_and_context_zero_preserves_recent_sources(tmp_path):
-    path = tmp_path / "plamo_source_history.txt"
+def test_shared_history_is_bounded_and_context_zero_preserves_recent_sources(tmp_path):
+    path = tmp_path / "source_history.txt"
     sources = [f"原文 {i}" for i in range(50)]
     for source in sources:
         history.record_source(source, 3, path)
@@ -295,3 +245,105 @@ def test_plamo_history_is_bounded_and_context_zero_preserves_recent_sources(tmp_
     assert path.read_text(encoding="utf-8").splitlines() == ["20", *expected]
     assert history.read_source_history("enabled", path) == "\n".join(expected[:-1])
     assert history.read_source_history("disabled", path) == ""
+
+def test_hymt_gateway_reads_shared_context_glossary_and_extra_targets(monkeypatch, tmp_path):
+    path = tmp_path / "source_history.txt"
+    settings, source, index = (tmp_path / name for name in ("settings.json", "terms.txt", "glossary_index.json"))
+    source.write_text("ぶい,Short\nぶいすぽ,VSPO!\nｶﾞ,Voiced\nunused,Not sent\n", encoding="utf-8")
+    local = {"glossary_path": str(source)}
+    assert glossary.prepare_glossary_settings(local, {}, index) is None
+
+    def save_settings(local):
+        settings.write_text(json.dumps({"llama_cpp_local": local,
+            "translation_prompts": {"hymt3": "Translate {source_lang} into {target_lang}."}}), encoding="utf-8")
+
+    save_settings(local)
+    monkeypatch.setattr(tm, "record_source", lambda text, turns: history.record_source(text, turns, path))
+    monkeypatch.setattr(tm, "make_openai_client", Mock(side_effect=AssertionError("local client must not use SDK")))
+    plamo_t = tm.Translator("http://localhost/translate", "", "plamo", prompt_profile=tm.PLAMO_PROFILE)
+    plamo_t.set_context_turns(2)
+    for text in ("too old", "unused", "previous"):
+        plamo_t.record_source(text)
+
+    backend = ThreadingHTTPServer(("127.0.0.1", 0), FakeLlama)
+    backend.requests, backend.responses = [], []
+    console = Mock()
+    service = hymt_gateway.HymtService(backend.server_port, "test-hymt", temperature=.4, max_tokens=128,
+                                       settings_path=settings, history_path=path, glossary_output=index,
+                                       console_writer=console)
+    received = []
+
+    class Recorder(hymt_gateway.HymtHandler):
+        def handle_translation(self, fields):
+            received.append(dict(fields))
+            super().handle_translation(fields)
+
+    with serving(backend), serving(gateway.make_server(0, service, handler=Recorder)) as server:
+        t = tm.Translator(f"http://127.0.0.1:{server.server_port}/translate", "", "test-hymt",
+                          prompt_profile=tm.HYMT_PROFILE, target_language="zh-hant",
+                          system_prompt="GUI prompt must never be sent")
+        t.set_context_turns(2)
+        current = "ブイスぽ ガ ブイスぽ"
+        t.record_source(current)
+        backend.responses.extend([completion("translated" + hymt.EOS, pt=12, ct=4)] * 2)
+        assert t.translate(current, "ja") == "translated"
+        raw = hymt.BOS + hymt.USER + (
+            "[Background Information]\nunused\nprevious\n\n"
+            "Reference the following translations:\nブイスぽ translates to VSPO!\nガ translates to Voiced\n\n"
+            "Translate 日本語 into 繁體中文.\n\n[Source Text]\nブイスぽ ガ ブイスぽ") + hymt.ASSISTANT
+        assert backend.requests[-1] == ("/v1/completions", {"model": "test-hymt", "prompt": raw,
+                                     "temperature": .4, "max_tokens": 128, "stream": False})
+        assert t.last_usage == (12, 4)
+        assert received[-1] == {"q": current, "sl": "ja", "tl": "zh-hant"}
+        assert t.source_history_snapshot() == ()
+        assert t._client is None
+        extra = t.with_target_language("en")
+        assert extra.translate(current, "ja") == "translated"
+        assert backend.requests[-1][1]["prompt"] == raw.replace("繁體中文", "English")
+        assert received[-1] == {"q": current, "sl": "ja", "tl": "en"}
+        assert path.read_text(encoding="utf-8").splitlines() == ["2", "too old", "unused", "previous", current]
+        assert any(raw in call.args[0] for call in console.call_args_list)
+
+        # Request-time reads, not snapshots: modify disk after the GUI has recorded the source.
+        history.reset_history(2, path)
+        history.record_source("fresh on disk", 2, path)
+        history.record_source(current, 2, path)
+        t.translate(current, "ja")
+        assert "[Background Information]\nfresh on disk" in backend.requests[-1][1]["prompt"]
+        assert "unused" not in backend.requests[-1][1]["prompt"]
+
+        # A mismatched current source must not receive history.
+        t.translate("unrelated", "auto")
+        assert "[Background Information]" not in backend.requests[-1][1]["prompt"]
+        assert "Reference the following translations:" not in backend.requests[-1][1]["prompt"]
+
+        # Hy-MT3 retains the full language range and the exact Chinese source label.
+        t.with_target_language("pt").translate(current, "zh")
+        assert "Translate 中文 into Português." in backend.requests[-1][1]["prompt"]
+        t.set_context_turns(0)
+        t.record_source("disabled")
+        t.translate("disabled", "ja")
+        assert "[Background Information]" not in backend.requests[-1][1]["prompt"]
+        t.set_context_turns(2)
+        t.record_source("enabled")
+        t.translate("enabled", "ja")
+        assert f"[Background Information]\n{current}\ndisabled" in backend.requests[-1][1]["prompt"]
+
+        # Only the committed glossary revision changes the gateway's cached index.
+        source.write_text("ぶいすぽ,New VSPO\n", encoding="utf-8")
+        t.translate(current, "ja")
+        assert "VSPO!" in backend.requests[-1][1]["prompt"]
+        updated = dict(local)
+        assert glossary.prepare_glossary_settings(updated, local, index, force=True) is None
+        save_settings(updated)
+        t.translate(current, "ja")
+        assert "New VSPO" in backend.requests[-1][1]["prompt"]
+        assert "VSPO!" not in backend.requests[-1][1]["prompt"]
+
+        # Preserve Hy-MT3 single-attempt behavior and token-accounting errors.
+        before = len(backend.requests)
+        backend.responses.append(completion("", ct=2))
+        with pytest.raises(tm.ThinkingBudgetError):
+            t.translate(current, "ja")
+        assert len(backend.requests) == before + 1
+        assert t.last_usage == (42, 2)

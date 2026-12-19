@@ -10,6 +10,9 @@ DEFAULT_TARGET_LANGUAGE = "en"
 DEFAULT_SOURCE_LANGUAGE = "auto"
 DEFAULT_UI_LANGUAGE = "en"
 
+# ASR filler-only segments discarded before subtitles, transcripts and translation.
+ASR_IGNORED_TEXTS = frozenset({"うん"})
+
 
 # Startup configuration (formerly resources/config.yaml).
 STARTUP_CONFIG = {
@@ -109,7 +112,7 @@ OVERLAY_DEFAULTS = {
 
 
 # Local ASR/VAD defaults.
-ASR_DEFAULT = "cohere-transcribe-2-nano"
+ASR_DEFAULT = "cohere-transcribe-2"
 
 VAD_DEFAULT = "ggml-silero-v6.3.0"
 
@@ -338,10 +341,10 @@ DEFAULT_SUBTITLE_WIN_SETTINGS = {'enabled': False,
  'auto_hide_animation': 'fade',
  'auto_hide_duration': 300,
  'translation_length_threshold_1': 5,
- 'translation_length_threshold_2': 30,
+ 'translation_length_threshold_2': 35,
  'min_display_ms_short': 500,
  'min_display_ms_medium': 2000,
- 'min_display_ms_long': 4500,
+ 'min_display_ms_long': 4000,
  'click_through': False,
  'window_x': None,
  'window_y': None,

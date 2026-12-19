@@ -52,8 +52,9 @@ def test_local_backends_launch_and_route_requests_from_any_working_directory(tmp
     from pathlib import Path
     from livetranslate import launcher, paths
     from livetranslate.translation.local.catalog import PLAMO_MODEL, PLAMO_8B_MODEL, HYMT_18B_MODELS, HYMT_7B_MODELS
-    from livetranslate.translation.local.config import LOCAL_BACKEND, local_model_config, server_command
+    from livetranslate.translation.local.config import LOCAL_BACKEND, HYMT_GATEWAY_PORT_ENV, local_model_config, server_command
 
+    monkeypatch.setenv(HYMT_GATEWAY_PORT_ENV, "8766")
     root = tmp_path / "Portable app 字幕"
     root.mkdir()
     monkeypatch.setattr(paths, "APP_DIR", root)
@@ -65,7 +66,7 @@ def test_local_backends_launch_and_route_requests_from_any_working_directory(tmp
                             (HYMT_18B_MODELS[0], .4), (HYMT_7B_MODELS[0], .5)]:
         is_plamo = model in (PLAMO_MODEL, PLAMO_8B_MODEL)
         settings = {"translation_backend": LOCAL_BACKEND, LOCAL_BACKEND: {
-            "model": model, "port": 8765, "host": "0.0.0.0", "llama_path": "engine",
+            "model": model, "context_turns": 7, "port": 8765, "host": "0.0.0.0", "llama_path": "engine",
             "model_path": "models", "model_options": model_options, "n_predict": 512,
         }}
         command = server_command(settings)
@@ -74,12 +75,28 @@ def test_local_backends_launch_and_route_requests_from_any_working_directory(tmp
         assert Path(command[2]) == root / "models" / model
         assert command[command.index("--host") + 1] == "127.0.0.1"
         assert command[command.index("--temp") + 1] == str(expected)
+        assert active["shared_source_history"] is True and active["context_turns"] == 7
         assert active["prompt_profile"] == ("plamo3" if is_plamo else "hymt3")
         assert active["overrides"] == {"temperature": expected, "max_tokens": 512}
-        assert active["api_base"] == "http://127.0.0.1:8765/" + ("translate" if is_plamo else "v1")
+        assert active["api_base"] == f"http://127.0.0.1:{8765 if is_plamo else 8766}/translate"
         assert ("--jinja" in command) == is_plamo
         if not is_plamo:
             assert command[command.index("--override-kv") + 1] == "tokenizer.ggml.add_bos_token=bool:false"
+
+    # Hy-MT3 keeps its configured raw llama-server endpoint; only the GUI
+    # receives the separately reserved translation gateway address.
+    original = server_command(settings)
+    hymt_gateway = launcher._prepare_hymt_gateway(original)
+    try:
+        assert hymt_gateway.service.backend_port == 8765
+        assert hymt_gateway.server_port != 8765
+        assert original == server_command(settings)
+        assert hymt_gateway.service.temperature == .5
+        assert hymt_gateway.service.max_tokens == 512
+        monkeypatch.setenv(HYMT_GATEWAY_PORT_ENV, str(hymt_gateway.server_port))
+        assert local_model_config(settings)["api_base"] == f"http://127.0.0.1:{hymt_gateway.server_port}/translate"
+    finally:
+        hymt_gateway.server_close()
 
     # PLaMo's public gateway and private llama-server must never share a port.
     settings[LOCAL_BACKEND].update(model=PLAMO_MODEL, port=0)
@@ -99,10 +116,10 @@ def test_launcher_recovers_missing_index_and_clears_stale_history(tmp_path, monk
     from livetranslate.translation import glossary
     from livetranslate.translation.local.catalog import PLAMO_MODEL
     from livetranslate.translation.local.config import LOCAL_BACKEND
-    from livetranslate.translation.plamo import history
+    from livetranslate.translation import history
 
     source, index = tmp_path / "terms.txt", tmp_path / "glossary_index.json"
-    settings, history_path = tmp_path / "settings.json", tmp_path / "plamo_source_history.txt"
+    settings, history_path = tmp_path / "settings.json", tmp_path / "source_history.txt"
     source.write_text("a,b\n", encoding="utf-8")
     local = {"model": PLAMO_MODEL, "glossary_path": str(source)}
     assert glossary.prepare_glossary_settings(local, {}, index) is None
@@ -120,3 +137,47 @@ def test_launcher_recovers_missing_index_and_clears_stale_history(tmp_path, monk
     with patch.object(glossary.GlossaryIndex, "compile", side_effect=AssertionError("unexpected recompile")):
         launcher._prepare_committed_local()
     assert json.loads(settings.read_text(encoding="utf-8"))[LOCAL_BACKEND] == new
+
+    # The launcher also initializes history for Hy-MT3, using the committed count.
+    from livetranslate.translation.local.catalog import HYMT_18B_MODELS
+    new.update(model=HYMT_18B_MODELS[0], context_turns=6)
+    settings.write_text(json.dumps({LOCAL_BACKEND: new}), encoding="utf-8")
+    history_path.write_text("3\nprivate\n", encoding="utf-8")
+    launcher._prepare_committed_local()
+    assert history_path.read_text(encoding="utf-8") == "6\n"
+
+
+def test_hymt_gateway_lifecycle_is_managed_across_restart(monkeypatch):
+    from livetranslate import launcher
+    from livetranslate.translation.local.catalog import HYMT_18B_MODELS
+    from livetranslate.translation.local.config import LOCAL_BACKEND, HYMT_GATEWAY_PORT_ENV, server_command
+
+    command = server_command({"translation_backend": LOCAL_BACKEND,
+                              LOCAL_BACKEND: {"model": HYMT_18B_MODELS[0], "port": 8765}})
+    monkeypatch.setattr(launcher, "_saved_command", lambda: command)
+    monkeypatch.setattr(launcher, "_prepare_committed_local", Mock())
+    monkeypatch.setattr(launcher, "clear_history", Mock())
+    monkeypatch.setattr(launcher.shutil, "which", lambda _: None)
+    real_prepare = launcher._prepare_hymt_gateway
+    gateways = []
+
+    def prepare(*args):
+        server = real_prepare(*args)
+        gateways.append(server)
+        return server
+
+    monkeypatch.setattr(launcher, "_prepare_hymt_gateway", prepare)
+    apps = []
+    for result in (launcher.RESTART_EXIT_CODE, 0):
+        app = Mock()
+        app.wait.return_value = result
+        app.poll.return_value = result
+        apps.append(app)
+    spawn = Mock(side_effect=apps)
+    monkeypatch.setattr(launcher.subprocess, "Popen", spawn)
+    assert launcher._launch(None) == 0
+    assert len(gateways) == len(spawn.call_args_list) == 2
+    for server, invocation in zip(gateways, spawn.call_args_list):
+        assert int(invocation.kwargs["env"][HYMT_GATEWAY_PORT_ENV]) == server.server_port
+        assert server.service.backend_port == 8765
+        assert server.socket.fileno() == -1

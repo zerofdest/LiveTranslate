@@ -8,10 +8,7 @@ import httpx
 from openai import OpenAI
 
 from livetranslate.translation.plamo.client import request_google
-from livetranslate.translation.plamo.history import record_source
-from livetranslate.translation.hymt import diagnostics as hymt_diagnostics
-from livetranslate.translation.glossary import get_glossary_index
-from livetranslate.translation.hymt.prompt import build_prompt as build_hymt_prompt, sanitize as sanitize_hymt
+from livetranslate.translation.history import record_source
 
 log = logging.getLogger("LiveTranslate.TL")
 
@@ -165,10 +162,9 @@ class Translator:
         extra_body=None,
         thinking_style=DIRECT_TRANSLATOR_THINKING_STYLE,
         prompt_profile=OPENAI_PROFILE,
-        glossary_file=None,
-        glossary_revision=None,
+        shared_source_history=False,
     ):
-        self._client = (None if prompt_profile == PLAMO_PROFILE else
+        self._client = (None if prompt_profile in (PLAMO_PROFILE, HYMT_PROFILE) else
                         make_openai_client(api_base, api_key, proxy, timeout=timeout))
         self._timeout = timeout
         self._api_base = api_base or ""
@@ -196,13 +192,12 @@ class Translator:
         if self._extra_body:
             log.info(f"Translator extra_body keys: {sorted(self._extra_body)}")
         self._prompt_profile = prompt_profile
-        self._glossary_index = (get_glossary_index(glossary_file, glossary_revision)
-                                if prompt_profile == HYMT_PROFILE else None)
         self._system_prompt_template = (
             PROMPT_DEFAULTS[prompt_profile] if system_prompt is None else system_prompt
         )
         self._context_turns = API_MODEL_DEFAULTS["context_turns"]
-        self._history = []  # list of raw ASR source texts only
+        self._shared_source_history = shared_source_history or prompt_profile in (PLAMO_PROFILE, HYMT_PROFILE)
+        self._history = []  # API models only; local gateways read the shared file
         self._last_prompt_tokens = 0
         self._last_completion_tokens = 0
         self._last_plamo_warnings = ()
@@ -234,18 +229,22 @@ class Translator:
     def uses_plamo_gateway(self):
         return self._prompt_profile == PLAMO_PROFILE
 
-    def record_plamo_source(self, text):
-        """Record once per accepted ASR segment, not once per target language."""
+    @property
+    def uses_shared_source_history(self):
+        return self._shared_source_history
+
+    def record_source(self, text):
+        """Record once per FIFO segment; both local gateways read independently."""
         return record_source(text, self._context_turns)
 
     def clear_history(self):
         self._history.clear()
 
     @property
-    def uses_hymt_raw(self):
-        return self._prompt_profile == HYMT_PROFILE
+    def uses_local_gateway(self):
+        return self._prompt_profile in (PLAMO_PROFILE, HYMT_PROFILE)
 
-    def with_target_language(self, target_language: str, *, source_history=None) -> "Translator":
+    def with_target_language(self, target_language: str) -> "Translator":
         """Create a new Translator with a different target language, sharing the same client."""
         t = Translator.__new__(Translator)
         t._client = self._client
@@ -261,11 +260,10 @@ class Translator:
         t._overrides = dict(self._overrides)
         t._extra_body = dict(self._extra_body)
         t._prompt_profile = self._prompt_profile
-        t._glossary_index = self._glossary_index
         t._system_prompt_template = self._system_prompt_template
-        t._context_turns = self._context_turns if self.uses_hymt_raw else 0
-        t._history = (list(self._history if source_history is None else source_history)
-                      if self.uses_hymt_raw else [])
+        t._shared_source_history = self._shared_source_history
+        t._context_turns = self._context_turns if self.uses_shared_source_history else 0
+        t._history = []
         t._last_prompt_tokens = 0
         t._last_completion_tokens = 0
         t._last_plamo_warnings = ()
@@ -286,7 +284,7 @@ class Translator:
         return prompt
 
     def source_history_snapshot(self):
-        """Snapshot previous sources for other targets of the same ASR segment."""
+        """Return the recent in-memory sources for an API model."""
         return tuple(self._history[-self._context_turns:]) if self._context_turns > 0 else ()
 
     def _recent_source_context(self):
@@ -311,26 +309,22 @@ class Translator:
         return msgs
 
     def _append_history(self, text):
-        if not self.uses_plamo_gateway and self._context_turns > 0 and text:
+        if not self.uses_shared_source_history and self._context_turns > 0 and text:
             self._history.append(text)
             max_keep = self._context_turns + 2
             if len(self._history) > max_keep:
                 self._history = self._history[-self._context_turns:]
 
     def _build_request_kwargs(self, system_prompt, text, source_language=DEFAULT_SOURCE_LANGUAGE):
-        if self.uses_plamo_gateway:
-            raise RuntimeError("PLaMo uses the local Google-style gateway, not chat completions")
+        if self.uses_local_gateway:
+            raise RuntimeError("Local models use the translation gateway, not chat completions")
         kwargs = dict(
             model=self._model,
             max_tokens=self._max_tokens,
             temperature=self._temperature,
             stream=False,
         )
-        if self._prompt_profile == HYMT_PROFILE:
-            kwargs["prompt"] = build_hymt_prompt(text, system_prompt,
-                background_text=self._recent_source_context(), glossary_index=self._glossary_index)
-        else:
-            kwargs["messages"] = self._build_messages(system_prompt, text)
+        kwargs["messages"] = self._build_messages(system_prompt, text)
         if _rejects_temperature(self._api_base, self._model, self._thinking_style):
             del kwargs["temperature"]
         for k in _OVERRIDE_KEYS:
@@ -362,7 +356,9 @@ class Translator:
     def translate(self, text: str, source_language: str = "en"):
         """Return one complete translation for one ASR segment."""
         self._last_plamo_warnings = ()
-        if self.uses_plamo_gateway:
+        if self.uses_local_gateway:
+            if not self._api_base:
+                raise RuntimeError("Start LiveTranslate through its launcher to use the Hy-MT3 gateway")
             response = request_google(self._api_base, text, source_language,
                                       self._target_language, self._timeout)
             warnings = response.get("warnings", [])
@@ -372,12 +368,14 @@ class Translator:
             self._last_prompt_tokens = usage.get("prompt_tokens") or 0
             self._last_completion_tokens = usage.get("completion_tokens") or 0
             result = "".join(sentence["trans"] for sentence in response["sentences"]).strip()
+            if not self.uses_plamo_gateway:
+                self._warn_if_thinking_burned(result)
         else:
             system_prompt = self._build_system_prompt(source_language)
             result = self._translate_sync(system_prompt, text, source_language)
         if self._check_repetition(result):
             raise RepetitionError(result)
-        if result and not self.uses_plamo_gateway:
+        if result and not self.uses_local_gateway:
             self._append_history(text)
         return result
 
@@ -417,25 +415,13 @@ class Translator:
 
     def _translate_sync(self, system_prompt, text, source_language=DEFAULT_SOURCE_LANGUAGE):
         kwargs = self._build_request_kwargs(system_prompt, text, source_language=source_language)
-        raw = self._prompt_profile == HYMT_PROFILE
-        if raw:
-            # Use the final assembled prompt, exactly as submitted to llama-server.
-            label = hymt_diagnostics.begin(kwargs["prompt"])
-            try:
-                resp = self._client.completions.create(**kwargs)
-            except Exception:
-                hymt_diagnostics.console(f"{label} request failed")
-                raise
-            hymt_diagnostics.report_usage(label, resp.usage)
-        else:
-            resp = self._client.chat.completions.create(**kwargs)
+        resp = self._client.chat.completions.create(**kwargs)
         self._last_prompt_tokens = 0
         self._last_completion_tokens = 0
         if resp.usage:
             self._last_prompt_tokens = resp.usage.prompt_tokens or 0
             self._last_completion_tokens = resp.usage.completion_tokens or 0
-        result = (sanitize_hymt(resp.choices[0].text or "") if raw else
-                  (resp.choices[0].message.content or "")).strip()
+        result = (resp.choices[0].message.content or "").strip()
         if self._json_response:
             result = self._extract_json_translation(result)
         self._warn_if_thinking_burned(result)

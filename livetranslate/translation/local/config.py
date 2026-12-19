@@ -1,5 +1,7 @@
 """Shared settings for the llama.cpp panel and startup command."""
 
+import os
+
 from livetranslate.config.defaults import API_MODEL_DEFAULTS, DIRECT_TRANSLATOR_THINKING_STYLE
 
 from livetranslate.config.defaults import LOCAL_TRANSLATION_DEFAULTS, USER_DEFAULTS
@@ -10,9 +12,10 @@ from livetranslate.config.defaults import LOCAL_HOST, HY_MT_OPTIONS, PLAMO_OPTIO
 from livetranslate.translation.local.catalog import MODEL_ASSETS, PLAMO_MODEL, PLAMO_MODELS, HYMT_18B_MODELS, HYMT_7B_MODELS
 
 
-from livetranslate.paths import DEFAULT_LLAMA_DIR, MODEL_DIR as DEFAULT_MODEL_DIR, GLOSSARY_INDEX_FILE, resolve_user_path
+from livetranslate.paths import DEFAULT_LLAMA_DIR, MODEL_DIR as DEFAULT_MODEL_DIR, resolve_user_path
 LOCAL_BACKEND = "llama_cpp_local"
 LLAMA_SERVER_EXECUTABLE = "llama-server.exe"
+HYMT_GATEWAY_PORT_ENV = "LIVETRANSLATE_HYMT_GATEWAY_PORT"
 
 
 def selected_model(settings):
@@ -45,8 +48,10 @@ def local_model_config(settings):
     model = selected_model(local)
     options = sampling_options(model, local.get("model_options") or {})
     port = local.get("port", SERVER_DEFAULTS["port"])
-    api_base = (f"http://{LOCAL_HOST}:{port}/translate" if model in PLAMO_MODELS
-                else f"http://{LOCAL_HOST}:{port}/v1")
+    # Hy-MT3 retains its configured raw llama-server port. The managed launcher
+    # supplies the separate translation-only gateway port to the GUI process.
+    gateway_port = port if model in PLAMO_MODELS else os.environ.get(HYMT_GATEWAY_PORT_ENV)
+    api_base = f"http://{LOCAL_HOST}:{gateway_port}/translate" if gateway_port else ""
     # llama-server's n_predict may be negative (unlimited or context-bound).
     n_predict = local.get("n_predict", SERVER_DEFAULTS["n_predict"])
     return {
@@ -55,9 +60,8 @@ def local_model_config(settings):
         "api_key": "", "proxy": API_MODEL_DEFAULTS["proxy"],
         "prompt_profile": "plamo3" if model in PLAMO_MODELS else "hymt3",
         "thinking_style": DIRECT_TRANSLATOR_THINKING_STYLE,
+        "shared_source_history": True,
         "context_turns": local.get("context_turns", LOCAL_TRANSLATION_DEFAULTS["context_turns"]),
-        **({"glossary_file": str(GLOSSARY_INDEX_FILE) if local.get("glossary_enabled", LOCAL_TRANSLATION_DEFAULTS["glossary_enabled"]) else None,
-            "glossary_revision": local.get("glossary_revision")} if model not in PLAMO_MODELS else {}),
         "overrides": {"temperature": options["temperature"],
                       "max_tokens": n_predict},
     }
