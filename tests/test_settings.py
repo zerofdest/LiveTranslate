@@ -98,6 +98,7 @@ def test_invalid_settings_never_reach_persistence(service):
     before = svc.snapshot()
     assert not svc.commit_changes({"active_model": 99})
     assert not svc.commit_changes({CRISPASR_SETTINGS: {"vad_threshold": .2, "neg_threshold": .7}})
+    assert not svc.commit_changes({CRISPASR_SETTINGS: {"vad_min_speech_duration_ms": -1}})
     assert not svc.commit_changes({"subtitle_mode": {"enabled": "true"}})
     assert svc.snapshot() == before
     writes.assert_not_called()
@@ -213,6 +214,8 @@ def test_switch_model_keeps_shared_index_even_on_failed_commit(transaction, tmp_
 def test_drafts_cancel_and_confirm_without_restarting(transaction, qt):
     p, restart, applied, path = transaction()
     before = p.get_settings()
+    assert p._crispasr_local._vad_min_speech_duration_ms.value() == 250
+    p._crispasr_local._vad_min_speech_duration_ms.setValue(150)
     p._timeout_spin.setValue(p._timeout_spin.value() + 1)
     p._prompt_edit.setPlainText("Unsaved prompt")
     p._crispasr_local._max_speech.setValue(6.5)
@@ -227,18 +230,22 @@ def test_drafts_cancel_and_confirm_without_restarting(transaction, qt):
     assert p._draft_settings == before
 
     p._asr_lang.setCurrentIndex(p._asr_lang.findData("en"))
+    assert p._crispasr_local._vad_min_speech_duration_ms.value() == 250
+    p._crispasr_local._vad_min_speech_duration_ms.setValue(350)
     p._crispasr_local._max_speech.setValue(6.5)
     p._prompt_edit.setPlainText("Confirmed prompt")
     p._confirm_settings()
     saved = json.loads(path.read_text())
     assert saved["asr_language"] == "en"
     assert saved[CRISPASR_SETTINGS]["max_speech"] == 6.5
+    assert saved[CRISPASR_SETTINGS]["vad_min_speech_duration_ms"] == 350
     assert saved["translation_prompts"]["openai_compatible"] == "Confirmed prompt"
     restart.assert_not_called()
     applied.assert_called_once()
     p.show()
     qt.processEvents()
     assert p._crispasr_local._max_speech.value() == 6.5
+    assert p._crispasr_local._vad_min_speech_duration_ms.value() == 350
     p._crispasr_local._asr_combo.setCurrentText("haas-ja-v1.0")
     p._confirm_settings()
     assert json.loads(path.read_text())[CRISPASR_SETTINGS]["asr_model"] == "haas-ja-v1.0"

@@ -69,6 +69,9 @@ class CrispASRLocalSettings(RuntimeConfirmation, LocalSettingsHelpers, QWidget):
         self._vad_min_silence_duration_ms = self._int_field(
             form, "--vad-min-silence-duration-ms", 0, 2**31 - 1,
             parameters["vad_min_silence_duration_ms"], step=50)
+        self._vad_min_speech_duration_ms = self._int_field(
+            form, "--vad-min-speech-duration-ms", 0, 2**31 - 1,
+            parameters["vad_min_speech_duration_ms"], step=50)
         self._neg_threshold = self._float_field(0.0, 1.0)
         self._neg_threshold.setValue(parameters["neg_threshold"])
         form.addRow("--neg_threshold", self._neg_threshold)
@@ -94,6 +97,7 @@ class CrispASRLocalSettings(RuntimeConfirmation, LocalSettingsHelpers, QWidget):
             "max_speech": self._max_speech.value(),
             "vad_threshold": self._vad_threshold.value(),
             "vad_min_silence_duration_ms": self._vad_min_silence_duration_ms.value(),
+            "vad_min_speech_duration_ms": self._vad_min_speech_duration_ms.value(),
             "neg_threshold": self._neg_threshold.value(),
         }
 

@@ -37,6 +37,7 @@ class ASRSettings:
     neg_threshold: float
     min_silence_ms: int
     max_speech: float = DEFAULTS["max_speech"]
+    min_speech_ms: int = DEFAULTS["vad_min_speech_duration_ms"]
 
     @property
     def model_key(self):
@@ -44,7 +45,7 @@ class ASRSettings:
 
     @property
     def vad_parameters(self):
-        return self.threshold, self.neg_threshold, self.min_silence_ms, self.max_speech
+        return self.threshold, self.neg_threshold, self.min_silence_ms, self.max_speech, self.min_speech_ms
 
     @classmethod
     def from_settings(cls, settings, language):
@@ -55,6 +56,9 @@ class ASRSettings:
         p = shared_asr_parameters(settings)
         threshold, neg = float(p["vad_threshold"]), float(p["neg_threshold"])
         silence = int(p["vad_min_silence_duration_ms"])
+        speech = p["vad_min_speech_duration_ms"]
+        if type(speech) is not int or not 0 <= speech <= 2**31 - 1:
+            raise ValueError("VAD minimum speech duration must be a nonnegative integer in milliseconds")
         max_speech = float(p["max_speech"])
         if not MAX_SPEECH_MIN_S <= max_speech <= MAX_SPEECH_MAX_S:
             raise ValueError("Max speech must be between 0.032 and 3600 seconds")
@@ -64,7 +68,7 @@ class ASRSettings:
             resolve_user_path(settings.get("crispasr_path") or CRISPASR_DIR).resolve(),
             resolve_user_path(settings.get("model_path") or MODEL_DIR).resolve() / ASR_MODELS[asr_model].filename,
             resolve_user_path(settings.get("vad_model_path") or MODEL_DIR).resolve() / VAD_MODELS[vad_model].filename,
-            BACKENDS[asr_model], source_language_selection(language), threshold, neg, silence, max_speech,
+            BACKENDS[asr_model], source_language_selection(language), threshold, neg, silence, max_speech, speech,
         )
 
 
@@ -80,8 +84,9 @@ class VADReading:
 class VADEndpointDetector:
     """Own audio on the 512-sample grid; emit confirmed or length-limited segments."""
 
-    def __init__(self, threshold, neg_threshold, min_silence_ms, max_speech=DEFAULTS["max_speech"]):
-        self.update_parameters(threshold, neg_threshold, min_silence_ms, max_speech)
+    def __init__(self, threshold, neg_threshold, min_silence_ms, max_speech=DEFAULTS["max_speech"],
+                 min_speech_ms=DEFAULTS["vad_min_speech_duration_ms"]):
+        self.update_parameters(threshold, neg_threshold, min_silence_ms, max_speech, min_speech_ms)
         self.current_sample = 0
         self.previous_frame = None
         self.start_sample = None
@@ -89,12 +94,13 @@ class VADEndpointDetector:
         self.last_end_sample = 0
         self.frames = []
 
-    def update_parameters(self, threshold, neg_threshold, min_silence_ms, max_speech):
+    def update_parameters(self, threshold, neg_threshold, min_silence_ms, max_speech, min_speech_ms):
         """Apply on the VAD worker only, preserving all timing and PCM state."""
         self.threshold = threshold
         self.neg_threshold = neg_threshold
         self.min_silence_samples = math.ceil(min_silence_ms * SAMPLE_RATE / 1000)
         self.max_speech_samples = math.ceil(max_speech * SAMPLE_RATE)
+        self.min_speech_samples = math.ceil(min_speech_ms * SAMPLE_RATE / 1000)
 
     @property
     def in_speech(self):
@@ -126,13 +132,18 @@ class VADEndpointDetector:
                 # A forced cut may have already submitted the pending endpoint.
                 # Never emit empty audio, replay audio or move the boundary back.
                 length = self.pending_end_sample - self.start_sample
-                if length > 0:
+                # Measure the endpoint interval, not the later confirmation
+                # time. Discard short segments before they reach the ASR queue.
+                if length > 0 and length >= self.min_speech_samples:
                     result = np.concatenate(self.frames[:length // FRAME_SAMPLES])
                 self.last_end_sample = max(self.last_end_sample, self.pending_end_sample)
                 self.start_sample = self.pending_end_sample = None
                 self.frames = []
         if self.in_speech and self.current_sample - self.start_sample >= self.max_speech_samples:
-            result = np.concatenate(self.frames)
+            # Apply the same minimum to forced segments, including when
+            # Max speech was configured below the minimum speech duration.
+            if self.current_sample - self.start_sample >= self.min_speech_samples:
+                result = np.concatenate(self.frames)
             self.last_end_sample = self.start_sample = self.current_sample
             self.frames = []
             # Keep the VAD speech state and any pending silence candidate.
@@ -338,8 +349,8 @@ class _CaptureSession:
             remainder = np.empty(0, dtype=np.float32)
             self.ready.set()
             self.engine.on_connection(self.generation, True)
-            log.info("Local streaming Silero ready: CPU, threshold=%s, neg_threshold=%s, silence=%sms, max_speech=%ss",
-                     cfg.threshold, cfg.neg_threshold, cfg.min_silence_ms, cfg.max_speech)
+            log.info("Local streaming Silero ready: CPU, threshold=%s, neg_threshold=%s, silence=%sms, max_speech=%ss, min_speech=%sms",
+                     cfg.threshold, cfg.neg_threshold, cfg.min_silence_ms, cfg.max_speech, cfg.min_speech_ms)
             while not self.cancelled.is_set():
                 chunk = self.audio.get()
                 if chunk is _STOP:
