@@ -232,9 +232,13 @@ After installing the client dependencies and pytest, run the CrispASR regression
 
 ## Acknowledgments
 
-- [LiveTranslate](https://github.com/TheDeathDragon/LiveTranslate) — Original project.
-- [CrispASR](https://github.com/CrispStrobe/CrispASR) — External ASR and VAD inference framework.
+- [TheDeathDragon/LiveTranslate](https://github.com/TheDeathDragon/LiveTranslate) — Original project (MIT).
+- [CrispASR](https://github.com/CrispStrobe/CrispASR) — ASR and VAD inference framework (MIT).
 
 ## License
 
-[MIT License](LICENSE). External models, inference frameworks, and services are subject to their respective licenses and terms of service.
+LiveTranslate is licensed under the [MIT License](LICENSE).
+
+The optional third-party downloads are subject to their respective licenses: CrispASR and Silero VAD v6.3 (MIT); Hy-MT3, Cohere Transcribe 2, Cohere Transcribe 2 Nano and Haas-ja-v1.0 (Apache-2.0); and PLaMo 3 Translate (PLaMo Community License, with separate commercial-use conditions).
+
+See [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) for upstream attribution, model sources and license details. LiveTranslate's MIT license does not replace the licenses or terms of third-party components.

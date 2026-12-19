@@ -232,9 +232,13 @@ CrispASR がサーバー側で発話を検出し、無音区間に基づいて�
 
 ## 謝辞
 
-- [LiveTranslate](https://github.com/TheDeathDragon/LiveTranslate) — オリジナルプロジェクト。
-- [CrispASR](https://github.com/CrispStrobe/CrispASR) — 外部 ASR・VAD 推論フレームワーク。
+- [TheDeathDragon/LiveTranslate](https://github.com/TheDeathDragon/LiveTranslate) — オリジナルプロジェクト（MIT）。
+- [CrispASR](https://github.com/CrispStrobe/CrispASR) — ASR・VAD 推論フレームワーク（MIT）。
 
 ## ライセンス
 
-[MIT License](LICENSE)。外部モデル、推論フレームワーク、サービスにはそれぞれのライセンスおよび利用規約が適用されます。
+LiveTranslate は [MIT License](LICENSE) で公開されています。
+
+オプションでダウンロードできるサードパーティ製コンポーネントには、それぞれのライセンスが適用されます。CrispASR と Silero VAD v6.3 は MIT、Hy-MT3、Cohere Transcribe 2、Cohere Transcribe 2 Nano、Haas-ja-v1.0 は Apache-2.0、PLaMo 3 Translate は PLaMo Community License（商用利用には別途条件あり）です。
+
+上流プロジェクトの帰属表示、モデルの配布元、ライセンスの詳細については [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) を参照してください。LiveTranslate の MIT ライセンスは、サードパーティ製コンポーネントのライセンスや利用規約に取って代わるものではありません。

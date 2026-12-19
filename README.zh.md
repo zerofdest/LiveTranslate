@@ -226,9 +226,13 @@ CrispASR 在服务器端侦测语音起止，并按静音区间分段。
 
 ## 致谢
 
-- [LiveTranslate](https://github.com/TheDeathDragon/LiveTranslate) — 原始项目。
-- [CrispASR](https://github.com/CrispStrobe/CrispASR) — 外部 ASR 与 VAD 推理框架。
+- [TheDeathDragon/LiveTranslate](https://github.com/TheDeathDragon/LiveTranslate) — 原始项目（MIT）。
+- [CrispASR](https://github.com/CrispStrobe/CrispASR) — ASR 与 VAD 推理框架（MIT）。
 
 ## 授权
 
-[MIT License](LICENSE)。外部模型、推理框架与服务各自适用其授权及服务条款。
+LiveTranslate 采用 [MIT License](LICENSE)。
+
+可选下载的第三方组件各自适用其授权：CrispASR 与 Silero VAD v6.3（MIT）；Hy-MT3、Cohere Transcribe 2、Cohere Transcribe 2 Nano 与 Haas-ja-v1.0（Apache-2.0）；PLaMo 3 Translate（PLaMo Community License，商业使用另有条件）。
+
+上游项目归属、模型来源及授权详情请参阅 [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)。LiveTranslate 的 MIT 授权不取代第三方组件的授权或使用条款。
