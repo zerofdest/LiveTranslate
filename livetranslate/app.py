@@ -36,6 +36,7 @@ from livetranslate.ui.log_window import LogWindow
 from livetranslate.ui.tray import WindowVisibilityAction, SilentTrayNotifications
 from livetranslate.ui.settings.panel import ControlPanel
 from livetranslate.config.settings import _load_saved_settings
+from livetranslate.config.ipc import managed_request
 from livetranslate.config.service import SettingsService, model_list_for
 from livetranslate.asr.local_settings import CRISPASR_SETTINGS
 from livetranslate.paths import SETTINGS_FILE, LOG_DIR, initialize_layout
@@ -121,7 +122,16 @@ def main():
     setup_logging()
     log.info("LiveTranslate starting...")
     config = load_config()
-    saved = _load_saved_settings()
+    managed = bool(os.environ.get(LAUNCHED_ENV))
+    if managed:
+        # Never fall back to disk in a managed process. A failed handshake is
+        # an explicit startup failure, not an independent config generation.
+        bootstrap = managed_request("bootstrap")
+        saved, settings_exist = bootstrap["saved"], bootstrap["exists"]
+        log.info("Received settings bootstrap from Launcher")
+    else:
+        settings_exist = SETTINGS_FILE.exists()
+        saved = _load_saved_settings() or {}
 
     _active_idx = (saved or {}).get("active_model", USER_DEFAULTS["active_model"])
     _models = (saved or {}).get("models", [])
@@ -156,7 +166,42 @@ def main():
     app.setWindowIcon(_app_icon)
 
     service = SettingsService(config, saved or {})
-    if not SETTINGS_FILE.exists():
+    pending_commit = [None]
+    restart_pending = [False]
+    retry_timer = QTimer(app)
+    retry_timer.setInterval(1000)
+
+    def flush_settings():
+        payload = pending_commit[0]
+        if payload is None:
+            retry_timer.stop()
+            return True
+        try:
+            reply = managed_request("commit", **payload)
+            if reply.get("revision") != payload["revision"]:
+                raise OSError("Settings revision was not acknowledged")
+        except (OSError, ValueError, TypeError) as error:
+            log.warning("Settings saved but supervisor synchronization pending: %s", error)
+            if not retry_timer.isActive():
+                retry_timer.start()
+                QTimer.singleShot(0, lambda: SilentMessageBox.warning(
+                    None, t("error_title"), t("settings_sync_pending"))
+                    if pending_commit[0] is not None else None)
+            return False
+        pending_commit[0] = None
+        retry_timer.stop()
+        log.debug("Settings synchronization acknowledged: revision=%s", payload["revision"])
+        return True
+
+    def queue_settings(saved_settings, restart, revision):
+        if not restart:
+            restart_pending[0] = False
+        pending_commit[0] = {"saved": saved_settings, "restart": restart, "revision": revision}
+        flush_settings()
+
+    if managed:
+        service.persisted_changed.connect(queue_settings)
+    if not settings_exist:
         SilentMessageBox.information(
             None,
             t("window_setup"),
@@ -178,12 +223,14 @@ def main():
         if not service.commit_changes(changes, origin="setup", force_write=True):
             SilentMessageBox.warning(None, t("window_setup"), t("settings_save_failed"))
 
+    service.initialize_effective()
+
     log_window = LogWindow()
     log_handler = log_window.get_handler()
     logging.getLogger().addHandler(log_handler)
 
     panel = ControlPanel(config, settings_service=service)
-    saved = service.snapshot()
+    saved = service.select("overlay_x", "overlay_y", "overlay_w", "overlay_h")
 
     overlay = SubtitleOverlay(config["subtitle"])
     if saved:
@@ -203,7 +250,7 @@ def main():
     overlay.show()
 
     # Subtitle window
-    subwin_cfg = service.snapshot().get("subtitle_mode")
+    subwin_cfg = service.get("subtitle_mode")
     subwin = SubtitleWindow(subwin_cfg)
 
     live_trans = LiveTranslateApp(config)
@@ -252,6 +299,7 @@ def main():
     _subwin_notified = False
     initial_overlay_geometry = overlay.geometry()
     initial_subwin_position = subwin.pos()
+    overlay._pos_save_timer.stop()
 
     def _set_checked(action, checked):
         blocked = action.blockSignals(True)
@@ -267,7 +315,7 @@ def main():
         return bool(result)
 
     def _restore_overlay_geometry():
-        current = service.snapshot()
+        current = service.select("overlay_x", "overlay_y", "overlay_w", "overlay_h")
         geo = initial_overlay_geometry
         x, y = current.get("overlay_x"), current.get("overlay_y")
         overlay.move(geo.x() if x is None else x, geo.y() if y is None else y)
@@ -275,7 +323,7 @@ def main():
         overlay._pos_save_timer.stop()
 
     def _restore_subwin_position():
-        current = service.snapshot().get("subtitle_mode") or {}
+        current = service.get("subtitle_mode") or {}
         x, y = current.get("window_x"), current.get("window_y")
         subwin.move(x if x is not None else initial_subwin_position.x(),
                     y if y is not None else initial_subwin_position.y())
@@ -293,7 +341,7 @@ def main():
 
     def _sync_subtitle_state(previous=None, current=None, origin="restore"):
         nonlocal _subwin_notified
-        current = current if current is not None else service.snapshot()
+        current = current if current is not None else service.select("subtitle_mode", "overlay_x", "overlay_y", "overlay_w", "overlay_h")
         old = (previous or {}).get("subtitle_mode") or {}
         sm = current.get("subtitle_mode") or {}
         ignored = {"window_x", "window_y", "enabled", "click_through"}
@@ -386,7 +434,7 @@ def main():
         action.triggered.connect(lambda checked=False, lang=code: _stage_ui_language(lang))
 
     def _sync_ui_language_menu(*_):
-        action = ui_lang_actions.get(service.snapshot().get("ui_lang", get_lang()))
+        action = ui_lang_actions.get(service.get("ui_lang", get_lang()))
         if action is not None:
             action.setChecked(True)
 
@@ -448,7 +496,7 @@ def main():
         for a in model_action_group.actions():
             model_action_group.removeAction(a)
         model_menu.clear()
-        models, active = model_list_for(service.snapshot())
+        models, active = service.model_list()
         for i, m in enumerate(models):
             name = m.get("name", m.get("model", "?"))
             action = QAction(name, checkable=True)
@@ -459,15 +507,13 @@ def main():
             model_menu.addAction(action)
 
     def _restore_model_selection():
-        settings = service.snapshot()
-        overlay.set_models(*model_list_for(settings))
-        overlay.set_target_language(settings["target_language"])
+        overlay.set_models(*service.model_list())
+        overlay.set_target_language(service.get("target_language"))
         _rebuild_model_menu()
         _rebuild_target_language_menu()
 
     def _switch_model(index):
-        settings = service.snapshot()
-        if settings.get("translation_backend", USER_DEFAULTS["translation_backend"]) == LOCAL_BACKEND:
+        if service.get("translation_backend", USER_DEFAULTS["translation_backend"]) == LOCAL_BACKEND:
             _restore_model_selection()
             return
         _commit({"active_model": index}, restore=_restore_model_selection)
@@ -488,7 +534,7 @@ def main():
         _lang_actions.clear()
         model = service.active_model()
         current = target_language_selection(
-            service.snapshot().get("target_language", DEFAULT_TARGET_LANGUAGE), model,
+            service.get("target_language", DEFAULT_TARGET_LANGUAGE), model,
         )
         for code, name in target_languages_for_model(model):
             action = QAction(f"{code} - {name}", lang_menu, checkable=True)
@@ -501,7 +547,7 @@ def main():
     lang_menu.aboutToShow.connect(_rebuild_target_language_menu)
 
     def _restore_target_language():
-        overlay.set_target_language(service.snapshot()["target_language"])
+        overlay.set_target_language(service.get("target_language"))
         _rebuild_target_language_menu()
 
     def _switch_target_language(code):
@@ -532,9 +578,8 @@ def main():
         _asr_lang_actions[code] = action
 
     def _sync_asr_language_controls(*_):
-        settings = service.snapshot()
-        model = (settings.get(CRISPASR_SETTINGS) or {}).get("asr_model")
-        code = source_language_selection(settings.get("asr_language", DEFAULT_SOURCE_LANGUAGE), model)
+        model = (service.get(CRISPASR_SETTINGS) or {}).get("asr_model")
+        code = source_language_selection(service.get("asr_language", DEFAULT_SOURCE_LANGUAGE), model)
         overlay.set_source_language(code, model)
         allowed = dict(source_languages_for_model(model))
         for lang, action in _asr_lang_actions.items():
@@ -588,7 +633,10 @@ def main():
     def on_restart():
         if shutting_down:
             return
-        managed = bool(os.environ.get(LAUNCHED_ENV))
+        if managed and not flush_settings():
+            restart_pending[0] = True
+            return
+        restart_pending[0] = False
         if not managed:
             try:
                 restart_after_exit()
@@ -598,6 +646,11 @@ def main():
                 return
         shutdown(RESTART_EXIT_CODE if managed else 0)
 
+    def retry_settings_sync():
+        if flush_settings() and restart_pending[0]:
+            on_restart()
+
+    retry_timer.timeout.connect(retry_settings_sync)
     service.restart_requested.connect(on_restart)
     quit_action.triggered.connect(on_quit)
     menu.addAction(quit_action)

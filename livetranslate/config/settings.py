@@ -2,6 +2,7 @@
 
 import json
 import logging
+import time
 from copy import deepcopy
 
 from livetranslate.paths import SETTINGS_FILE
@@ -12,12 +13,13 @@ log = logging.getLogger("LiveTranslate.Settings")
 
 def _load_saved_settings(path=None) -> dict | None:
     path = SETTINGS_FILE if path is None else path
+    started = time.perf_counter()
     try:
         if path.exists():
             data = json.loads(path.read_text(encoding="utf-8-sig"))
             if not isinstance(data, dict):
                 raise ValueError("Settings must be a JSON object")
-            log.info(f"Loaded saved settings from {path}")
+            log.info("Loaded saved settings from %s (%.2f ms)", path, (time.perf_counter() - started) * 1000)
             return data
     except Exception as e:
         log.warning(f"Failed to load settings: {e}")

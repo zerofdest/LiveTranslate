@@ -62,15 +62,28 @@ class ConsoleRelay:
         self.token = secrets.token_hex(32)
         self._stopped = threading.Event()
         self._worker = None
+        self._control = None
+        self._write_lock = threading.Lock()
 
     def environment(self):
         return {ENV_PORT: str(self.listener.getsockname()[1]), ENV_TOKEN: self.token}
 
     def start(self, control):
-        self._worker = threading.Thread(target=self._run, args=(control,), daemon=True)
+        self._control = control
+        self._worker = threading.Thread(target=self._run, daemon=True)
         self._worker.start()
 
-    def _run(self, control):
+    def write(self, message):
+        with self._write_lock:
+            if self._control is not None:
+                try:
+                    self._control.sendall(_encode(message))
+                    return
+                except OSError:
+                    self._control = None
+            print(message, flush=True)
+
+    def _run(self):
         while not self._stopped.is_set():
             try:
                 conn, _ = self.listener.accept()
@@ -92,7 +105,7 @@ class ConsoleRelay:
                     if (not isinstance(token, str) or not isinstance(message, str)
                             or not secrets.compare_digest(token, self.token)):
                         continue
-                    control.sendall(_encode(message))
+                    self.write(message)
                     conn.sendall(b"1")
             except (OSError, ValueError, UnicodeError, TypeError):
                 continue
@@ -102,3 +115,5 @@ class ConsoleRelay:
         self.listener.close()
         if self._worker is not None:
             self._worker.join()
+        with self._write_lock:
+            self._control = None

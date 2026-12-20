@@ -51,6 +51,8 @@ def test_invalid_archive_checksum_preserves_existing_runtime(tmp_path):
 def test_local_backends_launch_and_route_requests_from_any_working_directory(tmp_path, monkeypatch):
     from pathlib import Path
     from livetranslate import launcher, paths
+    from livetranslate.config.snapshot import GatewaySettings
+    from livetranslate.config.defaults import PLAMO_PROFILE, HYMT_PROFILE
     from livetranslate.translation.local.catalog import PLAMO_MODEL, PLAMO_8B_MODEL, HYMT_18B_MODELS, HYMT_7B_MODELS
     from livetranslate.translation.local.config import LOCAL_BACKEND, HYMT_GATEWAY_PORT_ENV, local_model_config, server_command
 
@@ -86,7 +88,7 @@ def test_local_backends_launch_and_route_requests_from_any_working_directory(tmp
     # Hy-MT3 keeps its configured raw llama-server endpoint; only the GUI
     # receives the separately reserved translation gateway address.
     original = server_command(settings)
-    hymt_gateway = launcher._prepare_hymt_gateway(original)
+    hymt_gateway = launcher._prepare_hymt_gateway(original, GatewaySettings.from_settings(settings, HYMT_PROFILE))
     try:
         assert hymt_gateway.service.backend_port == 8765
         assert hymt_gateway.server_port != 8765
@@ -100,7 +102,7 @@ def test_local_backends_launch_and_route_requests_from_any_working_directory(tmp
 
     # PLaMo's public gateway and private llama-server must never share a port.
     settings[LOCAL_BACKEND].update(model=PLAMO_MODEL, port=0)
-    command, gateway = launcher._prepare_plamo_gateway(server_command(settings))
+    command, gateway = launcher._prepare_plamo_gateway(server_command(settings), GatewaySettings.from_settings(settings, PLAMO_PROFILE))
     try:
         assert command[command.index("--host") + 1] == "127.0.0.1"
         assert int(command[command.index("--port") + 1]) != gateway.server_port
@@ -129,13 +131,14 @@ def test_launcher_recovers_missing_index_and_clears_stale_history(tmp_path, monk
     monkeypatch.setattr(launcher, "SETTINGS_FILE", settings)
     monkeypatch.setattr(launcher, "GLOSSARY_INDEX_FILE", index)
     monkeypatch.setattr(launcher, "clear_history", lambda **kw: history.clear_history(history_path, **kw))
-    launcher._prepare_committed_local()
+    recovered = launcher._prepare_committed_local({LOCAL_BACKEND: local})
     new = json.loads(settings.read_text(encoding="utf-8"))[LOCAL_BACKEND]
+    assert recovered[LOCAL_BACKEND] == new
     assert new["glossary_revision"] != local["glossary_revision"]
     assert glossary.GlossaryIndex.load(index, new["glossary_revision"]).match("a") == [{"source": "a", "target": "b"}]
-    assert history_path.read_text(encoding="utf-8") == "3\n"
+    assert history_path.read_text(encoding="utf-8") == ""
     with patch.object(glossary.GlossaryIndex, "compile", side_effect=AssertionError("unexpected recompile")):
-        launcher._prepare_committed_local()
+        launcher._prepare_committed_local(recovered)
     assert json.loads(settings.read_text(encoding="utf-8"))[LOCAL_BACKEND] == new
 
     # The launcher also initializes history for Hy-MT3, using the committed count.
@@ -143,19 +146,24 @@ def test_launcher_recovers_missing_index_and_clears_stale_history(tmp_path, monk
     new.update(model=HYMT_18B_MODELS[0], context_turns=6)
     settings.write_text(json.dumps({LOCAL_BACKEND: new}), encoding="utf-8")
     history_path.write_text("3\nprivate\n", encoding="utf-8")
-    launcher._prepare_committed_local()
-    assert history_path.read_text(encoding="utf-8") == "6\n"
+    launcher._prepare_committed_local({LOCAL_BACKEND: new})
+    assert history_path.read_text(encoding="utf-8") == ""
 
 
-def test_hymt_gateway_lifecycle_is_managed_across_restart(monkeypatch):
+def test_hymt_gateway_lifecycle_is_managed_across_restart(monkeypatch, tmp_path):
     from livetranslate import launcher
+    from livetranslate.config.ipc import request, PORT_ENV, TOKEN_ENV
     from livetranslate.translation.local.catalog import HYMT_18B_MODELS
-    from livetranslate.translation.local.config import LOCAL_BACKEND, HYMT_GATEWAY_PORT_ENV, server_command
+    from livetranslate.translation.local.config import LOCAL_BACKEND, HYMT_GATEWAY_PORT_ENV
+    import json
 
-    command = server_command({"translation_backend": LOCAL_BACKEND,
-                              LOCAL_BACKEND: {"model": HYMT_18B_MODELS[0], "port": 8765}})
-    monkeypatch.setattr(launcher, "_saved_command", lambda: command)
-    monkeypatch.setattr(launcher, "_prepare_committed_local", Mock())
+    saved = {"translation_backend": LOCAL_BACKEND, LOCAL_BACKEND: {
+        "model": HYMT_18B_MODELS[0], "port": 8765, "context_turns": 2}}
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps(saved))
+    monkeypatch.setattr(launcher, "SETTINGS_FILE", path)
+    loader = Mock(wraps=launcher._load_saved_settings)
+    monkeypatch.setattr(launcher, "_load_saved_settings", loader)
     monkeypatch.setattr(launcher, "clear_history", Mock())
     monkeypatch.setattr(launcher.shutil, "which", lambda _: None)
     real_prepare = launcher._prepare_hymt_gateway
@@ -167,17 +175,75 @@ def test_hymt_gateway_lifecycle_is_managed_across_restart(monkeypatch):
         return server
 
     monkeypatch.setattr(launcher, "_prepare_hymt_gateway", prepare)
-    apps = []
-    for result in (launcher.RESTART_EXIT_CODE, 0):
+    boots = []
+
+    def spawn(*args, **kwargs):
+        env = kwargs["env"]
+        def call(action, **fields):
+            return request(env[PORT_ENV], env[TOKEN_ENV], action, **fields)
+        boot = call("bootstrap")
+        boots.append(boot["saved"])
+        gateway = gateways[-1]
+        assert gateway.server_port == int(env[HYMT_GATEWAY_PORT_ENV])
         app = Mock()
-        app.wait.return_value = result
-        app.poll.return_value = result
-        apps.append(app)
-    spawn = Mock(side_effect=apps)
+        if len(boots) == 1:
+            # Prove restart and runtime updates don't reread the file.
+            path.unlink()
+            hot = {**saved, "timeout": 7, LOCAL_BACKEND: {**saved[LOCAL_BACKEND], "context_turns": 0}}
+            assert call("commit", saved=hot, restart=False, revision=1)["revision"] == 1
+            assert gateway.service._settings.get().context_turns == 0
+            assert gateway.service._settings.get().timeout == 7
+            # Repeated ACK after a lost reply is idempotent.
+            assert call("commit", saved=hot, restart=False, revision=1)["revision"] == 1
+            next_saved = {**hot, LOCAL_BACKEND: {**hot[LOCAL_BACKEND], "port": 8766, "context_turns": 5}}
+            call("commit", saved=next_saved, restart=True, revision=2)
+            assert gateway.service._settings.get().context_turns == 0
+            app.wait.return_value = launcher.RESTART_EXIT_CODE
+        else:
+            assert boot["saved"][LOCAL_BACKEND]["port"] == 8766
+            assert gateway.service._settings.get().context_turns == 5
+            app.wait.return_value = 0
+        return app
+
     monkeypatch.setattr(launcher.subprocess, "Popen", spawn)
     assert launcher._launch(None) == 0
-    assert len(gateways) == len(spawn.call_args_list) == 2
-    for server, invocation in zip(gateways, spawn.call_args_list):
-        assert int(invocation.kwargs["env"][HYMT_GATEWAY_PORT_ENV]) == server.server_port
-        assert server.service.backend_port == 8765
-        assert server.socket.fileno() == -1
+    loader.assert_called_once_with(path)
+    assert len(gateways) == len(boots) == 2
+    assert all(server.socket.fileno() == -1 for server in gateways)
+
+
+def test_terminal_handoff_reads_once_and_authenticates_bootstrap(tmp_path, monkeypatch):
+    from livetranslate import launcher
+    from livetranslate.config.ipc import request
+    from livetranslate.translation.local.config import LOCAL_BACKEND
+    from threading import Thread
+    import json
+
+    path = tmp_path / "settings.json"
+    saved = {"translation_backend": LOCAL_BACKEND, LOCAL_BACKEND: {"context_turns": 4}}
+    path.write_text(json.dumps(saved))
+    monkeypatch.setattr(launcher, "SETTINGS_FILE", path)
+    loader = Mock(wraps=launcher._load_saved_settings)
+    monkeypatch.setattr(launcher, "_load_saved_settings", loader)
+    monkeypatch.setattr(launcher.shutil, "which", lambda _: "wt.exe")
+    results = []
+
+    def terminal_call(argv):
+        port = int(argv[argv.index("--bootstrap-port") + 1])
+        token = argv[argv.index("--bootstrap-token") + 1]
+        path.unlink()
+        def child():
+            with pytest.raises(OSError):
+                request(port, "wrong-token", "bootstrap")
+            results.append(request(port, token, "bootstrap")["saved"])
+        worker = Thread(target=child)
+        worker.start()
+        threads.append(worker)
+        return 0
+
+    threads = []
+    monkeypatch.setattr(launcher.subprocess, "call", terminal_call)
+    assert launcher._launch(None) == 0
+    threads[0].join(5)
+    assert results == [saved]
+    loader.assert_called_once_with(path)

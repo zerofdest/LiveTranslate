@@ -1,5 +1,6 @@
 """Commit/cancel/restart behavior through real settings panels and service."""
 from copy import deepcopy
+from contextlib import nullcontext
 import json
 import logging
 from unittest.mock import Mock
@@ -49,7 +50,9 @@ def test_model_and_language_fallback_commit_in_one_write(service):
     assert saved["target_language"] == DEFAULT_TARGET_LANGUAGE
     assert svc.snapshot() == saved
     assert [event[0] for event in events] == ["commit", "model", "runtime"]
-    assert events[0][1] == events[2][1] == saved
+    assert events[0][1] == saved
+    assert events[2][1]["target_language"] == saved["target_language"]
+    assert "models" not in events[2][1]  # runtime receives only relevant fields
     assert svc.commit_changes({"active_model": 1})
     writes.assert_called_once()
     assert len(events) == 3
@@ -304,6 +307,18 @@ def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkey
                                "active_model": 0, "target_language": "fa", "ui_lang": "en",
                                "asr_language": "en", CRISPASR_SETTINGS: {
                                    "asr_model": "haas-ja-v1.0" if haas else "cohere-transcribe-2"}}))
+    coordinator = None
+    channel = nullcontext()
+    if haas:
+        from livetranslate.launcher import SettingsCoordinator, LAUNCHED_ENV
+        from livetranslate.config.ipc import SettingsChannel
+        coordinator = SettingsCoordinator({"saved": json.loads(path.read_text()), "exists": True})
+        channel = SettingsChannel(coordinator.dispatch)
+        monkeypatch.setenv(LAUNCHED_ENV, "1")
+        for key, value in channel.environment().items():
+            monkeypatch.setenv(key, value)
+        monkeypatch.setattr(gui, "_load_saved_settings",
+                            Mock(side_effect=AssertionError("managed GUI must not read settings")))
     monkeypatch.setattr(gui, "SETTINGS_FILE", path)
     monkeypatch.setattr(store, "SETTINGS_FILE", path)
     monkeypatch.setattr(gui, "initialize_layout", Mock())
@@ -336,7 +351,8 @@ def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkey
     retained_menus = []
 
     def exercise():
-        QTest.qWait(150)
+        QTest.qWait(700)
+        assert writes.call_count == 0
         panel = widgets["ControlPanel"]
         overlay = widgets["SubtitleOverlay"]
         subtitle = widgets["SubtitleWindow"]
@@ -387,13 +403,17 @@ def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkey
         assert handle._target_lang.currentData() == "ja"
         assert service.snapshot() == before == json.loads(path.read_text())
         asr.assert_called_once()
+        if coordinator is not None:
+            assert coordinator.bootstrap["saved"] == json.loads(path.read_text())
+            assert coordinator.revision == service.revision
         return 0
 
     monkeypatch.setattr(qt, "exec", exercise)
     try:
-        with pytest.raises(SystemExit) as result:
-            gui.main()
-        assert result.value.code == 0
+        with channel:
+            with pytest.raises(SystemExit) as result:
+                gui.main()
+            assert result.value.code == 0
     finally:
         for menu in retained_menus:
             for action in menu.actions():
@@ -544,3 +564,19 @@ def test_runtime_confirmation_downloads_rechecks_and_cancels(qt, tmp_path, monke
         widget.cancel_confirmation()
         widget.deleteLater()
         qt.processEvents()
+
+
+def test_confirm_without_edits_never_persists_or_notifies(transaction):
+    panel, restart, runtime, path = transaction()
+    service = panel.settings_service
+    committed, persisted = Mock(), Mock()
+    service.committed.connect(committed)
+    service.persisted_changed.connect(persisted)
+    original = path.read_bytes()
+    panel._confirm_settings()
+    assert path.read_bytes() == original
+    assert service.revision == 0
+    committed.assert_not_called()
+    persisted.assert_not_called()
+    runtime.assert_not_called()
+    restart.assert_not_called()

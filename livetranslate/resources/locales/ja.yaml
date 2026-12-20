@@ -304,3 +304,5 @@ glossary_open_unsafe: "実行ファイル、スクリプト、ショートカッ
 glossary_open_no_association: "ファイルを開けませんでした。ファイルの関連付けを確認してください。\n{path}"
 export_replace_confirm: "既存のファイルを置き換えますか？\n{path}"
 crispasr_invalid_thresholds: "neg_threshold は vad_threshold 以下にしてください。"
+
+settings_sync_pending: "設定は保存されましたが、ランチャーとの同期が保留されています。自動的に再試行します。"

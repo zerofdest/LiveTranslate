@@ -71,13 +71,14 @@ class ControlPanel(QWidget):
         self._reload_draft = False
         self._reset_positions_pending = False
         self._glossary_update_pending = False
-        self._draft_settings = self.settings_service.snapshot()
+        if not self.settings_service.initialized:
+            self.settings_service.initialize_effective()
+        self._draft_settings = self.settings_service.create_draft()
         layout = QVBoxLayout(self)
         self._tabs = self._build_tabs()
         layout.addWidget(self._tabs)
         self._collect_draft_settings()
         self._draft_baseline = deepcopy(self._draft_settings)
-        self.settings_service.initialize_effective(self._draft_settings)
         self.settings_service.committed.connect(self._on_service_commit)
         self.settings_service.glossary_warning.connect(self._show_glossary_warning)
 
@@ -112,15 +113,13 @@ class ControlPanel(QWidget):
         self._subtitle_widget._debounce_timer.stop()
         self._confirm_button.setEnabled(True)
         self._tabs.setEnabled(True)
-        self._draft_settings = self.settings_service.snapshot()
-        self._draft_baseline = self.settings_service.snapshot()
         self._reload_draft = True
 
     def _reload_settings_controls(self):
         old = self._tabs
         current_tab = old.currentIndex()
         old.hide()
-        self._draft_settings = self.settings_service.snapshot()
+        self._draft_settings = self.settings_service.create_draft()
         self._tabs = self._build_tabs()
         self.layout().replaceWidget(old, self._tabs)
         old.setParent(None)
@@ -212,8 +211,10 @@ class ControlPanel(QWidget):
             self._audio_device.setCurrentIndex(0)
         elif saved_audio:
             idx = self._audio_device.findText(saved_audio)
-            if idx >= 0:
-                self._audio_device.setCurrentIndex(idx)
+            if idx < 0:
+                self._audio_device.addItem(saved_audio)
+                idx = self._audio_device.count() - 1
+            self._audio_device.setCurrentIndex(idx)
         else:
             self._audio_device.setCurrentIndex(1)  # system default
         asr_layout.addWidget(QLabel(t("label_audio")), 1, 0)
@@ -235,8 +236,10 @@ class ControlPanel(QWidget):
                 self._mic_device.setCurrentIndex(1)
             else:
                 idx = self._mic_device.findText(saved_mic)
-                if idx >= 0:
-                    self._mic_device.setCurrentIndex(idx)
+                if idx < 0:
+                    self._mic_device.addItem(saved_mic)
+                    idx = self._mic_device.count() - 1
+                self._mic_device.setCurrentIndex(idx)
         asr_layout.addWidget(QLabel(t("label_mic")), 2, 0)
         asr_layout.addWidget(self._mic_device, 2, 1)
 

@@ -330,3 +330,5 @@ glossary_open_unsafe: "Executable, script and shortcut files cannot be opened as
 glossary_open_no_association: "No application could open this file. Check the system file association.\n{path}"
 export_replace_confirm: "Replace the existing file?\n{path}"
 crispasr_invalid_thresholds: "neg_threshold must not exceed vad_threshold."
+
+settings_sync_pending: "Settings were saved, but synchronization with the Launcher is pending. Retrying automatically."

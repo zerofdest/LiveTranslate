@@ -119,7 +119,7 @@ class LocalTranslationSettings(RuntimeConfirmation, LocalSettingsHelpers, QGroup
             layout, "local_model_path", settings.get("model_path") or str(DEFAULT_MODEL_DIR),
             DEFAULT_MODEL_DIR, "local_download", self._download_model,
         )
-        self._set_light(self._model_light, "red", t("local_model_missing").format(filename=self._model))
+        self._set_light(self._model_light, "gray", t("local_check_on_focus_out"))
         self._model_edit.textChanged.connect(self._check_model)
 
         basic = QFormLayout()

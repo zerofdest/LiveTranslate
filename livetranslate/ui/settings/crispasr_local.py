@@ -52,7 +52,10 @@ class CrispASRLocalSettings(RuntimeConfirmation, LocalSettingsHelpers, QWidget):
                              (self._vad_combo, self._vad_edit)):
             combo.currentIndexChanged.connect(self._check_models)
             field.textChanged.connect(self._check_models)
-        self._check_models()
+        # Startup model existence checks belong to the inference worker.
+        # A hidden panel probes its selected models only when shown/confirmed.
+        for light in (self._model_light, self._vad_light):
+            self._set_light(light, "gray", t("local_check_on_focus_out"))
 
         # One set of widgets for all models; switching models only checks assets.
         parameters = shared_asr_parameters(settings)

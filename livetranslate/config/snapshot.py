@@ -1,0 +1,68 @@
+"""Small immutable runtime settings, independent of persistence and Qt."""
+from dataclasses import dataclass, field
+from threading import Lock
+
+from livetranslate.config.defaults import (
+    API_TIMEOUT, LOCAL_TRANSLATION_DEFAULTS, PROMPT_DEFAULTS,
+)
+from livetranslate.translation.local.config import LOCAL_BACKEND
+from livetranslate.translation.history import MAX_CONTEXT_TURNS
+
+
+@dataclass(frozen=True, slots=True)
+class GatewaySettings:
+    prompt: str
+    timeout: int
+    glossary_enabled: bool
+    glossary_revision: str | None
+    context_turns: int
+    # Unrelated GUI commits must not replace the same runtime configuration.
+    revision: int = field(default=0, compare=False)
+
+    def __post_init__(self):
+        if not isinstance(self.prompt, str):
+            raise ValueError("Invalid gateway prompt")
+        if type(self.timeout) is not int or self.timeout <= 0:
+            raise ValueError("Invalid gateway timeout")
+        if type(self.context_turns) is not int or not 0 <= self.context_turns <= MAX_CONTEXT_TURNS:
+            raise ValueError("Invalid gateway context count")
+        if type(self.glossary_enabled) is not bool:
+            raise ValueError("Invalid gateway glossary flag")
+        if self.glossary_revision is not None and not isinstance(self.glossary_revision, str):
+            raise ValueError("Invalid gateway glossary revision")
+        if type(self.revision) is not int or self.revision < 0:
+            raise ValueError("Invalid settings revision")
+
+    @classmethod
+    def from_settings(cls, settings, profile, revision=0):
+        local = settings.get(LOCAL_BACKEND) or {}
+        prompts = settings.get("translation_prompts") or {}
+        prompt = prompts.get(profile) if isinstance(prompts, dict) else None
+        return cls(
+            prompt=prompt if isinstance(prompt, str) else PROMPT_DEFAULTS[profile],
+            timeout=settings.get("timeout", API_TIMEOUT),
+            glossary_enabled=bool(local.get("glossary_enabled", LOCAL_TRANSLATION_DEFAULTS["glossary_enabled"])),
+            glossary_revision=local.get("glossary_revision"),
+            context_turns=local.get("context_turns", LOCAL_TRANSLATION_DEFAULTS["context_turns"]),
+            revision=revision,
+        )
+
+
+class GatewaySettingsSlot:
+    """One snapshot per entire HTTP request. No settings-file I/O on the translation path."""
+    def __init__(self, settings):
+        self._value = settings
+        self._lock = Lock()
+
+    def get(self):
+        with self._lock:
+            return self._value
+
+    def update(self, settings):
+        with self._lock:
+            if settings.revision < self._value.revision:
+                raise ValueError("Stale gateway settings revision")
+            if settings.revision == self._value.revision and settings != self._value:
+                raise ValueError("Conflicting gateway settings revision")
+            if settings != self._value or settings.revision != self._value.revision:
+                self._value = settings

@@ -1,8 +1,8 @@
 """Local Google-compatible PLaMo gateway and service."""
 
-from livetranslate.config.defaults import API_TIMEOUT, PROMPT_DEFAULTS, PLAMO_PROFILE, LOCAL_HOST
+from livetranslate.config.defaults import LOCAL_HOST
 
-from livetranslate.config.defaults import LOCAL_TRANSLATION_DEFAULTS
+from livetranslate.config.snapshot import GatewaySettings, GatewaySettingsSlot
 
 import json
 import logging
@@ -10,10 +10,9 @@ import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import count
-from pathlib import Path
 
 from livetranslate.paths import (
-    SETTINGS_FILE as SETTINGS_PATH, SOURCE_HISTORY_FILE as HISTORY_PATH,
+    SOURCE_HISTORY_FILE as HISTORY_PATH,
     GLOSSARY_INDEX_FILE,
 )
 from livetranslate.translation.plamo.prompt import (
@@ -168,22 +167,24 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class PlamoService:
-    def __init__(self, backend_port, model, *, settings_path=SETTINGS_PATH,
-                 history_path=HISTORY_PATH, glossary_output=GLOSSARY_INDEX_FILE):
+    def __init__(self, backend_port, model, *, settings: GatewaySettings,
+                 history_path=HISTORY_PATH, glossary_output=GLOSSARY_INDEX_FILE,
+                 console_writer=None):
         self.backend_port = backend_port
         self.model = model
-        self.settings_path = settings_path
+        self._settings = GatewaySettingsSlot(settings)
+        self.console_writer = console_writer or (lambda message: print(message, flush=True))
         self.history_path = history_path
         self.glossary_output = glossary_output
         self._request_ids = count(1)
         self._console_lock = threading.Lock()
 
     def _console(self, message):
-        # The gateway runs in the llama.cpp Terminal tab. Keep each diagnostic
+        # Keep each diagnostic
         # block together and flush it immediately, even when stdout is buffered.
         with self._console_lock:
             try:
-                print(message, flush=True)
+                self.console_writer(message)
             except (OSError, UnicodeError) as error:
                 log.warning("Could not write PLaMo console diagnostic: %s", error)
 
@@ -193,35 +194,24 @@ class PlamoService:
                            for name, value in zip(fields, counts))
         self._console(f"{label} {summary}")
 
-    def _prepared_glossary(self, local):
-        """Use only the committed revision of the shared persisted index."""
-        if not local.get("glossary_enabled", LOCAL_TRANSLATION_DEFAULTS["glossary_enabled"]):
+    def update_settings(self, settings: GatewaySettings):
+        self._settings.update(settings)
+
+    def _prepared_glossary(self, settings):
+        if not settings.glossary_enabled:
             return EMPTY_INDEX
-        return get_glossary_index(self.glossary_output, local.get("glossary_revision"))
+        return get_glossary_index(self.glossary_output, settings.glossary_revision)
 
     def translate(self, text, source_lang, target_lang):
-        # Settings are committed locally, never accepted from a Google request.
-        try:
-            settings = json.loads(Path(self.settings_path).read_text(encoding="utf-8-sig"))
-            if not isinstance(settings, dict):
-                raise ValueError("PLaMo settings must be a JSON object")
-        except (OSError, ValueError) as error:
-            log.error("Could not read PLaMo settings: %s", error)
-            settings = {}
-        # PLaMo accepts a context description, not a language-instruction template.
-        # Read it from the committed settings on every request and keep it literal.
-        prompts = settings.get("translation_prompts")
-        prompt = prompts.get(PLAMO_PROFILE, PROMPT_DEFAULTS[PLAMO_PROFILE]) if isinstance(prompts, dict) else PROMPT_DEFAULTS[PLAMO_PROFILE]
-        if not isinstance(prompt, str):
-            log.warning("Ignoring invalid PLaMo context description")
-            prompt = PROMPT_DEFAULTS[PLAMO_PROFILE]
-        local = settings.get("llama_cpp_local") or {}
-        glossary = self._prepared_glossary(local).match(sanitize(text))
+        # Capture once: retries and prompt construction use one committed revision.
+        settings = self._settings.get()
+        glossary = self._prepared_glossary(settings).match(sanitize(text))
         pfml = build_pfml3_prompt(
-            text, target_lang, source_lang=source_lang, prompt=prompt,
-            source_history=read_source_history(text, self.history_path), glossary=glossary,
+            text, target_lang, source_lang=source_lang, prompt=settings.prompt,
+            source_history=read_source_history(text, settings.context_turns, self.history_path),
+            glossary=glossary,
         )
-        timeout = max(1, float(settings.get("timeout", API_TIMEOUT)))
+        timeout = settings.timeout
         usage = {"prompt_tokens": 0, "completion_tokens": 0}
         request_label = f"[PLaMo #{next(self._request_ids)}]"
         attempt_counts = []

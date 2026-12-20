@@ -373,6 +373,7 @@ def test_hot_settings_keep_model_and_source_change_restarts_session():
     app._config = {"audio": {"sample_rate": 16000}, "asr": {"language": "ja"}}
     app._asr_lock = threading.RLock()
     engine = app._asr = CrispASREngine(ASRSettings.from_settings({}, "ja"), Mock(), Mock())
+    app._asr_config_key = ({}, "ja")
     app._asr_generation = 7
     app._audio = Mock(source_revision=1)
     app._crispasr_audio_revision = 1

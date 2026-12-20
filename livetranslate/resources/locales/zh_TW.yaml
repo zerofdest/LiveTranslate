@@ -330,3 +330,5 @@ glossary_open_unsafe: "無法將執行檔、指令碼或捷徑當作詞彙表開
 glossary_open_no_association: "無法透過系統應用程式開啟此檔案。請檢查檔案關聯。\n{path}"
 export_replace_confirm: "取代現有檔案？\n{path}"
 crispasr_invalid_thresholds: "neg_threshold 不可大於 vad_threshold。"
+
+settings_sync_pending: "設定已儲存，但尚未同步至啟動器。程式將自動重試。"

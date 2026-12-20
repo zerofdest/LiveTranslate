@@ -235,7 +235,7 @@ class Translator:
 
     def record_source(self, text):
         """Record once per FIFO segment; both local gateways read independently."""
-        return record_source(text, self._context_turns)
+        return record_source(text)
 
     def clear_history(self):
         self._history.clear()

@@ -43,6 +43,7 @@ class LiveTranslateApp:
             chunk_duration=config["audio"]["chunk_duration"],
         )
         self._asr = None
+        self._asr_config_key = None
         self._asr_lock = threading.RLock()
         self._asr_generation = 0
         self._accept_asr_results = False
@@ -143,11 +144,17 @@ class LiveTranslateApp:
                 raise ValueError("CrispASR requires audio.sample_rate to be 16000")
             local_settings = settings.get(CRISPASR_SETTINGS) or {}
             source_language = settings.get("asr_language", asr_config.get("language", DEFAULT_SOURCE_LANGUAGE))
-            native_settings = ASRSettings.from_settings(local_settings, source_language)
+            config_key = (local_settings, source_language)
+            if self._asr is not None and self._asr_config_key == config_key:
+                native_settings = self._asr.settings
+            else:
+                native_settings = ASRSettings.from_settings(local_settings, source_language)
             with self._asr_lock:
                 previous = self._asr
                 if previous is not None and previous.settings.model_key == native_settings.model_key:
-                    previous.update_runtime_settings(native_settings)
+                    if previous.settings != native_settings:
+                        previous.update_runtime_settings(native_settings)
+                    self._asr_config_key = config_key
                     if self._crispasr_audio_revision != self._audio.source_revision:
                         self._start_crispasr_session()
                     return
@@ -155,6 +162,7 @@ class LiveTranslateApp:
                 self._asr = CrispASREngine(
                     native_settings, self._on_crispasr_result, self._on_crispasr_connection,
                 )
+                self._asr_config_key = config_key
                 self._asr_generation += 1
                 self._crispasr_audio_revision = None
                 if previous is not None:
@@ -207,7 +215,7 @@ class LiveTranslateApp:
         )
         if self._overlay:
             self._overlay.set_target_model(model_config)
-        settings = self._settings_service.snapshot() if self._settings_service else self._config["translation"]
+        settings = self._settings_service.select("target_language", "translation_prompts", "timeout") if self._settings_service else self._config["translation"]
         selected = target_language_selection(settings.get("target_language", self._target_language), model_config)
         profile = model_config.get("prompt_profile", OPENAI_PROFILE)
         prompt = translation_prompts(settings)[profile]
@@ -235,7 +243,7 @@ class LiveTranslateApp:
         translator.set_context_turns(context_turns)
         with self._translation_lock:
             if translator.uses_shared_source_history and not self._translator.uses_shared_source_history:
-                clear_history(context_turns=context_turns)
+                clear_history()
             self._target_language = selected
             self._translator = translator
         self._input_price = model_config.get("input_price", API_MODEL_DEFAULTS["input_price"])

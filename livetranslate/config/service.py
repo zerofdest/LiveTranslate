@@ -64,6 +64,7 @@ class SettingsService(QObject):
     """Own the effective committed snapshot. All calls are on the GUI thread
     (or in the launcher before GUI startup); readers receive independent copies.
     """
+    persisted_changed = pyqtSignal(dict, bool, int)  # saved snapshot, restart, revision
     committed = pyqtSignal(dict, dict, str)  # previous, current, origin
     settings_changed = pyqtSignal(dict)
     models_list_changed = pyqtSignal(list, int)
@@ -80,6 +81,7 @@ class SettingsService(QObject):
         self._persisted = deepcopy(self._settings)
         self._startup_ui_lang = get_lang()
         self._started = False
+        self._revision = 0
         self._publishing = False
         self._initial_published = False
         if config is not None:
@@ -100,10 +102,33 @@ class SettingsService(QObject):
                 self._settings["translation_backend"] = USER_DEFAULTS["translation_backend"]
             self._settings["translation_prompts"] = translation_prompts(self._settings)
             self._normalize(self._settings)
-        self._startup_server_command = server_command(self._settings) if config is not None else None
+
+    @property
+    def revision(self):
+        return self._revision
+
+    @property
+    def initialized(self):
+        return self._started
 
     def snapshot(self):
+        """Mutable full copy for draft/edit transactions only."""
         return deepcopy(self._settings)
+
+    create_draft = snapshot
+
+    def get(self, key, default=None):
+        """Read only the requested field, protecting nested mutable values."""
+        return deepcopy(self._settings.get(key, default))
+
+    def select(self, *keys):
+        return {key: self.get(key) for key in keys if key in self._settings}
+
+    def model_list(self):
+        return model_list_for(self._settings)
+
+    def persisted_snapshot(self):
+        return deepcopy(self._persisted)
 
     def active_model(self):
         return active_model_for(self._settings)
@@ -142,6 +167,9 @@ class SettingsService(QObject):
         for key in ("overlay_w", "overlay_h", "timeout"):
             if key in proposed and (type(proposed[key]) is not int or proposed[key] <= 0):
                 raise ValueError(f"Invalid {key}")
+        local = proposed.get(LOCAL_BACKEND) or {}
+        if "context_turns" in local and (type(local["context_turns"]) is not int or not 0 <= local["context_turns"] <= 20):
+            raise ValueError("Invalid local context count")
         subtitle = proposed.get("subtitle_mode") or {}
         for key in ("enabled", "click_through"):
             if key in subtitle and type(subtitle[key]) is not bool:
@@ -153,14 +181,15 @@ class SettingsService(QObject):
             if proposed.get(key) is not None and type(proposed[key]) is not int:
                 raise ValueError(f"Invalid {key}")
 
-    def initialize_effective(self, settings):
-        """Resolve startup-only UI/device defaults without writing user edits."""
+    def initialize_effective(self, settings=None):
+        """Resolve effective runtime defaults without writing user edits."""
         if self._started:
             raise RuntimeError("Settings already initialized")
-        proposed = deepcopy(settings)
+        from livetranslate.config.normalize import startup_values
+        proposed = startup_values(self._settings) if settings is None else deepcopy(settings)
         self._normalize(proposed)
         self._settings = proposed
-        self._startup_key = (self._startup_server_command, asr_restart_key(proposed), self._startup_ui_lang)
+        self._startup_key = (server_command(proposed), asr_restart_key(proposed), self._startup_ui_lang)
         self._started = True
 
     def _restart_key(self, settings):
@@ -213,12 +242,18 @@ class SettingsService(QObject):
             log.warning("Invalid settings transaction: %s", error)
             return CommitResult(False)
 
+        # A displayed draft may include resolved defaults, but Confirm without
+        # edits does not persist them or trigger an IPC update.
+        if proposed == previous and not force_write and not force_glossary and not compile_glossary:
+            if restart:
+                self.restart_requested.emit()
+            return CommitResult(True, restart)
         glossary_error = None
         try:
             if prepare_glossary or force_glossary:
                 local.pop("host", None)
                 glossary_error = prepare_glossary_settings(local, previous_local, output=output, force=force_glossary)
-            if proposed == previous and not force_write and not (origin == "panel" and self._persisted != proposed):
+            if proposed == previous and not force_write:
                 if restart:
                     self.restart_requested.emit()
                 return CommitResult(True, restart, glossary_error)
@@ -235,6 +270,8 @@ class SettingsService(QObject):
 
         self._settings = proposed
         self._persisted = deepcopy(proposed)
+        self._revision += 1
+        self.persisted_changed.emit(self.persisted_snapshot(), restart, self._revision)
         if proposed != previous:
             self._publish(previous, proposed, origin, restart)
         if glossary_error:
@@ -260,6 +297,6 @@ class SettingsService(QObject):
                         != (current.get("translation_prompts") or {}).get(profile)):
                     self.model_changed.emit(active)
             if initial or any(previous.get(key) != current.get(key) for key in _RUNTIME_KEYS):
-                self.settings_changed.emit(deepcopy(current))
+                self.settings_changed.emit({key: deepcopy(current[key]) for key in _RUNTIME_KEYS if key in current})
         finally:
             self._publishing = False
