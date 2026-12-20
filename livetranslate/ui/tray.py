@@ -2,6 +2,7 @@
 
 from collections import deque
 
+from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QObject, Qt, QTimer, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QAction, QGuiApplication
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
@@ -19,31 +20,55 @@ class WindowVisibilityAction(QAction):
         window.installEventFilter(self)
         menu.aboutToShow.connect(self.sync)
 
+    def detach(self):
+        """Remove the filter while both the menu and its window are alive."""
+        if sip.isdeleted(self):
+            return
+        window, self._window = self._window, None
+        if window is not None and not sip.isdeleted(window):
+            window.removeEventFilter(self)
+
+    def _live_window(self):
+        if sip.isdeleted(self):
+            return None
+        window = self._window
+        return window if window is not None and not sip.isdeleted(window) else None
+
     def sync(self):
         # A minimized window is still open, just not on screen.
-        self.setChecked(self._window.isVisible())
+        window = self._live_window()
+        if window is not None:
+            self.setChecked(window.isVisible())
 
     def eventFilter(self, watched, event):
-        if watched is self._window and event.type() in (
+        # A late Hide event must not touch an action whose C++ owner is gone.
+        if sip.isdeleted(self):
+            return False
+        if watched is self._live_window() and event.type() in (
             QEvent.Type.Show, QEvent.Type.Hide
         ) and not event.spontaneous():
             self.sync()
-        return super().eventFilter(watched, event)
+        return False
 
     def _set_visible(self, visible):
+        window = self._live_window()
+        if window is None:
+            return
         if visible:
-            if self._window.isMinimized():
-                self._window.showNormal()
+            if window.isMinimized():
+                window.showNormal()
             else:
-                self._window.show()
-            self._window.raise_()
+                window.show()
+            window.raise_()
         else:
-            self._window.hide()
+            window.hide()
         self.sync()
 
     def toggle_window(self):
         """Also support toggling from another UI control."""
-        self._set_visible(not self._window.isVisible())
+        window = self._live_window()
+        if window is not None:
+            self._set_visible(not window.isVisible())
 
 
 class SilentTrayNotifications(QObject):

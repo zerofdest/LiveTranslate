@@ -348,7 +348,7 @@ def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkey
     monkeypatch.setattr(store, "atomic_text", writes)
     old_handlers = list(logging.getLogger().handlers)
     old_lang = get_lang()
-    retained_menus = []
+    retained_actions = []
 
     def exercise():
         QTest.qWait(700)
@@ -357,7 +357,8 @@ def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkey
         overlay = widgets["SubtitleOverlay"]
         subtitle = widgets["SubtitleWindow"]
         menu = widgets["QSystemTrayIcon"].contextMenu()
-        retained_menus.append(menu)
+        retained_actions.extend(a for a in menu.actions()
+                                if isinstance(a, gui.WindowVisibilityAction))
         handle = overlay._handle
         service = panel.settings_service
         asr = controller.LiveTranslateApp._configure_crispasr
@@ -415,10 +416,11 @@ def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkey
                 gui.main()
             assert result.value.code == 0
     finally:
-        for menu in retained_menus:
-            for action in menu.actions():
-                if isinstance(action, gui.WindowVisibilityAction):
-                    action._window.removeEventFilter(action)
+        # Production teardown, not test cleanup, must detach the filters.
+        from PyQt6 import sip
+        assert all(sip.isdeleted(action) or action._window is None
+                   for action in retained_actions)
+        assert all(handler in old_handlers for handler in logging.getLogger().handlers)
         for name, widget in widgets.items():
             widget.blockSignals(True)
             if name == "QSystemTrayIcon":
@@ -431,6 +433,201 @@ def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkey
             if handler not in old_handlers:
                 logging.getLogger().removeHandler(handler)
         set_lang(old_lang)
+
+
+
+@pytest.mark.parametrize("change", ["translate", "asr", "asr_and_same_translate", "same_translate"])
+def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, change):
+    """Exercise Confirm from the asynchronous local validation callback,
+    including a visible Settings and Log window, and the real Qt exit code.
+    """
+    from PyQt6 import sip
+    from PyQt6.QtCore import QTimer
+    from livetranslate.config.ipc import SettingsChannel
+    from livetranslate.launcher import SettingsCoordinator, LAUNCHED_ENV, RESTART_EXIT_CODE
+    from livetranslate.translation.local.catalog import PLAMO_MODEL
+    from livetranslate.ui.settings.crispasr_local import CrispASRLocalSettings
+    from livetranslate.ui.settings.translation_local import LocalTranslationSettings
+    from livetranslate.ui.settings.runtime_validation import RuntimeProbe, RuntimeStatus
+
+    saved = {"translation_backend": LOCAL_BACKEND, "ui_lang": "en",
+             LOCAL_BACKEND: {"model": PLAMO_MODEL},
+             CRISPASR_SETTINGS: {"asr_model": "cohere-transcribe-2"}}
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps(saved))
+    coordinator = SettingsCoordinator({"saved": saved, "exists": True})
+    channel = SettingsChannel(coordinator.dispatch)
+    monkeypatch.setenv(LAUNCHED_ENV, "1")
+    for key, value in channel.environment().items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(gui, "_load_saved_settings",
+                        Mock(side_effect=AssertionError("managed GUI must not read settings")))
+    monkeypatch.setattr(store, "SETTINGS_FILE", path)
+    monkeypatch.setattr(gui, "initialize_layout", Mock())
+    monkeypatch.setattr(gui, "setup_logging", Mock())
+    monkeypatch.setattr(gui.signal, "signal", Mock())
+    monkeypatch.setattr(gui.SilentMessageBox, "warning", Mock())
+    monkeypatch.setattr(capture, "list_input_devices", lambda: [])
+    monkeypatch.setattr(capture, "list_output_devices", lambda: [])
+    monkeypatch.setattr(controller, "AudioCapture", Mock())
+    monkeypatch.setattr(controller, "TranscriptWriter", Mock())
+    monkeypatch.setattr(controller, "Translator", Mock())
+    monkeypatch.setattr(controller.LiveTranslateApp, "_configure_crispasr", Mock())
+    monkeypatch.setattr(controller.LiveTranslateApp, "start", Mock())
+    stop = Mock()
+    monkeypatch.setattr(controller.LiveTranslateApp, "stop", stop)
+    monkeypatch.setattr(gui, "QApplication", Mock(wraps=QApplication, return_value=qt))
+
+    # Replace only the native version/assets checks, retaining the asynchronous
+    # confirmation and its real panel/service/IPC transaction.
+    def probe_ok(probe):
+        probe.cancel()
+        generation = probe.generation
+        QTimer.singleShot(0, lambda: probe._on_result(RuntimeStatus(True, "green", "ready"))
+                          if probe.generation == generation else None)
+
+    monkeypatch.setattr(RuntimeProbe, "check", probe_ok)
+    for widget in (CrispASRLocalSettings, LocalTranslationSettings):
+        monkeypatch.setattr(widget, "_missing_model_targets", lambda self: ())
+
+    widgets = {}
+    for name in ("ControlPanel", "SubtitleOverlay", "SubtitleWindow", "QSystemTrayIcon", "LogWindow"):
+        factory = getattr(gui, name)
+
+        def build(*args, _name=name, _factory=factory, **kwargs):
+            obj = _factory(*args, **kwargs)
+            widgets[_name] = obj
+            return obj
+
+        monkeypatch.setattr(gui, name, build)
+
+    root = logging.getLogger()
+    old_handlers = list(root.handlers)
+    old_lang = get_lang()
+    actions, failures, menus = [], [], []
+    writes = Mock(wraps=store.atomic_text)
+    monkeypatch.setattr(store, "atomic_text", writes)
+
+    def exercise():
+        try:
+            panel = widgets["ControlPanel"]
+            menu = widgets["QSystemTrayIcon"].contextMenu()
+            menus.append(menu)
+            actions.extend(a for a in menu.actions() if isinstance(a, gui.WindowVisibilityAction))
+            assert len(actions) == 2
+            panel.show()
+            widgets["LogWindow"].show()
+            assert all(a.isChecked() for a in actions)
+            if change.startswith("asr"):
+                panel._crispasr_local._asr_combo.setCurrentText("haas-ja-v1.0")
+            if change != "asr":
+                panel._tabs.setCurrentWidget(panel._translation_tab)
+                combo = panel._local_translation._model_combo
+                if change == "translate":
+                    combo.setCurrentText(HYMT_18B_MODELS[0])
+                else:
+                    # Selecting the current item emits activated but not
+                    # currentTextChanged, just like a user reselecting it.
+                    combo.activated.emit(combo.currentIndex())
+            panel._confirm_button.click()
+            if change == "same_translate":
+                QTimer.singleShot(100, finish_noop)
+        except BaseException as error:
+            failures.append(error)
+            qt.exit(99)
+
+    def finish_noop():
+        try:
+            assert not widgets["ControlPanel"].isVisible()
+            writes.assert_not_called()
+            assert coordinator.revision == 0
+            quit_action = next(a for a in widgets["QSystemTrayIcon"].contextMenu().actions()
+                               if a.text() == t("quit"))
+            quit_action.trigger()
+        except BaseException as error:
+            failures.append(error)
+            qt.exit(99)
+
+    # The session QApplication is reused in pytest, but this is its actual
+    # event loop. A watchdog makes a missed restart fail instead of hanging.
+    driver = QTimer()
+    driver.setSingleShot(True)
+    driver.timeout.connect(exercise)
+    watchdog = QTimer()
+    watchdog.setSingleShot(True)
+    watchdog.timeout.connect(lambda: qt.exit(98))
+    driver.start(250)
+    watchdog.start(5000)
+    try:
+        with channel:
+            with pytest.raises(SystemExit) as result:
+                gui.main()
+        assert not failures, failures
+        restart = change != "same_translate"
+        assert result.value.code == (RESTART_EXIT_CODE if restart else 0)
+        stop.assert_called_once()
+        assert root.handlers == old_handlers
+        assert widgets["QSystemTrayIcon"].contextMenu() is None
+        assert not widgets["QSystemTrayIcon"].isVisible()
+        assert not widgets["ControlPanel"].isVisible()
+        assert not widgets["LogWindow"].isVisible()
+        assert all(a._window is None for a in actions)
+        # Force the original dangerous ownership order: the menu dies before
+        # its former watched window receives another Show/Hide event.
+        sip.delete(menus[0])
+        widgets["LogWindow"].show()
+        widgets["LogWindow"].hide()
+        if restart:
+            writes.assert_called_once()
+            committed = json.loads(path.read_text())
+            assert coordinator.restart and coordinator.bootstrap["saved"] == committed
+            assert committed[LOCAL_BACKEND]["model"] == (
+                HYMT_18B_MODELS[0] if change == "translate" else PLAMO_MODEL)
+            assert committed[CRISPASR_SETTINGS]["asr_model"] == (
+                "haas-ja-v1.0" if change.startswith("asr") else "cohere-transcribe-2")
+    finally:
+        driver.stop()
+        watchdog.stop()
+        for action in actions:
+            if not sip.isdeleted(action):
+                action.detach()
+        for name, widget in widgets.items():
+            widget.blockSignals(True)
+            if name == "QSystemTrayIcon":
+                widget.hide()
+            else:
+                if name == "SubtitleOverlay":
+                    widget._pos_save_timer.stop()
+                widget.close()
+        for handler in root.handlers[:]:
+            if handler not in old_handlers:
+                root.removeHandler(handler)
+                handler.close()
+        set_lang(old_lang)
+
+
+def test_deleted_log_window_cannot_break_other_logging_handlers(qt):
+    from PyQt6 import sip
+    from livetranslate.ui.log_window import LogWindow
+
+    window = LogWindow()
+    handler = window.get_handler()
+    logger = logging.Logger("test_shutdown_logging", logging.DEBUG)
+    following = Mock(spec=logging.Handler)
+    following.level = logging.DEBUG
+    logger.addHandler(handler)
+    logger.addHandler(following)
+    try:
+        logger.info("While the receiver is live")
+        assert "While the receiver is live" in window._text.toPlainText()
+        sip.delete(window)
+        logger.error("After window deletion")
+        handler.close()
+        logger.error("After handler closure")
+        assert following.handle.call_count == 3
+    finally:
+        logger.removeHandler(handler)
+        handler.close()
 
 
 @pytest.mark.parametrize("engine", ["crispasr", "llama"])

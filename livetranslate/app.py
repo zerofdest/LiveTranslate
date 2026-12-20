@@ -622,10 +622,9 @@ def main():
         if shutting_down:
             return
         shutting_down = True
-        try:
-            live_trans.stop()
-        finally:
-            app.exit(exit_code)
+        # Return from the current Settings/QProcess callback first. Cleanup
+        # runs once after exec() returns, before Qt destroys any GUI objects.
+        app.exit(exit_code)
 
     def on_quit():
         shutdown(0)
@@ -686,10 +685,14 @@ def main():
     def _initialize_and_start():
         # Load the committed runtime configuration before capture starts. The
         # launcher repeats this initialization when the GUI exits with 75.
-        _deferred_init()
-        on_start()
+        if not shutting_down:
+            _deferred_init()
+            on_start()
 
-    QTimer.singleShot(100, _initialize_and_start)
+    startup_timer = QTimer(app)
+    startup_timer.setSingleShot(True)
+    startup_timer.timeout.connect(_initialize_and_start)
+    startup_timer.start(100)
     signal.signal(signal.SIGINT, lambda *_: on_quit())
     timer = QTimer()
     timer.timeout.connect(lambda: None)
@@ -698,8 +701,25 @@ def main():
     try:
         exit_code = app.exec()
     finally:
-        if not shutting_down:
+        shutting_down = True
+        startup_timer.stop()
+        retry_timer.stop()
+        timer.stop()
+        # Stop routing logs to Qt before destroying windows. File and console
+        # logging stay active throughout pipeline drain and process teardown.
+        logging.getLogger().removeHandler(log_handler)
+        log_handler.close()
+        try:
             live_trans.stop()
+        finally:
+            # QAction belongs to the menu, not the watched top-level window.
+            # Detach explicitly before hiding windows or destroying the menu.
+            log_action.detach()
+            panel_action.detach()
+            panel.hide()
+            log_window.hide()
+            tray.hide()
+            tray.setContextMenu(None)
     sys.exit(exit_code)
 
 

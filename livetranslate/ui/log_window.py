@@ -1,4 +1,7 @@
 import logging
+import weakref
+
+from PyQt6 import sip
 from PyQt6.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -15,13 +18,31 @@ from livetranslate.i18n import t
 class QLogHandler(logging.Handler):
     """Logging handler that emits to a Qt signal."""
 
-    def __init__(self, signal):
+    def __init__(self, window):
         super().__init__()
-        self._signal = signal
+        self._window_ref = weakref.ref(window)
 
     def emit(self, record):
+        window = self._window_ref() if self._window_ref is not None else None
+        if window is None or sip.isdeleted(window):
+            return
         msg = self.format(record)
-        self._signal.emit(msg, record.levelno)
+        try:
+            window.log_signal.emit(msg, record.levelno)
+        except (RuntimeError, AttributeError):
+            # A Qt receiver can disappear during late shutdown logging.
+            # Never break the independent file/console handlers or excepthook.
+            return
+
+    def close(self):
+        # Handler.handle() holds this same lock while emitting from workers.
+        # Clear the receiver even if a logger already selected this handler.
+        self.acquire()
+        try:
+            self._window_ref = None
+        finally:
+            self.release()
+        super().close()
 
 
 class LogWindow(QWidget):
@@ -69,7 +90,7 @@ class LogWindow(QWidget):
         self.log_signal.connect(self._append_log)
 
     def get_handler(self):
-        handler = QLogHandler(self.log_signal)
+        handler = QLogHandler(self)
         handler.setLevel(logging.DEBUG)
         fmt = logging.Formatter(
             "%(asctime)s [%(levelname)s] %(name)s: %(message)s", datefmt="%H:%M:%S"
