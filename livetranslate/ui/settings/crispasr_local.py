@@ -17,6 +17,7 @@ from livetranslate.ui.settings.runtime_validation import (
 
 class CrispASRLocalSettings(RuntimeConfirmation, LocalSettingsHelpers, QWidget):
     confirmation_checked = pyqtSignal(bool)
+    confirmation_problem = pyqtSignal(object)
     asr_model_changed = pyqtSignal(str)
 
     def __init__(self, settings):
@@ -149,6 +150,7 @@ class CrispASRLocalSettings(RuntimeConfirmation, LocalSettingsHelpers, QWidget):
         if self._confirmation_active:
             return
         if self._neg_threshold.value() > self._vad_threshold.value():
+            self.confirmation_problem.emit(self._vad_light)
             SilentMessageBox.warning(self, t("error_title"), t("crispasr_invalid_thresholds"))
             self.confirmation_checked.emit(False)
             return

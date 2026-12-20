@@ -48,6 +48,7 @@ def _build_number(output):
 
 class LocalTranslationSettings(RuntimeConfirmation, LocalSettingsHelpers, QGroupBox):
     confirmation_checked = pyqtSignal(bool)
+    confirmation_problem = pyqtSignal(object)
     model_changed = pyqtSignal()
     glossary_update_requested = pyqtSignal(str)
 

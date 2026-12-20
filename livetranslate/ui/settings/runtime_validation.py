@@ -134,11 +134,13 @@ class RuntimeConfirmation:
 
     def _runtime_result(self, status):
         self._set_light(self._runtime_light, status.color, status.message)
-        if status.warn_once and self.isVisible():
+        if status.warn_once and (self.isVisible() or self._confirmation_active):
             key = (self._runtime_edit.text().strip(), status.message)
             if key not in self._warned_versions:
                 self._warned_versions.add(key)
                 generation = self._runtime_probe.generation
+                if self._confirmation_active:
+                    self.confirmation_problem.emit(self._runtime_light)
                 SilentMessageBox.warning(self, t("local_download_update"), status.message)
                 # A modal warning can dispatch cancellation or a new probe.
                 if generation != self._runtime_probe.generation:
@@ -178,6 +180,9 @@ class RuntimeConfirmation:
             self._complete_confirmation(False)
             return
         downloads.add(target.name)
+        self.confirmation_problem.emit(target.light)
+        if self._confirmation_downloads is not downloads:
+            return
         SilentMessageBox.warning(self, t(target.title_key), target.light.toolTip())
         if self._confirmation_downloads is downloads:
             target.download()

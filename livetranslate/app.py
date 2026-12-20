@@ -14,7 +14,9 @@ from datetime import datetime
 
 
 from livetranslate.ui.message_box import SilentMessageBox
-from livetranslate.translation.local.config import LOCAL_BACKEND
+from livetranslate.translation.local.config import LOCAL_BACKEND, selected_model
+from livetranslate.translation.local.catalog import MODEL_ASSETS
+from livetranslate.translation.prompts import OPENAI_PROFILE
 from livetranslate.pipeline.controller import LiveTranslateApp
 
 from PyQt6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QDialog
@@ -38,7 +40,7 @@ from livetranslate.ui.settings.panel import ControlPanel
 from livetranslate.config.settings import _load_saved_settings
 from livetranslate.config.ipc import managed_request
 from livetranslate.config.service import SettingsService, model_list_for
-from livetranslate.asr.local_settings import CRISPASR_SETTINGS
+from livetranslate.asr.local_settings import ASR_DEFAULT, ASR_MODELS, CRISPASR_SETTINGS
 from livetranslate.paths import SETTINGS_FILE, LOG_DIR, initialize_layout
 from livetranslate.ui.dialogs import ModelEditDialog
 from livetranslate.launcher import LAUNCHED_ENV, RESTART_EXIT_CODE, restart_after_exit
@@ -487,39 +489,70 @@ def main():
     overlay_menu.addAction(taskbar_action)
     menu.addMenu(overlay_menu)
 
-    # --- Model submenu ---
-    model_menu = QMenu(t("tray_menu_model"))
+    # --- ASR / translation model submenus ---
+    asr_model_menu = QMenu(t("tray_menu_asr_model"), menu)
+    model_menu = QMenu(t("tray_menu_translation_model"), menu)
+    asr_model_group = QActionGroup(asr_model_menu)
     model_action_group = QActionGroup(model_menu)
-    model_action_group.setExclusive(True)
+
+    def _sync_model_menu_checks():
+        asr_model = (service.get(CRISPASR_SETTINGS) or {}).get("asr_model", ASR_DEFAULT)
+        backend = service.get("translation_backend")
+        translation_model = (selected_model(service.get(LOCAL_BACKEND) or {})
+                             if backend == LOCAL_BACKEND else service.get("active_model"))
+        for action in asr_model_group.actions():
+            action.setChecked(action.data() == ("asr", asr_model))
+        for action in model_action_group.actions():
+            action.setChecked(action.data() == (backend, translation_model))
+
+    def _tray_model_selected(kind, model):
+        # QAction checks optimistically; keep displaying only committed models
+        # until asynchronous validation, download and the Settings commit succeed.
+        _sync_model_menu_checks()
+        panel.switch_model_from_tray(kind, model)
+
+    def _add_model_action(target_menu, group, label, kind, model):
+        action = QAction(label, target_menu, checkable=True)
+        action.setData((kind, model))
+        group.addAction(action)
+        action.triggered.connect(lambda checked: _tray_model_selected(kind, model))
+        target_menu.addAction(action)
 
     def _rebuild_model_menu():
-        for a in model_action_group.actions():
-            model_action_group.removeAction(a)
+        for action in model_action_group.actions():
+            model_action_group.removeAction(action)
         model_menu.clear()
-        models, active = service.model_list()
-        for i, m in enumerate(models):
-            name = m.get("name", m.get("model", "?"))
-            action = QAction(name, checkable=True)
-            if i == active:
-                action.setChecked(True)
-            model_action_group.addAction(action)
-            action.triggered.connect(lambda checked, idx=i: _switch_model(idx))
-            model_menu.addAction(action)
+        for model in MODEL_ASSETS:
+            _add_model_action(model_menu, model_action_group, model, LOCAL_BACKEND, model)
+        api_models = service.get("models", [])
+        if api_models:
+            model_menu.addSeparator()
+            for i, model in enumerate(api_models):
+                name = model.get("name", model.get("model", "?"))
+                _add_model_action(model_menu, model_action_group, f"API: {name}", OPENAI_PROFILE, i)
+        _sync_model_menu_checks()
+
+    for model in ASR_MODELS:
+        _add_model_action(asr_model_menu, asr_model_group, model, "asr", model)
+    asr_model_menu.aboutToShow.connect(_sync_model_menu_checks)
+    model_menu.aboutToShow.connect(_rebuild_model_menu)
+    _rebuild_model_menu()
+    menu.addMenu(asr_model_menu)
+    menu.addMenu(model_menu)
 
     def _restore_model_selection():
         overlay.set_models(*service.model_list())
         overlay.set_target_language(service.get("target_language"))
-        _rebuild_model_menu()
+        _sync_model_menu_checks()
         _rebuild_target_language_menu()
 
     def _switch_model(index):
+        # The overlay lists only active-backend models; its existing API
+        # hot-switch behavior remains unchanged.
         if service.get("translation_backend", USER_DEFAULTS["translation_backend"]) == LOCAL_BACKEND:
             _restore_model_selection()
             return
         _commit({"active_model": index}, restore=_restore_model_selection)
-
-    model_menu.aboutToShow.connect(_rebuild_model_menu)
-    menu.addMenu(model_menu)
 
     # --- Target language submenu ---
     lang_menu = QMenu(t("tray_menu_target_lang"))
@@ -554,8 +587,8 @@ def main():
         _commit({"target_language": code}, restore=_restore_target_language)
 
     def _sync_selection_menus(previous, current, origin):
+        _sync_model_menu_checks()
         if origin == "startup" or model_list_for(previous) != model_list_for(current):
-            _rebuild_model_menu()
             _rebuild_target_language_menu()
         elif previous.get("target_language") != current.get("target_language"):
             _rebuild_target_language_menu()

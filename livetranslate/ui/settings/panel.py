@@ -33,7 +33,7 @@ from livetranslate.ui.dialogs import (
     available_screen_height,
     make_scroll_area,
 )
-from livetranslate.asr.local_settings import CRISPASR_SETTINGS
+from livetranslate.asr.local_settings import ASR_MODELS, CRISPASR_SETTINGS
 from livetranslate.ui.settings.crispasr_local import CrispASRLocalSettings
 from livetranslate.i18n import (
     t, SOURCE_LANGUAGES, TARGET_LANGUAGES, UI_LANGUAGES, get_lang,
@@ -42,7 +42,7 @@ from livetranslate.i18n import (
 from livetranslate.ui.settings.subtitle import SubtitleSettingsWidget
 from livetranslate.subtitles.defaults import DEFAULT_SUBTITLE_WIN_SETTINGS, _merge_settings
 from livetranslate.translation.local.config import LOCAL_BACKEND
-from livetranslate.translation.local.catalog import PLAMO_MODELS
+from livetranslate.translation.local.catalog import MODEL_ASSETS, PLAMO_MODELS
 from livetranslate.translation.prompts import (OPENAI_PROFILE, PLAMO_PROFILE, HYMT_PROFILE,
                         PROMPT_DEFAULTS, PROMPT_PRESETS, format_translation_prompt)
 from livetranslate.ui.settings.translation_local import LocalTranslationSettings
@@ -262,6 +262,8 @@ class ControlPanel(QWidget):
 
         self._crispasr_local = CrispASRLocalSettings(s.get(CRISPASR_SETTINGS) or {})
         self._crispasr_local.confirmation_checked.connect(self._crispasr_confirmation_checked)
+        self._crispasr_local.confirmation_problem.connect(
+            lambda light: self._show_confirmation_problem(0, light))
         self._apply_asr_language_selection()
         crispasr_layout.addWidget(self._crispasr_local, 1, 0, 1, 2)
 
@@ -314,6 +316,8 @@ class ControlPanel(QWidget):
 
         self._local_translation = LocalTranslationSettings(s.get(LOCAL_BACKEND) or {})
         self._local_translation.confirmation_checked.connect(self._local_confirmation_checked)
+        self._local_translation.confirmation_problem.connect(
+            lambda light: self._show_confirmation_problem(1, light))
         self._local_translation.glossary_update_requested.connect(self._update_glossary)
         # Keep the glossary accessible without switching translation backends.
         glossary_section = self._local_translation._glossary_section
@@ -933,6 +937,62 @@ class ControlPanel(QWidget):
         self._reset_positions_pending = True
         SilentMessageBox.information(self, self.windowTitle(), "Window positions will reset on Confirm.")
 
+    def switch_model_from_tray(self, kind, model):
+        """Stage only the chosen model, then use the regular Confirm transaction."""
+        if self._confirmation_pending:
+            return
+        current = self.settings_service
+        backend = current.get("translation_backend")
+        if kind == "asr":
+            if model not in ASR_MODELS or model == current.get(CRISPASR_SETTINGS)["asr_model"]:
+                return
+        elif kind == LOCAL_BACKEND:
+            if model not in MODEL_ASSETS or (backend == kind and model == current.get(kind)["model"]):
+                return
+        elif kind == OPENAI_PROFILE:
+            if (type(model) is not int or not 0 <= model < len(current.get("models", []))
+                    or (backend == kind and model == current.get("active_model"))):
+                return
+        else:
+            return
+
+        # Never silently Confirm an unrelated, unsaved Settings draft.
+        if self.isVisible() and not self._reload_draft:
+            self._collect_draft_settings()
+            if (self._draft_settings != self._draft_baseline
+                    or self._reset_positions_pending or self._glossary_update_pending):
+                buttons = SilentMessageBox.StandardButton
+                answer = SilentMessageBox.question(
+                    self, self.windowTitle(), t("tray_discard_draft"),
+                    buttons.Yes | buttons.No, buttons.No)
+                if answer != buttons.Yes:
+                    return
+        self._discard_draft()
+        self._reload_settings_controls()
+        if kind == "asr":
+            self._crispasr_local._asr_combo.setCurrentText(model)
+        else:
+            self._translation_backend.setCurrentIndex(self._translation_backend.findData(kind))
+            if kind == LOCAL_BACKEND:
+                self._local_translation._model_combo.setCurrentText(model)
+            else:
+                self._draft_settings["active_model"] = model
+                self._refresh_model_list()
+        self._confirm_settings()
+
+    def _show_confirmation_problem(self, tab_index, light):
+        """Reveal the exact failing runtime/model before the existing download prompt."""
+        if not self._confirmation_pending:
+            return
+        self._tabs.setCurrentIndex(tab_index)
+        if self.isMinimized():
+            self.showNormal()
+        else:
+            self.show()
+        self.raise_()
+        self.activateWindow()
+        self._tabs.widget(tab_index).ensureWidgetVisible(light)
+
     def _confirm_settings(self):
         if self._confirmation_pending:
             return
@@ -983,7 +1043,10 @@ class ControlPanel(QWidget):
         self._glossary_update_pending = False
         self._reset_positions_pending = False
         if not result.restart_required:
-            self.hide()
+            if self.isVisible():
+                self.hide()
+            else:
+                self._discard_draft()
 
     def _show_glossary_warning(self, error):
         SilentMessageBox.warning(self, "Glossary error",

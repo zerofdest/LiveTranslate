@@ -166,6 +166,27 @@ def transaction(qt, tmp_path, monkeypatch):
     qt.processEvents()
 
 
+def test_tray_model_switch_does_not_silently_confirm_unrelated_draft(transaction, monkeypatch):
+    from livetranslate.ui.message_box import SilentMessageBox
+
+    panel, restart, applied, path = transaction(translation_backend=LOCAL_BACKEND)
+    original_timeout = panel.settings_service.get("timeout")
+    panel._timeout_spin.setValue(original_timeout + 1)
+    question = Mock(return_value=SilentMessageBox.StandardButton.No)
+    monkeypatch.setattr(SilentMessageBox, "question", question)
+    panel.switch_model_from_tray(LOCAL_BACKEND, HYMT_18B_MODELS[0])
+    question.assert_called_once()
+    assert path.read_text() == "{}"
+    assert panel._timeout_spin.value() == original_timeout + 1
+    restart.assert_not_called()
+    question.return_value = SilentMessageBox.StandardButton.Yes
+    panel.switch_model_from_tray(LOCAL_BACKEND, HYMT_18B_MODELS[0])
+    saved = json.loads(path.read_text())
+    assert saved["timeout"] == original_timeout
+    assert saved[LOCAL_BACKEND]["model"] == HYMT_18B_MODELS[0]
+    restart.assert_called_once()
+
+
 def test_cancel_pending_validation_cannot_commit(transaction, monkeypatch):
     p, restart, applied, path = transaction(translation_backend=LOCAL_BACKEND)
     probe = Mock()
@@ -436,7 +457,11 @@ def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkey
 
 
 
-@pytest.mark.parametrize("change", ["translate", "asr", "asr_and_same_translate", "same_translate"])
+@pytest.mark.parametrize("change", [
+    "translate", "asr", "asr_and_same_translate", "same_translate",
+    "tray_translate", "tray_asr", "tray_missing_translate", "tray_missing_asr",
+    "tray_cancel_translate",
+])
 def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, change):
     """Exercise Confirm from the asynchronous local validation callback,
     including a visible Settings and Log window, and the real Qt exit code.
@@ -445,7 +470,8 @@ def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, chang
     from PyQt6.QtCore import QTimer
     from livetranslate.config.ipc import SettingsChannel
     from livetranslate.launcher import SettingsCoordinator, LAUNCHED_ENV, RESTART_EXIT_CODE
-    from livetranslate.translation.local.catalog import PLAMO_MODEL
+    from livetranslate.translation.local.catalog import PLAMO_MODEL, MODEL_ASSETS
+    from livetranslate.asr.local_settings import ASR_MODELS, VAD_MODELS
     from livetranslate.ui.settings.crispasr_local import CrispASRLocalSettings
     from livetranslate.ui.settings.translation_local import LocalTranslationSettings
     from livetranslate.ui.settings.runtime_validation import RuntimeProbe, RuntimeStatus
@@ -453,6 +479,17 @@ def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, chang
     saved = {"translation_backend": LOCAL_BACKEND, "ui_lang": "en",
              LOCAL_BACKEND: {"model": PLAMO_MODEL},
              CRISPASR_SETTINGS: {"asr_model": "cohere-transcribe-2"}}
+    if change.startswith("tray_"):
+        models_dir = tmp_path / "models"
+        models_dir.mkdir()
+        saved[LOCAL_BACKEND]["model_path"] = str(models_dir)
+        saved[CRISPASR_SETTINGS].update(model_path=str(models_dir), vad_model_path=str(models_dir))
+        excluded = (ASR_MODELS["haas-ja-v1.0"].filename if change == "tray_missing_asr"
+                    else HYMT_18B_MODELS[0] if change in ("tray_missing_translate", "tray_cancel_translate")
+                    else None)
+        for asset in (*ASR_MODELS.values(), *VAD_MODELS.values(), *MODEL_ASSETS.values()):
+            if asset.filename != excluded:
+                (models_dir / asset.filename).touch()
     path = tmp_path / "settings.json"
     path.write_text(json.dumps(saved))
     coordinator = SettingsCoordinator({"saved": saved, "exists": True})
@@ -487,8 +524,26 @@ def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, chang
                           if probe.generation == generation else None)
 
     monkeypatch.setattr(RuntimeProbe, "check", probe_ok)
-    for widget in (CrispASRLocalSettings, LocalTranslationSettings):
-        monkeypatch.setattr(widget, "_missing_model_targets", lambda self: ())
+    downloads = []
+    if change.startswith("tray_"):
+        def download(widget, asset, field):
+            panel = widgets["ControlPanel"]
+            downloads.append(asset.filename)
+            try:
+                assert panel.isVisible()
+                assert panel._tabs.currentIndex() == (0 if change.endswith("asr") else 1)
+                assert coordinator.revision == 0
+                writes.assert_not_called()
+                assert gui.SilentMessageBox.warning.called
+                if change != "tray_cancel_translate":
+                    (widget._directory(field) / asset.filename).touch()
+            except BaseException as error:
+                failures.append(error)
+        for widget in (CrispASRLocalSettings, LocalTranslationSettings):
+            monkeypatch.setattr(widget, "_show_download", download)
+    else:
+        for widget in (CrispASRLocalSettings, LocalTranslationSettings):
+            monkeypatch.setattr(widget, "_missing_model_targets", lambda self: ())
 
     widgets = {}
     for name in ("ControlPanel", "SubtitleOverlay", "SubtitleWindow", "QSystemTrayIcon", "LogWindow"):
@@ -515,8 +570,26 @@ def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, chang
             menus.append(menu)
             actions.extend(a for a in menu.actions() if isinstance(a, gui.WindowVisibilityAction))
             assert len(actions) == 2
-            panel.show()
             widgets["LogWindow"].show()
+            if change.startswith("tray_"):
+                assert not panel.isVisible()
+                asr_menu = next(a.menu() for a in menu.actions() if a.text() == t("tray_menu_asr_model"))
+                trans_menu = next(a.menu() for a in menu.actions() if a.text() == t("tray_menu_translation_model"))
+                assert {a.text() for a in asr_menu.actions()} == set(ASR_MODELS)
+                assert set(MODEL_ASSETS) <= {a.text() for a in trans_menu.actions()}
+                assert [a.text() for a in asr_menu.actions() if a.isChecked()] == ["cohere-transcribe-2"]
+                assert [a.text() for a in trans_menu.actions() if a.isChecked()] == [PLAMO_MODEL]
+                choices = asr_menu if change.endswith("asr") else trans_menu
+                selected = "haas-ja-v1.0" if change.endswith("asr") else HYMT_18B_MODELS[0]
+                next(a for a in choices.actions() if a.text() == selected).trigger()
+                assert not panel.isVisible()
+                assert [a.text() for a in choices.actions() if a.isChecked()] == [
+                    "cohere-transcribe-2" if change.endswith("asr") else PLAMO_MODEL]
+                writes.assert_not_called()
+                if change == "tray_cancel_translate":
+                    QTimer.singleShot(150, finish_cancel)
+                return
+            panel.show()
             assert all(a.isChecked() for a in actions)
             if change.startswith("asr"):
                 panel._crispasr_local._asr_combo.setCurrentText("haas-ja-v1.0")
@@ -548,6 +621,19 @@ def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, chang
             failures.append(error)
             qt.exit(99)
 
+    def finish_cancel():
+        try:
+            panel = widgets["ControlPanel"]
+            assert panel.isVisible() and not panel._confirmation_pending
+            assert panel._confirm_button.isEnabled()
+            assert panel._local_translation.selected_model() == HYMT_18B_MODELS[0]
+            assert panel.settings_service.get(LOCAL_BACKEND)["model"] == PLAMO_MODEL
+            panel.close()
+            finish_noop()
+        except BaseException as error:
+            failures.append(error)
+            qt.exit(99)
+
     # The session QApplication is reused in pytest, but this is its actual
     # event loop. A watchdog makes a missed restart fail instead of hanging.
     driver = QTimer()
@@ -563,7 +649,13 @@ def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, chang
             with pytest.raises(SystemExit) as result:
                 gui.main()
         assert not failures, failures
-        restart = change != "same_translate"
+        restart = change not in ("same_translate", "tray_cancel_translate")
+        if change.startswith("tray_"):
+            expected_downloads = (
+                [ASR_MODELS["haas-ja-v1.0"].filename] if change == "tray_missing_asr"
+                else [HYMT_18B_MODELS[0]] if change in ("tray_missing_translate", "tray_cancel_translate")
+                else [])
+            assert downloads == expected_downloads
         assert result.value.code == (RESTART_EXIT_CODE if restart else 0)
         stop.assert_called_once()
         assert root.handlers == old_handlers
@@ -582,9 +674,9 @@ def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, chang
             committed = json.loads(path.read_text())
             assert coordinator.restart and coordinator.bootstrap["saved"] == committed
             assert committed[LOCAL_BACKEND]["model"] == (
-                HYMT_18B_MODELS[0] if change == "translate" else PLAMO_MODEL)
+                HYMT_18B_MODELS[0] if change in ("translate", "tray_translate", "tray_missing_translate") else PLAMO_MODEL)
             assert committed[CRISPASR_SETTINGS]["asr_model"] == (
-                "haas-ja-v1.0" if change.startswith("asr") else "cohere-transcribe-2")
+                "haas-ja-v1.0" if change.startswith("asr") or change.endswith("_asr") else "cohere-transcribe-2")
     finally:
         driver.stop()
         watchdog.stop()
