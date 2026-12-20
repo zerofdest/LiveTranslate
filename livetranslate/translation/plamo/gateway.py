@@ -220,7 +220,14 @@ class PlamoService:
                               ensure_ascii=False).encode("utf-8")
             # Log the exact submitted PFML, not a reformatted reconstruction.
             # Retried completions submit the same prompt and get their own block.
-            self._console(f"{attempt_label} BEGIN PFML3\n{pfml}\n{attempt_label} END PFML3")
+            # Format PFML3 for console display only.
+            context_header = f"{TAG}context{MSG}"
+            display_pfml = pfml.replace(TAG, "\n" + TAG).replace(
+                context_header, context_header + "\n"
+            )
+            self._console(
+                f"{attempt_label} BEGIN PFML3\n{display_pfml}\n{attempt_label} END PFML3"
+            )
             result = _request(LOCAL_HOST, self.backend_port, "/v1/completions",
                               body, "application/json", timeout)
             reported = result.get("usage") or {}
