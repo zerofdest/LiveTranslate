@@ -112,42 +112,36 @@ def test_local_backends_launch_and_route_requests_from_any_working_directory(tmp
         gateway.server_close()
 
 
-def test_launcher_recovers_missing_index_and_clears_stale_history(tmp_path, monkeypatch):
+def test_launcher_recovers_missing_glossary_index(tmp_path, monkeypatch):
     import json
     from livetranslate import launcher
     from livetranslate.translation import glossary
     from livetranslate.translation.local.catalog import PLAMO_MODEL
     from livetranslate.translation.local.config import LOCAL_BACKEND
-    from livetranslate.translation import history
 
     source, index = tmp_path / "terms.txt", tmp_path / "glossary_index.json"
-    settings, history_path = tmp_path / "settings.json", tmp_path / "source_history.txt"
+    settings = tmp_path / "settings.json"
     source.write_text("a,b\n", encoding="utf-8")
     local = {"model": PLAMO_MODEL, "glossary_path": str(source)}
     assert glossary.prepare_glossary_settings(local, {}, index) is None
     settings.write_text(json.dumps({LOCAL_BACKEND: local}), encoding="utf-8")
     index.unlink()
-    history_path.write_text("3\nprivate\n", encoding="utf-8")
     monkeypatch.setattr(launcher, "SETTINGS_FILE", settings)
     monkeypatch.setattr(launcher, "GLOSSARY_INDEX_FILE", index)
-    monkeypatch.setattr(launcher, "clear_history", lambda **kw: history.clear_history(history_path, **kw))
     recovered = launcher._prepare_committed_local({LOCAL_BACKEND: local})
     new = json.loads(settings.read_text(encoding="utf-8"))[LOCAL_BACKEND]
     assert recovered[LOCAL_BACKEND] == new
     assert new["glossary_revision"] != local["glossary_revision"]
     assert glossary.GlossaryIndex.load(index, new["glossary_revision"]).match("a") == [{"source": "a", "target": "b"}]
-    assert history_path.read_text(encoding="utf-8") == ""
     with patch.object(glossary.GlossaryIndex, "compile", side_effect=AssertionError("unexpected recompile")):
         launcher._prepare_committed_local(recovered)
     assert json.loads(settings.read_text(encoding="utf-8"))[LOCAL_BACKEND] == new
 
-    # The launcher also initializes history for Hy-MT3, using the committed count.
+    # Hy-MT3 uses the same glossary recovery logic.
     from livetranslate.translation.local.catalog import HYMT_18B_MODELS
     new.update(model=HYMT_18B_MODELS[0], context_turns=6)
     settings.write_text(json.dumps({LOCAL_BACKEND: new}), encoding="utf-8")
-    history_path.write_text("3\nprivate\n", encoding="utf-8")
     launcher._prepare_committed_local({LOCAL_BACKEND: new})
-    assert history_path.read_text(encoding="utf-8") == ""
 
 
 def test_hymt_gateway_lifecycle_is_managed_across_restart(monkeypatch, tmp_path):
@@ -164,7 +158,9 @@ def test_hymt_gateway_lifecycle_is_managed_across_restart(monkeypatch, tmp_path)
     monkeypatch.setattr(launcher, "SETTINGS_FILE", path)
     loader = Mock(wraps=launcher._load_saved_settings)
     monkeypatch.setattr(launcher, "_load_saved_settings", loader)
-    monkeypatch.setattr(launcher, "clear_history", Mock())
+    monkeypatch.setattr(launcher, "DATA_DIR", tmp_path)
+    legacy = tmp_path / "source_history.txt"
+    legacy.write_text("old private source")
     monkeypatch.setattr(launcher.shutil, "which", lambda _: None)
     real_prepare = launcher._prepare_hymt_gateway
     gateways = []
@@ -186,7 +182,38 @@ def test_hymt_gateway_lifecycle_is_managed_across_restart(monkeypatch, tmp_path)
         gateway = gateways[-1]
         assert gateway.server_port == int(env[HYMT_GATEWAY_PORT_ENV])
         app = Mock()
+        store = gateway.service.history_store
+        assert store.snapshot() == ()
         if len(boots) == 1:
+            assert not legacy.exists()
+            from livetranslate.translation.translator import Translator, HYMT_PROFILE
+            monkeypatch.setenv(PORT_ENV, env[PORT_ENV])
+            monkeypatch.setenv(TOKEN_ENV, env[TOKEN_ENV])
+            translator = Translator("http://localhost/translate", "", "test", prompt_profile=HYMT_PROFILE)
+            assert translator.record_source("one", 1) == "one"
+            # Simulate losing the acknowledgement after the real IPC server records.
+            from livetranslate.translation import translator as translator_module
+            original_request = translator_module.managed_request
+            tries = []
+            def lose_first_ack(action, **fields):
+                reply = original_request(action, **fields)
+                tries.append(fields.copy())
+                if len(tries) == 1:
+                    raise OSError("lost ACK")
+                return reply
+            with patch.object(translator_module, "managed_request", lose_first_ack):
+                assert translator.record_source("two", 2) == "two"
+            assert tries == [{"segment_id": 2, "text": "two"}] * 2
+            assert call("history_record", segment_id=2, text="two")["segment_id"] == 2
+            assert store.get_context("two", 2) == "one"
+            with pytest.raises(OSError):
+                request(env[PORT_ENV], "wrong-token", "history_record", segment_id=3, text="bad")
+            assert store.snapshot() == ("one", "two")
+            translator.clear_shared_history()
+            assert store.snapshot() == ()
+            translator.record_source("three", 3)
+            assert store.snapshot() == ("three",)
+
             # Prove restart and runtime updates don't reread the file.
             path.unlink()
             hot = {**saved, "timeout": 7, LOCAL_BACKEND: {**saved[LOCAL_BACKEND], "context_turns": 0}}
@@ -208,6 +235,7 @@ def test_hymt_gateway_lifecycle_is_managed_across_restart(monkeypatch, tmp_path)
     monkeypatch.setattr(launcher.subprocess, "Popen", spawn)
     assert launcher._launch(None) == 0
     loader.assert_called_once_with(path)
+    assert not legacy.exists()
     assert len(gateways) == len(boots) == 2
     assert all(server.socket.fileno() == -1 for server in gateways)
 

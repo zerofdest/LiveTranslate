@@ -8,7 +8,8 @@ import httpx
 from openai import OpenAI
 
 from livetranslate.translation.plamo.client import request_google
-from livetranslate.translation.history import record_source
+from livetranslate.translation.history import normalize_source
+from livetranslate.config.ipc import managed_request
 
 log = logging.getLogger("LiveTranslate.TL")
 
@@ -197,7 +198,7 @@ class Translator:
         )
         self._context_turns = API_MODEL_DEFAULTS["context_turns"]
         self._shared_source_history = shared_source_history or prompt_profile in (PLAMO_PROFILE, HYMT_PROFILE)
-        self._history = []  # API models only; local gateways read the shared file
+        self._history = []  # API models only; local gateways own shared in-memory history
         self._last_prompt_tokens = 0
         self._last_completion_tokens = 0
         self._last_plamo_warnings = ()
@@ -233,9 +234,23 @@ class Translator:
     def uses_shared_source_history(self):
         return self._shared_source_history
 
-    def record_source(self, text):
-        """Record once per FIFO segment; both local gateways read independently."""
-        return record_source(text)
+    def record_source(self, text, segment_id):
+        """Submit once per FIFO segment; wait for ACK before any inference."""
+        text = normalize_source(text)
+        for attempt in range(2):
+            try:
+                reply = managed_request("history_record", segment_id=segment_id, text=text)
+                if reply.get("segment_id") != segment_id:
+                    raise OSError("Invalid source history acknowledgement")
+                return text
+            except (OSError, ValueError):
+                if attempt:
+                    raise
+        raise AssertionError("unreachable")
+
+    def clear_shared_history(self):
+        """Clear the managed store after draining the translation worker."""
+        managed_request("history_clear")
 
     def clear_history(self):
         self._history.clear()

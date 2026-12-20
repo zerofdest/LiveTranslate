@@ -21,7 +21,6 @@ LOG_DIR = DATA_DIR / "logs"
 TRANSCRIPT_DIR = DATA_DIR / "transcripts"
 ASSET_DIR = DATA_DIR / "assets"
 GLOSSARY_DIR = DATA_DIR / "glossary"
-SOURCE_HISTORY_FILE = DATA_DIR / "source_history.txt"
 GLOSSARY_INDEX_FILE = DATA_DIR / "glossary_index.json"
 SETTINGS_FILE = DATA_DIR / "user_settings.json"
 

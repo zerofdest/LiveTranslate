@@ -20,7 +20,7 @@ requests use a real local HTTP gateway and fake llama-server on ephemeral ports.
 |---|---|
 | `test_audio_asr.py` | Capture/resampling and stale audio after device switch; VAD endpoint PCM, long speech cuts, concurrent inference, live settings, native CPU/GPU acceptance, ownership and language routing |
 | `test_pipeline.py` | Lost, duplicated or reordered segments; failed/extra/same-language translation blocking the queue; shutdown dropping final segments; real overlay, subtitles and transcript output |
-| `test_translation.py` | OpenAI JSON/non-streaming request and error handling; Hy-MT3 raw prompt and source-only history; PLaMo PFML/Flusher HTTP, header-free bounded history, context toggle, committed gateway snapshots, glossary refresh, retry/partial fallback and usage |
+| `test_translation.py` | OpenAI JSON/non-streaming request and error handling; Hy-MT3 raw prompt and source-only history; PLaMo PFML/Flusher HTTP, authenticated, bounded in-memory history and idempotent record retries, context toggle, committed gateway snapshots, glossary refresh, retry/partial fallback and usage |
 | `test_glossary.py` | Incorrect longest/non-overlapping matching, Unicode/original spans, duplicate terms, repeated index compilation/loading, incompatible revisions and legacy committed-data migration |
 | `test_settings.py` | Invalid or unsaved settings becoming effective; failed persistence/rollback; lost external updates; unnecessary restart; GUI model/language wiring, runtime confirmation/download retries and cancellation, shared glossary revision; no-op Confirm and managed GUI bootstrap/ACK |
 | `test_runtime.py` | Incorrect portable paths, model/server routing and public/private port collision; single disk read across Terminal handoff and managed restart; authenticated commit updates; missing index recovery; corrupted runtime archive replacing existing installation |
@@ -70,8 +70,8 @@ Run on Windows with the actual native DLL (CPU-only and GPU-enabled releases), d
 4. Change the glossary and confirm; verify the updated term. Cancel a separate
    settings draft and verify that it does not become active.
 5. Stop while a segment is processing; confirm completed transcripts and a clean
-   shutdown/relaunch. Confirm source_history.txt is empty after shutdown.
-6. With both local models, change context count, prompt and timeout without restarting; confirm new requests (including Flusher) see the committed values. Confirm the launcher reports only one bootstrap disk load and a managed restart keeps the committed snapshot. Test invalid IPC/closed supervisor and verify the GUI warns and retries rather than loading settings independently.
+   shutdown/relaunch. Confirm source_history.txt is never recreated; context is empty on the next launch.
+6. With both local models, change context count, prompt and timeout without restarting; confirm new requests (including Flusher) see the committed values. Confirm the launcher reports only one bootstrap disk load and a managed restart keeps the committed snapshot. Test invalid IPC/closed supervisor: settings retry rather than reload; source-history submissions retry once with the same segment ID and fail the affected translation job if unacknowledged.
 
 `manual/audio_capture_probe.py` remains available for diagnosing actual audio capture.
 It is not collected by pytest. Automated tests cannot certify model quality,

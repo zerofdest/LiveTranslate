@@ -18,7 +18,6 @@ from livetranslate.asr.crispasr import ASRSettings, CrispASREngine, SAMPLE_RATE
 from livetranslate.audio.capture import AudioCapture
 from livetranslate.translation.translator import Translator, RepetitionError
 from livetranslate.translation.prompts import OPENAI_PROFILE, translation_prompts
-from livetranslate.translation.history import clear_history
 from livetranslate.storage.transcripts import TranscriptWriter
 from livetranslate.paths import TRANSCRIPT_DIR
 from livetranslate.ui.overlay import SubtitleOverlay
@@ -242,8 +241,6 @@ class LiveTranslateApp:
         context_turns = model_config.get("context_turns", API_MODEL_DEFAULTS["context_turns"])
         translator.set_context_turns(context_turns)
         with self._translation_lock:
-            if translator.uses_shared_source_history and not self._translator.uses_shared_source_history:
-                clear_history()
             self._target_language = selected
             self._translator = translator
         self._input_price = model_config.get("input_price", API_MODEL_DEFAULTS["input_price"])
@@ -371,14 +368,13 @@ class LiveTranslateApp:
 
     def _translate_segment(self, msg_id, text, source_lang):
         # Resolve the active model and target once when this queued segment starts.
-        # Synchronize the model snapshot and history write with model changes.
-        # Never hold this lock during inference.
+        # Never hold this lock during IPC or inference.
         with self._translation_lock:
             translator = self._translator
             target_lang = self._target_language
             plamo = getattr(translator, "uses_plamo_gateway", False) is True
-            if getattr(translator, "uses_shared_source_history", False) is True:
-                text = translator.record_source(text)
+        if getattr(translator, "uses_shared_source_history", False) is True:
+            text = translator.record_source(text, msg_id)
 
         extra_langs = set()
         if self._subwin and self._subwin.isVisible():
@@ -469,7 +465,11 @@ class LiveTranslateApp:
             self._translation_thread.join()
             self._translation_thread = None
         # Only clear after the last accepted segment has finished translating.
-        clear_history()
+        if getattr(self._translator, "uses_shared_source_history", False) is True:
+            try:
+                self._translator.clear_shared_history()
+            except (OSError, ValueError) as error:
+                log.warning("Unable to clear managed source history: %s", error)
         self._transcript.close()
         if self._mem_periodic_timer is not None:
             self._mem_periodic_timer.stop()

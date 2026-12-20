@@ -16,7 +16,6 @@ from livetranslate.ui.subtitle_window import SubtitleWindow
 
 @pytest.fixture
 def pipeline(monkeypatch):
-    monkeypatch.setattr(controller, "clear_history", Mock())
     app = object.__new__(controller.LiveTranslateApp)
     app._asr_queue = queue.Queue()
     app._translation_queue = queue.Queue()
@@ -132,14 +131,16 @@ def test_asr_filler_filter_precedes_history_translation_and_subtitles(pipeline):
 
 def test_stop_drains_final_asr_translation_and_clears_history(pipeline, tmp_path, monkeypatch):
     app = pipeline
-    path = tmp_path / "source_history.txt"
-    path.write_text("old\n", encoding="utf-8")
-    monkeypatch.setattr(controller, "clear_history", lambda: history.clear_history(path))
+    store = history.SourceHistoryStore()
     app._subwin = None
     app._transcript = TranscriptWriter(tmp_path / "transcripts")
     app._transcript.set_enabled(True)
     app._translator = Mock(uses_plamo_gateway=True, uses_shared_source_history=True, last_usage=(0, 0), last_plamo_warnings=())
-    app._translator.record_source.side_effect = lambda text: history.record_source(text, path)
+    app._translator.record_source.side_effect = lambda text, segment_id: store.record(segment_id, text)
+    def clear():
+        assert store.snapshot() == tuple([*(f"segment{i}" for i in range(10, 30)), "final"])
+        store.clear()
+    app._translator.clear_shared_history.side_effect = clear
     app._translator.translate.side_effect = lambda text, source: "translated " + text
     app._asr.finish.side_effect = lambda: app._on_crispasr_result(1, "final", 0, "ja")
     app._asr_thread = threading.Thread(target=app._asr_loop, daemon=True)
@@ -153,7 +154,8 @@ def test_stop_drains_final_asr_translation_and_clears_history(pipeline, tmp_path
     assert [line.strip() for line in lines if line.startswith("  ->")] == [
         *(f"-> translated segment{i}" for i in range(30)), "-> translated final"]
     assert app._translator.record_source.call_count == 31
-    assert path.read_text(encoding="utf-8") == ""
+    assert store.snapshot() == ()
+    app._translator.clear_shared_history.assert_called_once()
     assert app._asr_thread is None and app._translation_thread is None
     assert not app._accept_asr_results
 

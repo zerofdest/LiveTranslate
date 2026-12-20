@@ -8,10 +8,10 @@ from livetranslate.config.defaults import (
     API_CONNECT_TIMEOUT, HYMT_PROFILE, HY_MT_OPTIONS,
     LOCAL_HOST, PROMPT_DEFAULTS, SERVER_DEFAULTS,
 )
-from livetranslate.paths import SOURCE_HISTORY_FILE, GLOSSARY_INDEX_FILE
+from livetranslate.paths import GLOSSARY_INDEX_FILE
 from livetranslate.config.snapshot import GatewaySettings, GatewaySettingsSlot
 from livetranslate.translation.glossary import get_glossary_index
-from livetranslate.translation.history import read_source_history
+from livetranslate.translation.history import SourceHistoryStore
 from livetranslate.translation.hymt import diagnostics
 from livetranslate.translation.hymt.prompt import build_prompt, sanitize
 from livetranslate.translation.plamo.gateway import Handler, make_server
@@ -37,14 +37,14 @@ class HymtHandler(Handler):
 class HymtService:
     def __init__(self, backend_port, model, *, temperature=HY_MT_OPTIONS["temperature"],
                  max_tokens=SERVER_DEFAULTS["n_predict"], settings: GatewaySettings,
-                 history_path=SOURCE_HISTORY_FILE, glossary_output=GLOSSARY_INDEX_FILE,
+                 history_store=None, glossary_output=GLOSSARY_INDEX_FILE,
                  console_writer=diagnostics.console):
         self.backend_port = backend_port
         self.model = model
         self.temperature = temperature
         self.max_tokens = max_tokens
         self._settings = GatewaySettingsSlot(settings)
-        self.history_path = history_path
+        self.history_store = history_store if history_store is not None else SourceHistoryStore()
         self.glossary_output = glossary_output
         self.console_writer = console_writer
 
@@ -65,7 +65,7 @@ class HymtService:
                     else None)
         prompt = build_prompt(
             text, instruction,
-            background_text=read_source_history(text, settings.context_turns, self.history_path),
+            background_text=self.history_store.get_context(text, settings.context_turns),
             glossary_index=glossary,
         )
         payload = {"model": self.model, "prompt": prompt, "max_tokens": self.max_tokens,

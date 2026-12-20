@@ -83,7 +83,7 @@ def test_api_timeout_defaults_and_hot_update(tmp_path, monkeypatch):
     settings = tmp_path / "settings.json"
     settings.write_text('{"timeout": 20}')
     service = gateway.PlamoService(1234, "model", settings=GatewaySettings.from_settings({}, PLAMO_PROFILE),
-                                  history_path=tmp_path / "history.txt",
+                                  history_store=history.SourceHistoryStore(),
                                   glossary_output=tmp_path / "glossary.json")
     request = Mock(return_value=completion())
     monkeypatch.setattr(gateway, "_request", request)
@@ -142,8 +142,7 @@ class FakeLlama(BaseHTTPRequestHandler):
 @pytest.fixture
 def plamo_session(tmp_path):
     source, index = tmp_path / "terms.txt", tmp_path / "glossary_index.json"
-    history_path, settings = tmp_path / "history.txt", tmp_path / "settings.json"
-    history.clear_history(history_path)
+    store = history.SourceHistoryStore()
     previous = {}
     config = None
     service = None
@@ -166,19 +165,19 @@ def plamo_session(tmp_path):
     backend = ThreadingHTTPServer(("127.0.0.1", 0), FakeLlama)
     backend.requests, backend.responses = [], []
     service = gateway.PlamoService(backend.server_port, "test-model", settings=config,
-                                  history_path=history_path, glossary_output=index)
+                                  history_store=store, glossary_output=index)
     with serving(backend), serving(gateway.make_server(0, service)) as server:
         url = f"http://127.0.0.1:{server.server_port}/translate"
         translator = tm.Translator(url, "", "test-model", prompt_profile=tm.PLAMO_PROFILE,
                                    target_language="zh-hant", thinking_style="off")
         yield SimpleNamespace(backend=backend, server=server, translator=translator, configure=configure,
-                              source=source, index=index, history=history_path, url=url)
+                              source=source, index=index, history=store, url=url)
 
 
 def test_plamo_http_pfml_context_glossary_and_flusher(plamo_session):
     s = plamo_session
-    for item in ("old", "first", "second", "ぶいすぽ"):
-        history.record_source(item, s.history)
+    for number, item in enumerate(("old", "first", "second", "ぶいすぽ"), 1):
+        s.history.record(number, item)
     assert s.translator.translate("ぶいすぽ", "ja") == "Translated"
     assert s.translator.last_usage == (42, 3)
     assert s.translator._client is None
@@ -191,15 +190,17 @@ def test_plamo_http_pfml_context_glossary_and_flusher(plamo_session):
         plamo.TAG + "glossary" + plamo.INDEX + "ぶいすぽ" + plamo.ITEM + "VSPO!" +
         plamo.TAG + "input" + plamo.KEY + "lang" + plamo.VAL + "ja" + plamo.MSG + "ぶいすぽ" +
         plamo.TAG + "output" + plamo.KEY + "lang" + plamo.VAL + "zh-hant" + plamo.MSG)
+    before_flusher = s.history.snapshot()
     url = client.flusher_url(s.server.server_port, "ja", "zh-hant")
     with urlopen(url.replace("$q", quote("日本 & +", safe="")), timeout=3) as result:
         assert json.load(result)["sentences"] == [{"trans": "Translated"}]
     raw = s.backend.requests[-1][1]["prompt"]
     assert "日本 & +" in raw and "first" not in raw
+    assert s.history.snapshot() == before_flusher
     assert plamo.TAG + "glossary" not in raw
     # New context count changes the next request without rewriting history.
     settings = s.server.service._settings.get()
-    original_history = s.history.read_bytes()
+    original_history = s.history.snapshot()
     s.server.service.update_settings(replace(settings, context_turns=0, revision=settings.revision+1))
     s.translator.translate("ぶいすぽ", "ja")
     assert "first" not in s.backend.requests[-1][1]["prompt"]
@@ -207,7 +208,7 @@ def test_plamo_http_pfml_context_glossary_and_flusher(plamo_session):
     s.translator.translate("ぶいすぽ", "ja")
     raw = s.backend.requests[-1][1]["prompt"]
     assert "second" in raw and "first" not in raw
-    assert s.history.read_bytes() == original_history
+    assert s.history.snapshot() == original_history
 
 
 def test_plamo_empty_retry_partial_length_and_error_are_request_local(plamo_session):
@@ -250,28 +251,46 @@ def test_plamo_gateway_cache_refreshes_only_on_committed_revision(plamo_session)
     assert plamo.ITEM + "Recovered" in prompt_for_term()
 
 
-def test_shared_history_is_bounded_and_context_zero_preserves_recent_sources(tmp_path):
-    path = tmp_path / "source_history.txt"
+def test_shared_history_is_bounded_and_context_zero_preserves_recent_sources():
+    store = history.SourceHistoryStore()
     sources = [f"原文 {i}" for i in range(50)]
-    for source in sources:
-        history.record_source(source, path)
-    assert path.read_text(encoding="utf-8").splitlines() == sources[-21:]
-    assert history.read_source_history(sources[-1], 3, path) == "\n".join(sources[-4:-1])
-    history.record_source("disabled", path)
-    assert history.read_source_history("disabled", 0, path) == ""
-    history.record_source("enabled", path)
+    for number, source in enumerate(sources, 1):
+        store.record(number, source)
+    assert store.snapshot() == tuple(sources[-21:])
+    assert store.get_context(sources[-1], 3) == "\n".join(sources[-4:-1])
+    store.record(51, "disabled")
+    assert store.get_context("disabled", 0) == ""
+    store.record(52, "enabled")
     expected = [*sources[-19:], "disabled", "enabled"]
-    assert path.read_text(encoding="utf-8").splitlines() == expected
-    assert history.read_source_history("enabled", 20, path) == "\n".join(expected[:-1])
-    assert history.read_source_history("disabled", 20, path) == ""
-    history.clear_history(path)
-    history.record_source("3", path)
-    history.record_source("next", path)
-    assert path.read_text() == "3\nnext\n"
-    assert history.read_source_history("next", 1, path) == "3"
+    assert store.snapshot() == tuple(expected)
+    assert store.get_context("enabled", 20) == "\n".join(expected[:-1])
+    assert store.get_context("disabled", 20) == ""
+    store.clear()
+    store.record(53, "3")
+    store.record(54, "next")
+    assert store.snapshot() == ("3", "next")
+    assert store.get_context("next", 1) == "3"
+
+
+def test_history_replay_distinct_identical_text_and_clear():
+    store = history.SourceHistoryStore()
+    assert store.record(1, "one\ntwo") == "one two"
+    assert store.record(1, "one\ntwo") == "one two"
+    assert store.snapshot() == ("one two",)
+    store.record(2, "one two")
+    assert store.get_context("one two", 20) == "one two"
+    for segment_id, source in [(1, "one two"), (2, "conflict"), (True, "bad")]:
+        with pytest.raises(ValueError):
+            store.record(segment_id, source)
+    store.clear()
+    with pytest.raises(ValueError):
+        store.record(2, "one two")
+    store.record(3, "new")
+    assert store.snapshot() == ("new",)
+
 
 def test_hymt_gateway_reads_shared_context_glossary_and_extra_targets(monkeypatch, tmp_path):
-    path = tmp_path / "source_history.txt"
+    store = history.SourceHistoryStore()
     settings, source, index = (tmp_path / name for name in ("settings.json", "terms.txt", "glossary_index.json"))
     source.write_text("ぶい,Short\nぶいすぽ,VSPO!\nｶﾞ,Voiced\nunused,Not sent\n", encoding="utf-8")
     local = {"glossary_path": str(source), "context_turns": 2}
@@ -282,18 +301,22 @@ def test_hymt_gateway_reads_shared_context_glossary_and_extra_targets(monkeypatc
             "translation_prompts": {"hymt3": "Translate {source_lang} into {target_lang}."}}, HYMT_PROFILE, revision)
 
     config = config_for(local, 0)
-    monkeypatch.setattr(tm, "record_source", lambda text: history.record_source(text, path))
+    def record(action, *, segment_id, text):
+        assert action == "history_record"
+        store.record(segment_id, text)
+        return {"segment_id": segment_id}
+    monkeypatch.setattr(tm, "managed_request", record)
     monkeypatch.setattr(tm, "make_openai_client", Mock(side_effect=AssertionError("local client must not use SDK")))
     plamo_t = tm.Translator("http://localhost/translate", "", "plamo", prompt_profile=tm.PLAMO_PROFILE)
     plamo_t.set_context_turns(2)
-    for text in ("too old", "unused", "previous"):
-        plamo_t.record_source(text)
+    for number, text in enumerate(("too old", "unused", "previous"), 1):
+        plamo_t.record_source(text, number)
 
     backend = ThreadingHTTPServer(("127.0.0.1", 0), FakeLlama)
     backend.requests, backend.responses = [], []
     console = Mock()
     service = hymt_gateway.HymtService(backend.server_port, "test-hymt", temperature=.4, max_tokens=128,
-                                       settings=config, history_path=path, glossary_output=index,
+                                       settings=config, history_store=store, glossary_output=index,
                                        console_writer=console)
     received = []
 
@@ -308,7 +331,7 @@ def test_hymt_gateway_reads_shared_context_glossary_and_extra_targets(monkeypatc
                           system_prompt="GUI prompt must never be sent")
         t.set_context_turns(2)
         current = "ブイスぽ ガ ブイスぽ"
-        t.record_source(current)
+        t.record_source(current, 4)
         backend.responses.extend([completion("translated" + hymt.EOS, pt=12, ct=4)] * 2)
         assert t.translate(current, "ja") == "translated"
         raw = hymt.BOS + hymt.USER + (
@@ -325,15 +348,15 @@ def test_hymt_gateway_reads_shared_context_glossary_and_extra_targets(monkeypatc
         assert extra.translate(current, "ja") == "translated"
         assert backend.requests[-1][1]["prompt"] == raw.replace("繁體中文", "English")
         assert received[-1] == {"q": current, "sl": "ja", "tl": "en"}
-        assert path.read_text(encoding="utf-8").splitlines() == ["too old", "unused", "previous", current]
+        assert store.snapshot() == ("too old", "unused", "previous", current)
         assert any(raw in call.args[0] for call in console.call_args_list)
 
-        # Request-time reads, not snapshots: modify disk after the GUI has recorded the source.
-        history.clear_history(path)
-        history.record_source("fresh on disk", path)
-        history.record_source(current, path)
+        # Request-time in-memory reads: the gateway sees the latest store state.
+        store.clear()
+        store.record(5, "fresh in memory")
+        store.record(6, current)
         t.translate(current, "ja")
-        assert "[Background Information]\nfresh on disk" in backend.requests[-1][1]["prompt"]
+        assert "[Background Information]\nfresh in memory" in backend.requests[-1][1]["prompt"]
         assert "unused" not in backend.requests[-1][1]["prompt"]
 
         # A mismatched current source must not receive history.
@@ -346,12 +369,12 @@ def test_hymt_gateway_reads_shared_context_glossary_and_extra_targets(monkeypatc
         assert "Translate 中文 into Português." in backend.requests[-1][1]["prompt"]
         t.set_context_turns(0)
         service.update_settings(replace(config, revision=1, context_turns=0))
-        t.record_source("disabled")
+        t.record_source("disabled", 7)
         t.translate("disabled", "ja")
         assert "[Background Information]" not in backend.requests[-1][1]["prompt"]
         t.set_context_turns(2)
         service.update_settings(replace(config, revision=2, context_turns=2))
-        t.record_source("enabled")
+        t.record_source("enabled", 8)
         t.translate("enabled", "ja")
         assert f"[Background Information]\n{current}\ndisabled" in backend.requests[-1][1]["prompt"]
 
@@ -378,7 +401,7 @@ def test_hymt_gateway_reads_shared_context_glossary_and_extra_targets(monkeypatc
 def test_plamo_inflight_retry_keeps_original_settings(monkeypatch, tmp_path):
     initial = GatewaySettings.from_settings({"timeout": 5}, PLAMO_PROFILE)
     service = gateway.PlamoService(1234, "model", settings=initial,
-                                  history_path=tmp_path / "history.txt")
+                                  history_store=history.SourceHistoryStore())
     observed = []
     def raw_request(host, port, route, body, media_type, timeout):
         observed.append((json.loads(body)["prompt"], timeout))

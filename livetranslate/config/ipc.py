@@ -1,7 +1,7 @@
-"""Authenticated loopback control plane for settings bootstrap and commits.
+"""Authenticated loopback control plane for settings bootstrap, commits and source-history updates.
 
-No connection, polling, or on-disk configuration access is needed for inference.
-The public translation endpoint never accepts settings updates.
+Gateway inference reads settings and source context directly from memory.
+The public translation endpoint never accepts settings or source-history updates.
 """
 import json
 import logging

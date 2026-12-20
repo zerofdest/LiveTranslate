@@ -21,12 +21,11 @@ from pathlib import Path
 import psutil
 
 from livetranslate.translation.local.config import LOCAL_BACKEND, HYMT_GATEWAY_PORT_ENV, server_command
-from livetranslate.paths import APP_DIR, PYCACHE_DIR, SETTINGS_FILE, GLOSSARY_INDEX_FILE, initialize_layout
+from livetranslate.paths import APP_DIR, PYCACHE_DIR, SETTINGS_FILE, GLOSSARY_INDEX_FILE, DATA_DIR, initialize_layout
 from livetranslate.translation.local.catalog import PLAMO_MODELS
 from livetranslate.translation.hymt.diagnostics import ConsoleRelay, console as hymt_console
 from livetranslate.translation.hymt.gateway import HymtService, make_hymt_server
 from livetranslate.translation.plamo.gateway import PlamoService, make_server
-from livetranslate.translation.history import clear_history
 from livetranslate.translation.glossary import (
     GlossaryIndex, glossary_needs_update,
 )
@@ -51,7 +50,7 @@ def _load_bootstrap():
 
 
 class SettingsCoordinator:
-    """Supervisor cache of the latest durable GUI commit (one IPC dispatcher)."""
+    """Supervisor settings cache and authenticated source-history dispatcher."""
     def __init__(self, bootstrap, gateway=None, profile=None, gateway_settings=None):
         self.bootstrap = bootstrap
         self.gateway = gateway
@@ -64,6 +63,16 @@ class SettingsCoordinator:
         action = message["action"]
         if action == "bootstrap":
             return self.bootstrap
+        if action in ("history_record", "history_clear"):
+            if self.gateway is None:
+                raise ValueError("No managed local gateway")
+            store = self.gateway.service.history_store
+            if action == "history_clear":
+                store.clear()
+                return {}
+            segment_id = message["segment_id"]
+            store.record(segment_id, message["text"])
+            return {"segment_id": segment_id}
         if action != "commit":
             raise ValueError("Unknown settings action")
         revision = message["revision"]
@@ -272,7 +281,7 @@ def _run_server_tab(port, token):
 
 
 def _prepare_committed_local(settings):
-    """Migrate/recover the shared index and reset shared local source history."""
+    """Migrate/recover the shared glossary index."""
     local = settings.get(LOCAL_BACKEND) or {}
     if local.get("glossary_path"):
         migrate = glossary_needs_update(local, local)
@@ -292,7 +301,6 @@ def _prepare_committed_local(settings):
             if result.glossary_error:
                 print(f"[llama.cpp] Glossary error: {result.glossary_error}; translating without glossary.", flush=True)
             settings = service.persisted_snapshot()
-    clear_history()
     return settings
 
 
@@ -327,6 +335,11 @@ def _launch(window, bootstrap=None):
     terminal = shutil.which("wt.exe")
     if bootstrap is None:
         bootstrap = _load_bootstrap()
+        # Remove the retired file once on upgrade, without reading its contents.
+        try:
+            (DATA_DIR / "source_history.txt").unlink(missing_ok=True)
+        except OSError as error:
+            print(f"[LiveTranslate] Could not remove legacy source history: {error}", flush=True)
     while True:
         is_local = bootstrap["saved"].get("translation_backend") == LOCAL_BACKEND
         if is_local and not window and terminal:
@@ -409,14 +422,10 @@ def _launch(window, bootstrap=None):
             # The channel has joined any acknowledged commit before restart.
             bootstrap = coordinator.bootstrap
         finally:
-            try:
-                _close_gateway(gateway, gateway_worker)
-                if relay is not None:
-                    relay.close()
-                stopped = _stop_server_tab(connection)
-            finally:
-                if command is not None:
-                    clear_history()
+            _close_gateway(gateway, gateway_worker)
+            if relay is not None:
+                relay.close()
+            stopped = _stop_server_tab(connection)
         if not stopped:
             print("[LiveTranslate] Could not confirm that llama-server.exe exited.", flush=True)
             if result == RESTART_EXIT_CODE:

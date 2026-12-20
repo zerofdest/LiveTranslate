@@ -11,15 +11,12 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import count
 
-from livetranslate.paths import (
-    SOURCE_HISTORY_FILE as HISTORY_PATH,
-    GLOSSARY_INDEX_FILE,
-)
+from livetranslate.paths import GLOSSARY_INDEX_FILE
 from livetranslate.translation.plamo.prompt import (
     normalize_language_code, build_pfml3_prompt, sanitize, STOP_STRINGS,
 )
 from livetranslate.translation.glossary import EMPTY_INDEX, get_glossary_index
-from livetranslate.translation.history import read_source_history
+from livetranslate.translation.history import SourceHistoryStore
 from livetranslate.translation.plamo.client import _request
 
 log = logging.getLogger("LiveTranslate.PLaMo")
@@ -168,13 +165,13 @@ class Handler(BaseHTTPRequestHandler):
 
 class PlamoService:
     def __init__(self, backend_port, model, *, settings: GatewaySettings,
-                 history_path=HISTORY_PATH, glossary_output=GLOSSARY_INDEX_FILE,
+                 history_store=None, glossary_output=GLOSSARY_INDEX_FILE,
                  console_writer=None):
         self.backend_port = backend_port
         self.model = model
         self._settings = GatewaySettingsSlot(settings)
         self.console_writer = console_writer or (lambda message: print(message, flush=True))
-        self.history_path = history_path
+        self.history_store = history_store if history_store is not None else SourceHistoryStore()
         self.glossary_output = glossary_output
         self._request_ids = count(1)
         self._console_lock = threading.Lock()
@@ -208,7 +205,7 @@ class PlamoService:
         glossary = self._prepared_glossary(settings).match(sanitize(text))
         pfml = build_pfml3_prompt(
             text, target_lang, source_lang=source_lang, prompt=settings.prompt,
-            source_history=read_source_history(text, settings.context_turns, self.history_path),
+            source_history=self.history_store.get_context(text, settings.context_turns),
             glossary=glossary,
         )
         timeout = settings.timeout
