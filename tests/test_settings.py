@@ -166,7 +166,7 @@ def transaction(qt, tmp_path, monkeypatch):
     qt.processEvents()
 
 
-def test_tray_model_switch_does_not_silently_confirm_unrelated_draft(transaction, monkeypatch):
+def test_quick_model_switch_does_not_silently_confirm_unrelated_draft(transaction, monkeypatch):
     from livetranslate.ui.message_box import SilentMessageBox
 
     panel, restart, applied, path = transaction(translation_backend=LOCAL_BACKEND)
@@ -174,13 +174,13 @@ def test_tray_model_switch_does_not_silently_confirm_unrelated_draft(transaction
     panel._timeout_spin.setValue(original_timeout + 1)
     question = Mock(return_value=SilentMessageBox.StandardButton.No)
     monkeypatch.setattr(SilentMessageBox, "question", question)
-    panel.switch_model_from_tray(LOCAL_BACKEND, HYMT_18B_MODELS[0])
+    panel.switch_model_from_quick_controls(LOCAL_BACKEND, HYMT_18B_MODELS[0])
     question.assert_called_once()
     assert path.read_text() == "{}"
     assert panel._timeout_spin.value() == original_timeout + 1
     restart.assert_not_called()
     question.return_value = SilentMessageBox.StandardButton.Yes
-    panel.switch_model_from_tray(LOCAL_BACKEND, HYMT_18B_MODELS[0])
+    panel.switch_model_from_quick_controls(LOCAL_BACKEND, HYMT_18B_MODELS[0])
     saved = json.loads(path.read_text())
     assert saved["timeout"] == original_timeout
     assert saved[LOCAL_BACKEND]["model"] == HYMT_18B_MODELS[0]
@@ -395,12 +395,32 @@ def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkey
             code = action.text().split(" - ", 1)[0]
             assert action.isEnabled() == (not haas or code == "ja")
             assert action.isChecked() == (code == expected)
+        def verify_quick_selectors():
+            for key, title in (
+                    ("asr_model", "tray_menu_asr_model"),
+                    ("translation_model", "tray_menu_translation_model"),
+                    ("asr_language", "tray_menu_asr_lang"),
+                    ("target_language", "tray_menu_target_lang")):
+                combo = overlay.selection_combos[key]
+                choices = next(a.menu() for a in menu.actions() if a.text() == t(title))
+                assert [(combo.itemText(i), combo.itemData(i),
+                         combo.model().item(i).isEnabled()) for i in range(combo.count())] == [
+                    (a.text(), a.data(), a.isEnabled()) for a in choices.actions()]
+                assert [a.data() for a in choices.actions() if a.isChecked()] == [combo.currentData()]
+
+        verify_quick_selectors()
+        assert handle._source_lang.y() == handle._asr_model_combo.y()
+        assert handle._target_lang.y() == handle._model_combo.y()
+        assert handle._source_lang.y() < handle._target_lang.y()
+        assert handle._source_lang.x() < handle._asr_model_combo.x()
+        assert handle._target_lang.x() < handle._model_combo.x()
         writes.reset_mock()
 
-        handle._model_combo.setCurrentIndex(1)
+        handle._model_combo.setCurrentIndex(handle._model_combo.findText("API: PLaMo"))
         writes.assert_called_once()
         assert service.snapshot()["active_model"] == 1
         assert handle._target_lang.currentData() == service.snapshot()["target_language"] == "en"
+        verify_quick_selectors()
 
         writes.reset_mock()
         target_menu = next(action.menu() for action in menu.actions()
@@ -409,6 +429,7 @@ def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkey
         ja.trigger()
         writes.assert_called_once()
         assert handle._target_lang.currentData() == json.loads(path.read_text())["target_language"] == "ja"
+        verify_quick_selectors()
 
         writes.reset_mock()
         show_subtitle = next(a for a in menu.actions() if a.text() == t("subwin_show"))
@@ -419,12 +440,25 @@ def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkey
         before = service.snapshot()
         writes.reset_mock()
         writes.side_effect = OSError("read-only")
-        handle._model_combo.setCurrentIndex(0)
+        handle._model_combo.setCurrentIndex(handle._model_combo.findText("API: API"))
         writes.assert_called_once()
-        assert handle._model_combo.currentIndex() == 1
+        assert handle._model_combo.currentData() == ("openai_compatible", 1)
         assert handle._target_lang.currentData() == "ja"
         assert service.snapshot() == before == json.loads(path.read_text())
+        verify_quick_selectors()
         asr.assert_called_once()
+        writes.side_effect = None
+        writes.reset_mock()
+        handle._target_lang.setCurrentIndex(handle._target_lang.findData("zh-hant"))
+        writes.assert_called_once()
+        assert service.get("target_language") == "zh-hant"
+        verify_quick_selectors()
+        if not haas:
+            writes.reset_mock()
+            handle._source_lang.setCurrentIndex(handle._source_lang.findData("ja"))
+            writes.assert_called_once()
+            assert service.get("asr_language") == "ja"
+            verify_quick_selectors()
         if coordinator is not None:
             assert coordinator.bootstrap["saved"] == json.loads(path.read_text())
             assert coordinator.revision == service.revision
@@ -460,7 +494,8 @@ def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkey
 @pytest.mark.parametrize("change", [
     "translate", "asr", "asr_and_same_translate", "same_translate",
     "tray_translate", "tray_asr", "tray_missing_translate", "tray_missing_asr",
-    "tray_cancel_translate",
+    "tray_cancel_translate", "overlay_translate", "overlay_asr",
+    "overlay_missing_translate", "overlay_missing_asr", "overlay_cancel_translate",
 ])
 def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, change):
     """Exercise Confirm from the asynchronous local validation callback,
@@ -475,6 +510,10 @@ def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, chang
     from livetranslate.ui.settings.crispasr_local import CrispASRLocalSettings
     from livetranslate.ui.settings.translation_local import LocalTranslationSettings
     from livetranslate.ui.settings.runtime_validation import RuntimeProbe, RuntimeStatus
+
+    from_overlay = change.startswith("overlay_")
+    if from_overlay:
+        change = change.replace("overlay_", "tray_", 1)
 
     saved = {"translation_backend": LOCAL_BACKEND, "ui_lang": "en",
              LOCAL_BACKEND: {"model": PLAMO_MODEL},
@@ -581,13 +620,22 @@ def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, chang
                 assert [a.text() for a in trans_menu.actions() if a.isChecked()] == [PLAMO_MODEL]
                 choices = asr_menu if change.endswith("asr") else trans_menu
                 selected = "haas-ja-v1.0" if change.endswith("asr") else HYMT_18B_MODELS[0]
-                next(a for a in choices.actions() if a.text() == selected).trigger()
+                overlay = widgets["SubtitleOverlay"]
+                combo = overlay.selection_combos["asr_model" if change.endswith("asr") else "translation_model"]
+                assert [(combo.itemText(i), combo.itemData(i)) for i in range(combo.count())] == [
+                    (a.text(), a.data()) for a in choices.actions()]
+                action = next(a for a in choices.actions() if a.text() == selected)
+                if from_overlay:
+                    combo.setCurrentIndex(combo.findText(action.text()))
+                else:
+                    action.trigger()
+                assert combo.currentText() == ("cohere-transcribe-2" if change.endswith("asr") else PLAMO_MODEL)
                 assert not panel.isVisible()
                 assert [a.text() for a in choices.actions() if a.isChecked()] == [
                     "cohere-transcribe-2" if change.endswith("asr") else PLAMO_MODEL]
                 writes.assert_not_called()
                 if change == "tray_cancel_translate":
-                    QTimer.singleShot(150, finish_cancel)
+                    cancel_driver.start(20)
                 return
             panel.show()
             assert all(a.isChecked() for a in actions)
@@ -624,10 +672,18 @@ def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, chang
     def finish_cancel():
         try:
             panel = widgets["ControlPanel"]
-            assert panel.isVisible() and not panel._confirmation_pending
+            if panel._confirmation_pending:
+                # Runtime recheck is asynchronous; wait for the completed
+                # confirmation instead of assuming a fixed wall-clock delay.
+                cancel_driver.start(20)
+                return
+            assert panel.isVisible()
             assert panel._confirm_button.isEnabled()
             assert panel._local_translation.selected_model() == HYMT_18B_MODELS[0]
             assert panel.settings_service.get(LOCAL_BACKEND)["model"] == PLAMO_MODEL
+            assert widgets["SubtitleOverlay"].selection_combos["translation_model"].currentData() == (LOCAL_BACKEND, PLAMO_MODEL)
+            trans_menu = next(a.menu() for a in menus[0].actions() if a.text() == t("tray_menu_translation_model"))
+            assert [a.data() for a in trans_menu.actions() if a.isChecked()] == [(LOCAL_BACKEND, PLAMO_MODEL)]
             panel.close()
             finish_noop()
         except BaseException as error:
@@ -642,6 +698,9 @@ def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, chang
     watchdog = QTimer()
     watchdog.setSingleShot(True)
     watchdog.timeout.connect(lambda: qt.exit(98))
+    cancel_driver = QTimer()
+    cancel_driver.setSingleShot(True)
+    cancel_driver.timeout.connect(finish_cancel)
     driver.start(250)
     watchdog.start(5000)
     try:
@@ -680,6 +739,7 @@ def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, chang
     finally:
         driver.stop()
         watchdog.stop()
+        cancel_driver.stop()
         for action in actions:
             if not sip.isdeleted(action):
                 action.detach()

@@ -2,7 +2,7 @@
 LiveTranslate - Real-time translation using WASAPI loopback and CrispASR.
 """
 
-from livetranslate.config.defaults import STARTUP_CONFIG, USER_DEFAULTS, DEFAULT_SOURCE_LANGUAGE, OVERLAY_DEFAULTS, DEFAULT_SUBTITLE_WIN_SETTINGS
+from livetranslate.config.defaults import STARTUP_CONFIG, USER_DEFAULTS, OVERLAY_DEFAULTS, DEFAULT_SUBTITLE_WIN_SETTINGS
 
 import sys
 import signal
@@ -14,9 +14,6 @@ from datetime import datetime
 
 
 from livetranslate.ui.message_box import SilentMessageBox
-from livetranslate.translation.local.config import LOCAL_BACKEND, selected_model
-from livetranslate.translation.local.catalog import MODEL_ASSETS
-from livetranslate.translation.prompts import OPENAI_PROFILE
 from livetranslate.pipeline.controller import LiveTranslateApp
 
 from PyQt6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QDialog
@@ -40,15 +37,12 @@ from livetranslate.ui.settings.panel import ControlPanel
 from livetranslate.ui.settings.runtime_validation import RuntimeProbe
 from livetranslate.config.settings import _load_saved_settings
 from livetranslate.config.ipc import managed_request
-from livetranslate.config.service import SettingsService, model_list_for
-from livetranslate.asr.local_settings import ASR_DEFAULT, ASR_MODELS, CRISPASR_SETTINGS
+from livetranslate.config.service import SettingsService
+from livetranslate.ui.quick_selection import QuickSelectionControls
 from livetranslate.paths import SETTINGS_FILE, LOG_DIR, initialize_layout
 from livetranslate.ui.dialogs import ModelEditDialog
 from livetranslate.launcher import LAUNCHED_ENV, RESTART_EXIT_CODE, restart_after_exit
-from livetranslate.i18n import (
-    t, set_lang, get_lang, SOURCE_LANGUAGES, UI_LANGUAGES, DEFAULT_TARGET_LANGUAGE,
-    source_languages_for_model, source_language_selection, target_languages_for_model, target_language_selection,
-)
+from livetranslate.i18n import t, set_lang, get_lang, UI_LANGUAGES
 
 
 def setup_logging():
@@ -490,146 +484,8 @@ def main():
     overlay_menu.addAction(taskbar_action)
     menu.addMenu(overlay_menu)
 
-    # --- ASR / translation model submenus ---
-    asr_model_menu = QMenu(t("tray_menu_asr_model"), menu)
-    model_menu = QMenu(t("tray_menu_translation_model"), menu)
-    asr_model_group = QActionGroup(asr_model_menu)
-    model_action_group = QActionGroup(model_menu)
-
-    def _sync_model_menu_checks():
-        asr_model = (service.get(CRISPASR_SETTINGS) or {}).get("asr_model", ASR_DEFAULT)
-        backend = service.get("translation_backend")
-        translation_model = (selected_model(service.get(LOCAL_BACKEND) or {})
-                             if backend == LOCAL_BACKEND else service.get("active_model"))
-        for action in asr_model_group.actions():
-            action.setChecked(action.data() == ("asr", asr_model))
-        for action in model_action_group.actions():
-            action.setChecked(action.data() == (backend, translation_model))
-
-    def _tray_model_selected(kind, model):
-        # QAction checks optimistically; keep displaying only committed models
-        # until asynchronous validation, download and the Settings commit succeed.
-        _sync_model_menu_checks()
-        panel.switch_model_from_tray(kind, model)
-
-    def _add_model_action(target_menu, group, label, kind, model):
-        action = QAction(label, target_menu, checkable=True)
-        action.setData((kind, model))
-        group.addAction(action)
-        action.triggered.connect(lambda checked: _tray_model_selected(kind, model))
-        target_menu.addAction(action)
-
-    def _rebuild_model_menu():
-        for action in model_action_group.actions():
-            model_action_group.removeAction(action)
-        model_menu.clear()
-        for model in MODEL_ASSETS:
-            _add_model_action(model_menu, model_action_group, model, LOCAL_BACKEND, model)
-        api_models = service.get("models", [])
-        if api_models:
-            model_menu.addSeparator()
-            for i, model in enumerate(api_models):
-                name = model.get("name", model.get("model", "?"))
-                _add_model_action(model_menu, model_action_group, f"API: {name}", OPENAI_PROFILE, i)
-        _sync_model_menu_checks()
-
-    for model in ASR_MODELS:
-        _add_model_action(asr_model_menu, asr_model_group, model, "asr", model)
-    asr_model_menu.aboutToShow.connect(_sync_model_menu_checks)
-    model_menu.aboutToShow.connect(_rebuild_model_menu)
-    _rebuild_model_menu()
-    menu.addMenu(asr_model_menu)
-    menu.addMenu(model_menu)
-
-    def _restore_model_selection():
-        overlay.set_models(*service.model_list())
-        overlay.set_target_language(service.get("target_language"))
-        _sync_model_menu_checks()
-        _rebuild_target_language_menu()
-
-    def _switch_model(index):
-        # The overlay lists only active-backend models; its existing API
-        # hot-switch behavior remains unchanged.
-        if service.get("translation_backend", USER_DEFAULTS["translation_backend"]) == LOCAL_BACKEND:
-            _restore_model_selection()
-            return
-        _commit({"active_model": index}, restore=_restore_model_selection)
-
-    # --- Target language submenu ---
-    lang_menu = QMenu(t("tray_menu_target_lang"))
-    lang_action_group = QActionGroup(lang_menu)
-    lang_action_group.setExclusive(True)
-    _lang_actions = {}
-
-    def _rebuild_target_language_menu():
-        for action in list(_lang_actions.values()):
-            lang_action_group.removeAction(action)
-        lang_menu.clear()
-        _lang_actions.clear()
-        model = service.active_model()
-        current = target_language_selection(
-            service.get("target_language", DEFAULT_TARGET_LANGUAGE), model,
-        )
-        for code, name in target_languages_for_model(model):
-            action = QAction(f"{code} - {name}", lang_menu, checkable=True)
-            lang_action_group.addAction(action)
-            action.triggered.connect(lambda checked, lc=code: _switch_target_language(lc))
-            lang_menu.addAction(action)
-            _lang_actions[code] = action
-            action.setChecked(code == current)
-
-    lang_menu.aboutToShow.connect(_rebuild_target_language_menu)
-
-    def _restore_target_language():
-        overlay.set_target_language(service.get("target_language"))
-        _rebuild_target_language_menu()
-
-    def _switch_target_language(code):
-        _commit({"target_language": code}, restore=_restore_target_language)
-
-    def _sync_selection_menus(previous, current, origin):
-        _sync_model_menu_checks()
-        if origin == "startup" or model_list_for(previous) != model_list_for(current):
-            _rebuild_target_language_menu()
-        elif previous.get("target_language") != current.get("target_language"):
-            _rebuild_target_language_menu()
-
-    service.committed.connect(_sync_selection_menus)
-
-    menu.addMenu(lang_menu)
-
-    # --- ASR Source Language submenu ---
-    asr_lang_menu = QMenu(t("tray_menu_asr_lang"))
-    asr_lang_action_group = QActionGroup(asr_lang_menu)
-    asr_lang_action_group.setExclusive(True)
-    _asr_lang_actions = {}
-    for code, name in SOURCE_LANGUAGES:
-        label = t("asr_lang_auto") if code == "auto" else name
-        action = QAction(f"{code} - {label}", checkable=True)
-        asr_lang_action_group.addAction(action)
-        action.triggered.connect(lambda checked, c=code: _switch_asr_language(c))
-        asr_lang_menu.addAction(action)
-        _asr_lang_actions[code] = action
-
-    def _sync_asr_language_controls(*_):
-        model = (service.get(CRISPASR_SETTINGS) or {}).get("asr_model")
-        code = source_language_selection(service.get("asr_language", DEFAULT_SOURCE_LANGUAGE), model)
-        overlay.set_source_language(code, model)
-        allowed = dict(source_languages_for_model(model))
-        for lang, action in _asr_lang_actions.items():
-            action.setEnabled(lang in allowed)
-            _set_checked(action, lang == code)
-
-    def _switch_asr_language(code):
-        _commit({"asr_language": code}, restore=_sync_asr_language_controls)
-
-    service.committed.connect(
-        lambda previous, current, origin: _sync_asr_language_controls()
-        if (origin == "startup" or previous.get("asr_language") != current.get("asr_language")
-            or (previous.get(CRISPASR_SETTINGS) or {}).get("asr_model")
-            != (current.get(CRISPASR_SETTINGS) or {}).get("asr_model")) else None)
-
-    menu.addMenu(asr_lang_menu)
+    # Shared ASR/translation model and language selectors (tray + overlay).
+    quick_selection = QuickSelectionControls(service, panel, overlay, menu, _commit)
     menu.addSeparator()
 
     # --- Export submenu ---
@@ -690,10 +546,6 @@ def main():
 
     # --- Connect overlay signals ---
     overlay.settings_requested.connect(panel_action.toggle_window)
-    overlay.target_language_changed.connect(_switch_target_language)
-
-    overlay.source_language_changed.connect(_switch_asr_language)
-    overlay.model_switch_requested.connect(_switch_model)
     overlay.hide_requested.connect(on_toggle_overlay)
     overlay.quit_requested.connect(on_quit)
 

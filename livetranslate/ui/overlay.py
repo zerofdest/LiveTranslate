@@ -34,9 +34,6 @@ class SubtitleOverlay(QWidget):
     update_asr_device_signal = pyqtSignal(str)
 
     settings_requested = pyqtSignal()
-    target_language_changed = pyqtSignal(str)
-    source_language_changed = pyqtSignal(str)
-    model_switch_requested = pyqtSignal(int)
     hide_requested = pyqtSignal()
     quit_requested = pyqtSignal()
     subtitle_toggled = pyqtSignal()
@@ -106,9 +103,6 @@ class SubtitleOverlay(QWidget):
         self._handle.click_through_toggled.connect(self._set_click_through)
         self._handle.topmost_toggled.connect(self._set_topmost)
         self._handle.taskbar_toggled.connect(self._set_taskbar)
-        self._handle.target_language_changed.connect(self.target_language_changed.emit)
-        self._handle.source_language_changed.connect(self.source_language_changed.emit)
-        self._handle.model_changed.connect(self.model_switch_requested.emit)
         self._handle.hide_clicked.connect(self.hide_requested.emit)
         self._handle.clear_clicked.connect(self._on_clear)
         self._handle.quit_clicked.connect(self.quit_requested.emit)
@@ -431,17 +425,9 @@ class SubtitleOverlay(QWidget):
     def update_asr_device(self, device: str):
         self.update_asr_device_signal.emit(device)
 
-    def set_target_language(self, lang: str):
-        self._handle.set_target_language(lang)
-
-    def set_source_language(self, lang: str, asr_model=None):
-        self._handle.set_source_language(lang, asr_model)
-
-    def set_models(self, models: list, active_index: int = 0):
-        self._handle.set_models(models, active_index)
-
-    def set_target_model(self, model):
-        self._handle.set_target_model(model)
+    @property
+    def selection_combos(self):
+        return self._handle.selection_combos
 
     def clear(self):
         self.clear_signal.emit()

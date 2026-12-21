@@ -103,11 +103,6 @@ class LiveTranslateApp:
         self._settings_service = service
         service.settings_changed.connect(self._on_settings_changed)
         service.model_changed.connect(self._on_model_changed)
-        service.models_list_changed.connect(self._on_models_list_changed)
-
-    def _on_models_list_changed(self, models: list, active_idx: int):
-        if self._overlay:
-            self._overlay.set_models(models, active_idx)
 
     def _on_settings_changed(self, settings):
         previous = self._runtime_settings
@@ -128,8 +123,6 @@ class LiveTranslateApp:
                 self._target_language = settings["target_language"]
                 if self._translator:
                     self._translator.set_target_language(self._target_language)
-            if self._overlay:
-                self._overlay.set_target_language(self._target_language)
         if changed("timeout") and self._translator:
             self._translator.set_timeout(settings["timeout"])
         if changed("auto_save_transcript"):
@@ -212,8 +205,6 @@ class LiveTranslateApp:
         log.info(
             f"Switching translator: {model_config['name']} ({model_config['model']})"
         )
-        if self._overlay:
-            self._overlay.set_target_model(model_config)
         settings = self._settings_service.select("target_language", "translation_prompts", "timeout") if self._settings_service else self._config["translation"]
         selected = target_language_selection(settings.get("target_language", self._target_language), model_config)
         profile = model_config.get("prompt_profile", OPENAI_PROFILE)

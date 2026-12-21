@@ -1,17 +1,14 @@
 """Overlay header, model and language selectors."""
 
-from livetranslate.config.defaults import OVERLAY_DEFAULTS, DEFAULT_SOURCE_LANGUAGE
+from livetranslate.config.defaults import OVERLAY_DEFAULTS
 
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QCursor, QFont
 from PyQt6.QtWidgets import (
-    QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton,
+    QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLabel, QPushButton,
     QSizePolicy, QVBoxLayout, QWidget,
 )
-from livetranslate.i18n import (
-    t, SOURCE_LANGUAGES, TARGET_LANGUAGES, DEFAULT_TARGET_LANGUAGE,
-    source_language_selection, source_languages_for_model, target_language_selection, target_languages_for_model,
-)
+from livetranslate.i18n import t
 
 
 _BTN_CSS = """
@@ -80,7 +77,7 @@ _CHECK_CSS = (
 
 
 class DragHandle(QWidget):
-    """Top bar: row1=title+buttons, row2=checkboxes+combos."""
+    """Top bar with actions, checkboxes and two quick-selection rows."""
 
     settings_clicked = pyqtSignal()
     subtitle_clicked = pyqtSignal()
@@ -88,9 +85,6 @@ class DragHandle(QWidget):
     topmost_toggled = pyqtSignal(bool)
     auto_scroll_toggled = pyqtSignal(bool)
     taskbar_toggled = pyqtSignal(bool)
-    target_language_changed = pyqtSignal(str)
-    source_language_changed = pyqtSignal(str)
-    model_changed = pyqtSignal(int)
     clear_clicked = pyqtSignal()
     hide_clicked = pyqtSignal()
     quit_clicked = pyqtSignal()
@@ -100,7 +94,6 @@ class DragHandle(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._mode = "full"
-        self.setFixedHeight(62)
         self.setStyleSheet("background: rgba(60, 60, 80, 200); border-radius: 4px;")
 
         outer = QVBoxLayout(self)
@@ -168,7 +161,7 @@ class DragHandle(QWidget):
 
         outer.addLayout(row1)
 
-        # Row 2 area: checkboxes (row 2a) + model/lang combos (row 2b)
+        # Expanded controls: checkboxes and two language/model rows
         self._row2_widget = QWidget()
         self._row2_widget.setStyleSheet("background: transparent;")
         row2_outer = QVBoxLayout(self._row2_widget)
@@ -215,122 +208,46 @@ class DragHandle(QWidget):
         row2a.addStretch()
         row2_outer.addLayout(row2a)
 
-        # Row 2b: model + source language + target language combos (stretch to fill)
-        row2b = QHBoxLayout()
-        row2b.setContentsMargins(0, 0, 0, 0)
-        row2b.setSpacing(4)
+        # Source + ASR Model, then Target + Translation Model.
+        selection_grid = QGridLayout()
+        selection_grid.setContentsMargins(0, 0, 0, 0)
+        selection_grid.setHorizontalSpacing(4)
+        selection_grid.setVerticalSpacing(2)
 
-        _lbl_css = "color: #888; background: transparent;"
-        _lbl_font = QFont("Consolas", 8)
-        _combo_font = QFont("Consolas", 8)
+        def add_selector(row, column, label):
+            lbl = QLabel(label)
+            lbl.setFont(QFont("Consolas", 8))
+            lbl.setStyleSheet("color: #888; background: transparent;")
+            selection_grid.addWidget(lbl, row, column)
+            combo = QComboBox()
+            combo.setFixedHeight(18)
+            combo.setFont(QFont("Consolas", 8))
+            combo.setStyleSheet(_COMBO_CSS)
+            combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            # Long GGUF/API names must not force the overlay wider.
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(6)
+            selection_grid.addWidget(combo, row, column + 1)
+            return combo
 
-        model_lbl = QLabel(t("model_label"))
-        model_lbl.setFont(_lbl_font)
-        model_lbl.setStyleSheet(_lbl_css)
-        row2b.addWidget(model_lbl)
-
-        self._model_combo = QComboBox()
-        self._model_combo.setFixedHeight(18)
-        self._model_combo.setFont(_combo_font)
-        self._model_combo.setStyleSheet(_COMBO_CSS)
-        self._model_combo.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
-        )
-        self._model_combo.currentIndexChanged.connect(self._on_model_index_changed)
-        row2b.addWidget(self._model_combo, 3)
-
-        src_lbl = QLabel(t("source_label"))
-        src_lbl.setFont(_lbl_font)
-        src_lbl.setStyleSheet(_lbl_css)
-        row2b.addWidget(src_lbl)
-
-        self._source_lang = QComboBox()
-        self._source_lang.setFixedHeight(18)
-        self._source_lang.setFont(_combo_font)
-        self._source_lang.setStyleSheet(_COMBO_CSS)
-        self._source_lang.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
-        )
-        for code, native in SOURCE_LANGUAGES:
-            label = t("asr_lang_auto") if code == "auto" else native
-            self._source_lang.addItem(f"{code} - {label}", code)
-        self._source_lang.currentIndexChanged.connect(
-            lambda idx: self.source_language_changed.emit(
-                self._source_lang.currentData() or DEFAULT_SOURCE_LANGUAGE
-            )
-        )
-        row2b.addWidget(self._source_lang, 2)
-
-        tgt_lbl = QLabel(t("target_label"))
-        tgt_lbl.setFont(_lbl_font)
-        tgt_lbl.setStyleSheet(_lbl_css)
-        row2b.addWidget(tgt_lbl)
-
-        self._target_lang = QComboBox()
-        self._target_lang.setFixedHeight(18)
-        self._target_lang.setFont(_combo_font)
-        self._target_lang.setStyleSheet(_COMBO_CSS)
-        self._target_lang.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
-        )
-        self._target_model = None
-        self._target_catalog = TARGET_LANGUAGES
-        for code, name in self._target_catalog:
-            self._target_lang.addItem(f"{code} - {name}", code)
-        self._target_lang.currentIndexChanged.connect(
-            lambda idx: self.target_language_changed.emit(
-                self._target_lang.currentData() or DEFAULT_TARGET_LANGUAGE
-            )
-        )
-        row2b.addWidget(self._target_lang, 2)
-
-        row2_outer.addLayout(row2b)
-
+        self._source_lang = add_selector(0, 0, t("source_label"))
+        self._asr_model_combo = add_selector(0, 2, t("tray_menu_asr_model") + ":")
+        self._target_lang = add_selector(1, 0, t("target_label"))
+        self._model_combo = add_selector(1, 2, t("tray_menu_translation_model") + ":")
+        selection_grid.setColumnStretch(1, 2)
+        selection_grid.setColumnStretch(3, 3)
+        row2_outer.addLayout(selection_grid)
         outer.addWidget(self._row2_widget)
+        self.setFixedHeight(outer.sizeHint().height())
 
-    def set_target_language(self, lang: str):
-        idx = self._target_lang.findData(target_language_selection(lang, self._target_model))
-        if idx >= 0:
-            self._target_lang.blockSignals(True)
-            self._target_lang.setCurrentIndex(idx)
-            self._target_lang.blockSignals(False)
-
-    def set_source_language(self, lang: str, asr_model=None):
-        idx = self._source_lang.findData(source_language_selection(lang, asr_model))
-        if idx >= 0:
-            blocked = self._source_lang.blockSignals(True)
-            self._source_lang.setCurrentIndex(idx)
-            self._source_lang.setEnabled(len(source_languages_for_model(asr_model)) > 1)
-            self._source_lang.blockSignals(blocked)
-
-    def set_target_model(self, model):
-        previous = self._target_lang.currentData()
-        self._target_model = model
-        catalog = target_languages_for_model(model)
-        if catalog == self._target_catalog:
-            return
-        self._target_catalog = catalog
-        selected = target_language_selection(previous, model)
-        blocked = self._target_lang.blockSignals(True)
-        self._target_lang.clear()
-        for code, name in catalog:
-            self._target_lang.addItem(f"{code} - {name}", code)
-        self._target_lang.setCurrentIndex(self._target_lang.findData(selected))
-        self._target_lang.blockSignals(blocked)
-
-    def _on_model_index_changed(self, index):
-        self.set_target_model(self._model_combo.currentData())
-        self.model_changed.emit(index)
-
-    def set_models(self, models: list, active_index: int = 0):
-        self._model_combo.blockSignals(True)
-        self._model_combo.clear()
-        for m in models:
-            self._model_combo.addItem(m.get("name", m.get("model", "?")), m)
-        if 0 <= active_index < self._model_combo.count():
-            self._model_combo.setCurrentIndex(active_index)
-        self._model_combo.blockSignals(False)
-        self.set_target_model(self._model_combo.currentData())
+    @property
+    def selection_combos(self):
+        return {
+            "asr_language": self._source_lang,
+            "asr_model": self._asr_model_combo,
+            "target_language": self._target_lang,
+            "translation_model": self._model_combo,
+        }
 
     @property
     def auto_scroll(self) -> bool:
@@ -348,7 +265,8 @@ class DragHandle(QWidget):
         self._clear_btn.setVisible(not compact)
         self._subtitle_btn.setVisible(not compact)
         self._mode_btn.setText(t("mode_compact") if compact else t("mode_full"))
-        self.setFixedHeight(24 if compact else 62)
+        self.layout().invalidate()
+        self.setFixedHeight(self.layout().sizeHint().height())
 
     def set_mode(self, mode: str):
         if mode != self._mode:

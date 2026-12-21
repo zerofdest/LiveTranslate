@@ -941,8 +941,8 @@ class ControlPanel(QWidget):
         self._reset_positions_pending = True
         SilentMessageBox.information(self, self.windowTitle(), "Window positions will reset on Confirm.")
 
-    def switch_model_from_tray(self, kind, model):
-        """Stage only the chosen model, then use the regular Confirm transaction."""
+    def switch_model_from_quick_controls(self, kind, model):
+        """Switch from either quick-access UI without confirming unrelated edits."""
         if self._confirmation_pending:
             return
         current = self.settings_service
@@ -958,6 +958,13 @@ class ControlPanel(QWidget):
                     or (backend == kind and model == current.get("active_model"))):
                 return
         else:
+            return
+
+        # API-to-API switches are hot updates and do not depend on native
+        # runtime validation. Keep unrelated Settings drafts intact.
+        if kind == backend == OPENAI_PROFILE:
+            if not current.commit_changes({"active_model": model}):
+                SilentMessageBox.warning(self, self.windowTitle(), t("settings_save_failed"))
             return
 
         # Never silently Confirm an unrelated, unsaved Settings draft.

@@ -44,12 +44,6 @@ def active_model_for(settings):
     return None
 
 
-def model_list_for(settings):
-    if settings.get("translation_backend", USER_DEFAULTS["translation_backend"]) == LOCAL_BACKEND:
-        return [local_model_config(settings)], 0
-    return deepcopy(settings.get("models", [])), settings.get("active_model", USER_DEFAULTS["active_model"])
-
-
 @dataclass(frozen=True)
 class CommitResult:
     success: bool
@@ -67,7 +61,6 @@ class SettingsService(QObject):
     persisted_changed = pyqtSignal(dict, bool, int)  # saved snapshot, restart, revision
     committed = pyqtSignal(dict, dict, str)  # previous, current, origin
     settings_changed = pyqtSignal(dict)
-    models_list_changed = pyqtSignal(list, int)
     model_changed = pyqtSignal(dict)
     restart_requested = pyqtSignal()
     glossary_warning = pyqtSignal(str)
@@ -123,9 +116,6 @@ class SettingsService(QObject):
 
     def select(self, *keys):
         return {key: self.get(key) for key in keys if key in self._settings}
-
-    def model_list(self):
-        return model_list_for(self._settings)
 
     def persisted_snapshot(self):
         return deepcopy(self._persisted)
@@ -287,8 +277,6 @@ class SettingsService(QObject):
             if restart or self._config is None:
                 # Restart-bound settings must never be hot-applied.
                 return
-            if initial or model_list_for(previous) != model_list_for(current):
-                self.models_list_changed.emit(*model_list_for(current))
             active = active_model_for(current)
             if active:
                 profile = active.get("prompt_profile", OPENAI_PROFILE)
