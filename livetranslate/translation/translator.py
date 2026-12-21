@@ -217,6 +217,8 @@ class Translator:
         self._target_language = target_language
 
     def set_timeout(self, timeout: int):
+        if timeout == self._timeout:
+            return
         self._timeout = timeout
         if self._client is not None:
             self._client = self._client.copy(timeout=_api_timeout(timeout))

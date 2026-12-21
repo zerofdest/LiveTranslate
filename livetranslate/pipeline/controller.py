@@ -48,18 +48,9 @@ class LiveTranslateApp:
         self._accept_asr_results = False
         self._crispasr_audio_revision = None
         self._target_language = target_language_selection(config["translation"]["target_language"])
-        self._translator = Translator(
-            api_base=config["translation"]["api_base"],
-            api_key=config["translation"]["api_key"],
-            model=config["translation"]["model"],
-            target_language=self._target_language,
-            max_tokens=config["translation"]["max_tokens"],
-            temperature=config["translation"]["temperature"],
-            system_prompt=translation_prompts(config["translation"])[OPENAI_PROFILE],
-        )
-        self._translator.set_context_turns(
-            config["translation"].get("context_turns", API_MODEL_DEFAULTS["context_turns"])
-        )
+        # The initial SettingsService publication selects the committed model
+        # before start(); do not construct an unused default API client.
+        self._translator = None
         self._overlay = None
         self._subwin = None
         self._panel = None
@@ -398,6 +389,8 @@ class LiveTranslateApp:
     def start(self):
         if self._running:
             return
+        if self._translator is None:
+            raise RuntimeError("Committed translator settings must be published before starting")
         self._asr_queue = queue.Queue()
         self._translation_queue = queue.Queue()
         self._running = True

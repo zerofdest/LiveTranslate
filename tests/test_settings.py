@@ -166,6 +166,83 @@ def transaction(qt, tmp_path, monkeypatch):
     qt.processEvents()
 
 
+def test_unopened_settings_use_latest_committed_values(qt, tmp_path, monkeypatch):
+    from livetranslate.ui.settings.panel import ControlPanel
+    from PyQt6.QtWidgets import QTabWidget
+    from PyQt6 import sip
+
+    model = {"name": "First", "model": "first", "api_base": "http://localhost/v1", "api_key": "none"}
+    svc = SettingsService(deepcopy(STARTUP_CONFIG), {
+        "models": [model, {**model, "name": "Second", "model": "second"}],
+        "translation_backend": "openai_compatible", "asr_language": "en",
+        "target_language": "en",
+    }, path=tmp_path / "settings.json")
+    svc.initialize_effective()
+    devices = Mock(return_value=[])
+    monkeypatch.setattr(capture, "list_input_devices", devices)
+    monkeypatch.setattr(capture, "list_output_devices", devices)
+    panel = ControlPanel(deepcopy(STARTUP_CONFIG), settings_service=svc)
+    try:
+        svc.publish_initial()
+        panel.switch_model_from_quick_controls("openai_compatible", 1)
+        assert svc.commit_changes({"asr_language": "ja", "target_language": "zh-hant",
+                                   "timeout": 47, "subtitle_mode": {"click_through": True}})
+        devices.assert_not_called()
+        assert not panel.findChildren(QTabWidget)
+        assert svc.get("active_model") == 1
+
+        panel.show()
+        assert panel._tabs.count() == 7
+        assert panel._asr_lang.currentData() == "ja"
+        assert panel._timeout_spin.value() == 47
+        assert panel._subtitle_widget._click_through_check.isChecked()
+        assert panel.get_draft_active_model()["model"] == "second"
+        assert panel._draft_settings["target_language"] == "zh-hant"
+        assert devices.call_count == 2
+    finally:
+        panel.close()
+        sip.delete(panel)
+
+
+@pytest.mark.parametrize("local_model", [None, PLAMO_8B_MODEL, HYMT_18B_MODELS[0]])
+def test_startup_constructs_only_committed_translator(qt, monkeypatch, local_model):
+    from livetranslate.translation import translator as module
+
+    config = deepcopy(STARTUP_CONFIG)
+    model = {"name": "Selected API", "model": "selected", "api_base": "http://localhost/v1",
+             "api_key": "none", "context_turns": 5}
+    saved = {"models": [model], "target_language": "en", "timeout": 47,
+             "translation_backend": LOCAL_BACKEND if local_model else "openai_compatible"}
+    if local_model:
+        saved[LOCAL_BACKEND] = {"model": local_model}
+    svc = SettingsService(config, saved)
+    svc.initialize_effective()
+    client_factory = Mock()
+    monkeypatch.setattr(module, "make_openai_client", client_factory)
+    factory = Mock(wraps=module.Translator)
+    monkeypatch.setattr(controller, "Translator", factory)
+    monkeypatch.setattr(controller, "AudioCapture", Mock())
+    monkeypatch.setattr(controller, "TranscriptWriter", Mock())
+    monkeypatch.setattr(controller.LiveTranslateApp, "_configure_crispasr", Mock())
+    app = controller.LiveTranslateApp(config)
+    app.bind_settings(svc)
+    factory.assert_not_called()
+    svc.publish_initial()
+    svc.publish_initial()
+    factory.assert_called_once()
+    effective = svc.active_model()
+    assert app._translator._model == effective["model"]
+    assert app._translator._target_language == svc.get("target_language")
+    assert app._translator._timeout == 47
+    if local_model:
+        client_factory.assert_not_called()
+        assert app._translator.uses_shared_source_history
+    else:
+        client_factory.assert_called_once()
+        client_factory.return_value.copy.assert_not_called()
+        assert app._translator._context_turns == 5
+
+
 def test_quick_model_switch_does_not_silently_confirm_unrelated_draft(transaction, monkeypatch):
     from livetranslate.ui.message_box import SilentMessageBox
 
@@ -389,8 +466,11 @@ def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkey
         expected = "ja" if haas else "en"
         assert handle._source_lang.currentData() == service.snapshot()["asr_language"] == expected
         assert handle._source_lang.isEnabled() == (not haas)
-        assert panel._asr_lang.isEnabled() == (not haas)
-        assert panel._asr_lang.currentData() == expected
+        from PyQt6.QtWidgets import QTabWidget
+        assert not panel.findChildren(QTabWidget)
+        assert not panel.isVisible()
+        controller.Translator.assert_called_once()
+        assert controller.Translator.call_args.kwargs["model"] == "api"
         for action in asr_menu.actions():
             code = action.text().split(" - ", 1)[0]
             assert action.isEnabled() == (not haas or code == "ja")
@@ -432,6 +512,9 @@ def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkey
         settings_action = menu_action("tray_show_panel")
         buttons["settings"].click()
         assert panel.isVisible() and settings_action.isChecked()
+        assert panel._tabs.count() == 7
+        assert panel._asr_lang.isEnabled() == (not haas)
+        assert panel._asr_lang.currentData() == expected
         settings_action.trigger()
         assert not panel.isVisible() and not settings_action.isChecked()
         settings_action.trigger()
@@ -727,6 +810,7 @@ def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, chang
             widgets["LogWindow"].show()
             if change.startswith("tray_"):
                 assert not panel.isVisible()
+                assert panel._tabs is None
                 asr_menu = next(a.menu() for a in menu.actions() if a.text() == t("tray_menu_asr_model"))
                 trans_menu = next(a.menu() for a in menu.actions() if a.text() == t("tray_menu_translation_model"))
                 assert {a.text() for a in asr_menu.actions()} == set(ASR_MODELS)

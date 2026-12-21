@@ -73,14 +73,21 @@ class ControlPanel(QWidget):
         self._glossary_update_pending = False
         if not self.settings_service.initialized:
             self.settings_service.initialize_effective()
+        # Keep a lightweight QWidget for shared actions and dialog parenting.
+        # Construct controls/drafts only when opened or needed for validation.
+        self._tabs = None
+        self.settings_service.committed.connect(self._on_service_commit)
+        self.settings_service.glossary_warning.connect(self._show_glossary_warning)
+        self._bench_result.connect(self._on_bench_result)
+
+    def _initialize_controls(self):
         self._draft_settings = self.settings_service.create_draft()
         layout = QVBoxLayout(self)
         self._tabs = self._build_tabs()
         layout.addWidget(self._tabs)
         self._collect_draft_settings()
         self._draft_baseline = deepcopy(self._draft_settings)
-        self.settings_service.committed.connect(self._on_service_commit)
-        self.settings_service.glossary_warning.connect(self._show_glossary_warning)
+        self._reload_draft = False
 
         footer = QHBoxLayout()
         footer.addStretch()
@@ -88,7 +95,6 @@ class ControlPanel(QWidget):
         self._confirm_button.clicked.connect(self._confirm_settings)
         footer.addWidget(self._confirm_button)
         layout.addLayout(footer)
-        self._bench_result.connect(self._on_bench_result)
         QTimer.singleShot(0, self._fit_height)
 
     def _build_tabs(self):
@@ -105,6 +111,8 @@ class ControlPanel(QWidget):
         return tabs
 
     def _discard_draft(self):
+        if self._tabs is None:
+            return
         self._confirmation_pending = False
         self._reset_positions_pending = False
         self._glossary_update_pending = False
@@ -116,6 +124,9 @@ class ControlPanel(QWidget):
         self._reload_draft = True
 
     def _reload_settings_controls(self):
+        if self._tabs is None:
+            self._initialize_controls()
+            return
         old = self._tabs
         current_tab = old.currentIndex()
         old.hide()
@@ -134,10 +145,12 @@ class ControlPanel(QWidget):
         self._draft_baseline = deepcopy(self._draft_settings)
         self._reload_draft = False
 
-    def showEvent(self, event):
-        if self._reload_draft:
+    def setVisible(self, visible):
+        # Install tabs before Qt propagates Show events to child widgets.
+        # Their showEvent handlers perform runtime/model validation.
+        if visible and (self._tabs is None or self._reload_draft):
             self._reload_settings_controls()
-        super().showEvent(event)
+        super().setVisible(visible)
 
     def hideEvent(self, event):
         # A deliberate close/hide discards pending changes. Minimize is not exit.
@@ -158,7 +171,7 @@ class ControlPanel(QWidget):
             self.show()
         self.raise_()
         self.activateWindow()
-        # showEvent may rebuild the tabs after a previous close.
+        # Showing may initialize or rebuild the tabs after a previous close.
         self._tabs.setCurrentWidget(self._translation_tab)
         QTimer.singleShot(0, self._open_glossary_from_tab)
 
@@ -1064,6 +1077,10 @@ class ControlPanel(QWidget):
                                 f"{error}\nTranslation will continue without glossary.")
 
     def _on_service_commit(self, previous, current, origin):
+        # An unopened/discarded draft is rebuilt from the latest committed
+        # snapshot. Startup/external commits must never instantiate controls.
+        if self._tabs is None or self._reload_draft:
+            return
         if previous.get("target_language") != current.get("target_language"):
             self.update_subtitle_target_language(current["target_language"])
         if origin == "panel":
