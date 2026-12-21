@@ -5,21 +5,20 @@ from livetranslate.config.defaults import LOCAL_HOST
 from livetranslate.config.snapshot import GatewaySettings, GatewaySettingsSlot
 
 import json
-import logging
 import threading
+import traceback
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import count
 
 from livetranslate.paths import GLOSSARY_INDEX_FILE
 from livetranslate.translation.plamo.prompt import (
-    normalize_language_code, build_pfml3_prompt, sanitize, STOP_STRINGS,
+    normalize_language_code, build_pfml3_prompt, sanitize, STOP_STRINGS, TAG, MSG,
 )
 from livetranslate.translation.glossary import EMPTY_INDEX, get_glossary_index
 from livetranslate.translation.history import SourceHistoryStore
 from livetranslate.translation.plamo.client import _request
-
-log = logging.getLogger("LiveTranslate.PLaMo")
+from livetranslate.translation.hymt.diagnostics import write_console
 
 FIELD_ALIASES = {
     "text": ("q", "contents"),
@@ -71,6 +70,19 @@ def extract_request_fields(fields):
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
 
+    def log_message(self, format, *args):
+        # The HTTP server lives in the supervisor, but its access/error log
+        # belongs to the model tab, just like prompt and token diagnostics.
+        message = format % args
+        # Preserve BaseHTTPRequestHandler's control-character escaping.
+        message = "".join(
+            f"\\x{ord(c):02x}" if ord(c) < 32 or 127 <= ord(c) < 160 else c
+            for c in message
+        )
+        self.server.service._console(
+            f"{self.address_string()} - - [{self.log_date_time_string()}] {message}"
+        )
+
     def send_json(self, status, payload):
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.close_connection = True
@@ -114,7 +126,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             translated, usage, warnings = self.server.service.translate(text, source_lang, target_lang)
         except Exception as exc:
-            print(f"Translation failed: {exc}", flush=True)
+            self.log_message("Translation failed: %s", exc)
             self.send_json(502, {"error": str(exc)})
             return
 
@@ -177,13 +189,9 @@ class PlamoService:
         self._console_lock = threading.Lock()
 
     def _console(self, message):
-        # Keep each diagnostic
-        # block together and flush it immediately, even when stdout is buffered.
+        # Keep each diagnostic block together.
         with self._console_lock:
-            try:
-                self.console_writer(message)
-            except (OSError, UnicodeError) as error:
-                log.warning("Could not write PLaMo console diagnostic: %s", error)
+            write_console(self.console_writer, message)
 
     def _console_token_usage(self, label, counts):
         fields = ("prompt_tokens", "completion_tokens", "total_tokens")
@@ -218,9 +226,8 @@ class PlamoService:
             attempt_label = f"{request_label} attempt={attempt + 1}/2"
             body = json.dumps({"model": self.model, "prompt": pfml, "stop": STOP_STRINGS},
                               ensure_ascii=False).encode("utf-8")
-            # Log the exact submitted PFML, not a reformatted reconstruction.
-            # Retried completions submit the same prompt and get their own block.
-            # Format PFML3 for console display only.
+            # Format PFML3 for console display only; the submitted body retains
+            # the original exact prompt. Each retry gets its own diagnostic.
             context_header = f"{TAG}context{MSG}"
             display_pfml = pfml.replace(TAG, "\n" + TAG).replace(
                 context_header, context_header + "\n"
@@ -250,11 +257,11 @@ class PlamoService:
                 warning = "PLaMo: generation length limit (finish_reason=length)"
                 if warning not in warnings:
                     warnings.append(warning)
-                log.warning("%s", warning)
+                self._console(f"{attempt_label} WARNING: {warning}")
             translated = sanitize(choice["text"]).strip()
             if translated:
                 break
-            log.warning("Empty PLaMo translation (attempt %s)", attempt + 1)
+            self._console(f"{attempt_label} WARNING: Empty PLaMo translation")
         if len(attempt_counts) > 1:
             totals = tuple(sum(values) if all(value is not None for value in values) else None
                            for values in zip(*attempt_counts))
@@ -262,13 +269,19 @@ class PlamoService:
         if not translated:
             warning = "PLaMo: empty translation after retry"
             warnings.append(warning)
-            log.warning("%s", warning)
+            self._console(f"{request_label} WARNING: {warning}")
         return translated or text, usage, warnings
+
+
+class GatewayHTTPServer(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        # Unexpected handler failures must also bypass the supervisor stderr.
+        self.service._console(f"Gateway HTTP error from {client_address}:\n{traceback.format_exc()}")
 
 
 def make_server(port, service, *, handler=Handler):
     # Both the public gateway and internal model server are local-only.
-    httpd = ThreadingHTTPServer((LOCAL_HOST, port), handler)
+    httpd = GatewayHTTPServer((LOCAL_HOST, port), handler)
     httpd.daemon_threads = True
     httpd.service = service
     return httpd

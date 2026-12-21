@@ -855,6 +855,128 @@ def test_runtime_confirmation_downloads_rechecks_and_cancels(qt, tmp_path, monke
         qt.processEvents()
 
 
+@pytest.mark.parametrize("when", ["starting", "running", "shutdown_starting", "shutdown_running"])
+def test_settings_version_probe_survives_widget_teardown(qt, tmp_path, monkeypatch, when):
+    """Deleting settings during --version must not destroy a live QProcess."""
+    import sys
+    from PyQt6 import sip
+    from PyQt6.QtCore import QProcess, qInstallMessageHandler
+    from livetranslate.asr.local_settings import CRISPASR_EXECUTABLE
+    from livetranslate.ui.settings.crispasr_local import CrispASRLocalSettings
+    from livetranslate.ui.settings import runtime_validation
+
+    (tmp_path / CRISPASR_EXECUTABLE).touch()
+    results = Mock()
+    messages = []
+    previous_handler = qInstallMessageHandler(lambda _, __, msg: messages.append(msg))
+
+    class SlowVersionProcess(QProcess):
+        def start(self, program, arguments):
+            super().start(sys.executable, ["-c", "import time; time.sleep(5)"])
+
+    monkeypatch.setattr(runtime_validation, "QProcess", SlowVersionProcess)
+    widget = CrispASRLocalSettings({"crispasr_path": str(tmp_path)})
+    probe = widget._runtime_probe
+    probe._on_result = results
+    try:
+        probe.check()
+        process = probe._process
+        assert process is not None
+        if when in ("running", "shutdown_running"):
+            assert process.waitForStarted(3000)
+            assert process.state() == QProcess.ProcessState.Running
+        if when.startswith("shutdown_"):
+            runtime_validation.RuntimeProbe.shutdown_all()
+        else:
+            # The old tab can be destroyed without receiving another Hide event.
+            sip.delete(widget)
+        for _ in range(300):
+            if sip.isdeleted(process) or process.state() == QProcess.ProcessState.NotRunning:
+                break
+            QTest.qWait(10)
+        assert sip.isdeleted(process) or process.state() == QProcess.ProcessState.NotRunning
+        QTest.qWait(30)
+        results.assert_not_called()
+        assert probe._process is None
+        assert not any("QProcess: Destroyed while process" in msg for msg in messages)
+    finally:
+        if not sip.isdeleted(widget):
+            sip.delete(widget)
+        runtime_validation.RuntimeProbe.shutdown_all()
+        qInstallMessageHandler(previous_handler)
+
+
+def test_overlay_settings_toggle_rebuilds_during_version_probe(qt, tmp_path, monkeypatch):
+    """Opening and immediately reopening Settings must retire old tab probes."""
+    import sys
+    from PyQt6 import sip
+    from PyQt6.QtCore import QProcess, qInstallMessageHandler
+    from PyQt6.QtWidgets import QMenu, QPushButton
+    from livetranslate.asr.local_settings import CRISPASR_EXECUTABLE, CRISPASR_VERSION
+    from livetranslate.ui.overlay import SubtitleOverlay
+    from livetranslate.ui.settings.panel import ControlPanel
+    from livetranslate.ui.settings import runtime_validation
+    from livetranslate.ui.tray import WindowVisibilityAction
+
+    (tmp_path / CRISPASR_EXECUTABLE).touch()
+    version = ".".join(map(str, CRISPASR_VERSION))
+    delay = 5
+    messages = []
+    previous_handler = qInstallMessageHandler(lambda _, __, msg: messages.append(msg))
+
+    class VersionProcess(QProcess):
+        def start(self, program, arguments):
+            super().start(sys.executable, ["-c",
+                f"import time; time.sleep({delay}); print('version: {version}')"])
+
+    monkeypatch.setattr(runtime_validation, "QProcess", VersionProcess)
+    monkeypatch.setattr(capture, "list_input_devices", lambda: [])
+    monkeypatch.setattr(capture, "list_output_devices", lambda: [])
+    config = deepcopy(STARTUP_CONFIG)
+    panel = ControlPanel(config, saved_settings={
+        CRISPASR_SETTINGS: {"crispasr_path": str(tmp_path)}})
+    overlay = SubtitleOverlay(config["subtitle"])
+    menu = QMenu()
+    action = WindowVisibilityAction("Settings", panel, menu)
+    overlay.settings_requested.connect(action.toggle_window)
+    button = next(b for b in overlay._handle.findChildren(QPushButton)
+                  if b.text() == t("settings"))
+    try:
+        button.click()
+        assert panel.isVisible()
+        old_widget = panel._crispasr_local
+        old_probe = old_widget._runtime_probe
+        old_process = old_probe._process
+        assert old_process is not None
+        assert old_process.waitForStarted(3000)
+        button.click()
+        assert not panel.isVisible()
+        delay = 0
+        button.click()
+        assert panel.isVisible() and panel._crispasr_local is not old_widget
+        new_widget = panel._crispasr_local
+        new_probe = new_widget._runtime_probe
+        for _ in range(300):
+            if new_probe._process is None and (sip.isdeleted(old_process)
+                    or old_process.state() == QProcess.ProcessState.NotRunning):
+                break
+            QTest.qWait(10)
+        assert new_probe._process is None
+        assert new_widget._runtime_light.toolTip() == t("crispasr_version_ok").format(version=version)
+        assert old_probe._process is None
+        assert sip.isdeleted(old_process) or old_process.state() == QProcess.ProcessState.NotRunning
+        assert not any("QProcess: Destroyed while process" in msg for msg in messages)
+    finally:
+        action.detach()
+        panel.close()
+        overlay._pos_save_timer.stop()
+        overlay.close()
+        sip.delete(panel)
+        sip.delete(overlay)
+        runtime_validation.RuntimeProbe.shutdown_all()
+        qInstallMessageHandler(previous_handler)
+
+
 def test_confirm_without_edits_never_persists_or_notifies(transaction):
     panel, restart, runtime, path = transaction()
     service = panel.settings_service

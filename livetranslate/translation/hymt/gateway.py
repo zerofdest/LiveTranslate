@@ -1,5 +1,4 @@
 """Hy-MT3 translation endpoint: read committed context and build raw prompts server-side."""
-import logging
 from types import SimpleNamespace
 
 import httpx
@@ -17,13 +16,7 @@ from livetranslate.translation.hymt.prompt import build_prompt, sanitize
 from livetranslate.translation.plamo.gateway import Handler, make_server
 from livetranslate.translation.prompts import format_translation_prompt
 
-log = logging.getLogger("LiveTranslate.HyMT3")
-
-
 class HymtHandler(Handler):
-    def log_message(self, format, *args):
-        log.debug(format, *args)
-
     @staticmethod
     def extract_fields(fields):
         # Unlike PLaMo, Hy-MT3 accepts the full application language catalog.
@@ -48,6 +41,9 @@ class HymtService:
         self.glossary_output = glossary_output
         self.console_writer = console_writer
 
+    def _console(self, message):
+        diagnostics.write_console(self.console_writer, message)
+
     def update_settings(self, settings: GatewaySettings):
         self._settings.update(settings)
 
@@ -57,7 +53,7 @@ class HymtService:
         try:
             instruction = format_translation_prompt(template, source_lang, target_lang)
         except (KeyError, IndexError, ValueError) as error:
-            log.warning("Bad Hy-MT3 prompt template, falling back to default: %s", error)
+            self._console(f"[Hy-MT3] WARNING: Bad prompt template, falling back to default: {error}")
             instruction = format_translation_prompt(PROMPT_DEFAULTS[HYMT_PROFILE], source_lang, target_lang)
 
         glossary = (get_glossary_index(self.glossary_output, settings.glossary_revision)
@@ -71,7 +67,7 @@ class HymtService:
         payload = {"model": self.model, "prompt": prompt, "max_tokens": self.max_tokens,
                    "temperature": self.temperature, "stream": False}
         timeout = httpx.Timeout(settings.timeout, connect=API_CONNECT_TIMEOUT)
-        label = diagnostics.begin(prompt, writer=self.console_writer)
+        label = diagnostics.begin(prompt, writer=self._console)
         try:
             # Preserve the raw completion payload and independent connect timeout,
             # with no retries or additional generation parameters.
@@ -80,10 +76,10 @@ class HymtService:
                 response.raise_for_status()
                 result = response.json()
         except Exception:
-            self.console_writer(f"{label} request failed")
+            self._console(f"{label} request failed")
             raise
         reported = result.get("usage") or {}
-        diagnostics.report_usage(label, SimpleNamespace(**reported), writer=self.console_writer)
+        diagnostics.report_usage(label, SimpleNamespace(**reported), writer=self._console)
         usage = {key: reported.get(key) or 0 for key in ("prompt_tokens", "completion_tokens")}
         translated = sanitize(result["choices"][0]["text"] or "").strip()
         # Unlike PLaMo, do not retry, substitute the input, or generate warnings.

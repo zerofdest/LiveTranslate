@@ -9,6 +9,7 @@ import secrets
 import socket
 import threading
 from itertools import count
+from collections import deque
 
 log = logging.getLogger("LiveTranslate.HyMT3")
 ENV_PORT = "LIVETRANSLATE_HYMT_DIAGNOSTICS_PORT"
@@ -33,6 +34,14 @@ def console(message, *, environment=None):
             conn.recv(1)
     except (OSError, ValueError, UnicodeError) as error:
         log.debug("Hy-MT3 console diagnostics unavailable: %s", error)
+
+
+def write_console(writer, message):
+    """Diagnostics must not change the result of a translation or HTTP request."""
+    try:
+        writer(message)
+    except (OSError, UnicodeError, ValueError) as error:
+        log.debug("Local translation diagnostics unavailable: %s", error)
 
 
 def begin(prompt, *, writer=console):
@@ -64,24 +73,46 @@ class ConsoleRelay:
         self._worker = None
         self._control = None
         self._write_lock = threading.Lock()
+        # The gateway may receive a request while Windows Terminal is opening.
+        # Keep a bounded queue rather than leaking early output to the main tab.
+        self._pending = deque(maxlen=128)
+        self._fallback = False
 
     def environment(self):
         return {ENV_PORT: str(self.listener.getsockname()[1]), ENV_TOKEN: self.token}
 
     def start(self, control):
-        self._control = control
+        with self._write_lock:
+            self._control = control
+            while self._pending:
+                self._write_locked(self._pending.popleft())
         self._worker = threading.Thread(target=self._run, daemon=True)
         self._worker.start()
 
+    def _write_locked(self, message):
+        if self._control is not None:
+            try:
+                self._control.sendall(_encode(message))
+                return
+            except OSError:
+                self._control = None
+                self._fallback = True
+        if self._fallback:
+            print(message, flush=True)
+        else:
+            self._pending.append(message)
+
     def write(self, message):
         with self._write_lock:
-            if self._control is not None:
-                try:
-                    self._control.sendall(_encode(message))
-                    return
-                except OSError:
-                    self._control = None
-            print(message, flush=True)
+            if not self._stopped.is_set():
+                self._write_locked(message)
+
+    def fallback(self):
+        """Use the main console only if opening the model tab failed."""
+        with self._write_lock:
+            self._fallback = True
+            while self._pending:
+                self._write_locked(self._pending.popleft())
 
     def _run(self):
         while not self._stopped.is_set():
@@ -117,3 +148,4 @@ class ConsoleRelay:
             self._worker.join()
         with self._write_lock:
             self._control = None
+            self._pending.clear()

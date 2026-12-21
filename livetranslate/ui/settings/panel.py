@@ -119,6 +119,10 @@ class ControlPanel(QWidget):
         old = self._tabs
         current_tab = old.currentIndex()
         old.hide()
+        # Hiding/reparenting can also trigger a last editingFinished probe.
+        # Cancel the old widgets explicitly before replacing their references.
+        self._crispasr_local.cancel_confirmation()
+        self._local_translation.cancel_confirmation()
         self._draft_settings = self.settings_service.create_draft()
         self._tabs = self._build_tabs()
         self.layout().replaceWidget(old, self._tabs)

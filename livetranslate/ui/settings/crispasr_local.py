@@ -115,6 +115,10 @@ class CrispASRLocalSettings(RuntimeConfirmation, LocalSettingsHelpers, QWidget):
         self._check_runtime()
         self._check_models()
 
+    def hideEvent(self, event):
+        self.cancel_confirmation()
+        super().hideEvent(event)
+
     @staticmethod
     def _interpret_version(output):
         version = parse_crispasr_version(output) if output is not None else None

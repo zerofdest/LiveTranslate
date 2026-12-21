@@ -394,8 +394,10 @@ def _launch(window, bootstrap=None):
                     profile = PLAMO_PROFILE
                     gateway_settings = GatewaySettings.from_settings(effective, profile)
                     command, gateway = _prepare_plamo_gateway(command, gateway_settings, writer)
-                    print(f"[PLaMo] Gateway: http://{LOCAL_HOST}:{gateway.server_port}/translate; "
-                          f"backend: {LOCAL_HOST}:{gateway.service.backend_port}", flush=True)
+                    gateway.service._console(
+                        f"[PLaMo] Gateway: http://{LOCAL_HOST}:{gateway.server_port}/translate; "
+                        f"backend: {LOCAL_HOST}:{gateway.service.backend_port}"
+                    )
                 else:
                     profile = HYMT_PROFILE
                     gateway_settings = GatewaySettings.from_settings(effective, profile)
@@ -416,6 +418,8 @@ def _launch(window, bootstrap=None):
                                 relay.start(connection)
                         except OSError as error:
                             print(f"[LiveTranslate] Could not open the llama.cpp tab: {error}", flush=True)
+                        if connection is None and relay is not None:
+                            relay.fallback()
                     result = app.wait()
                 except KeyboardInterrupt:
                     result = app.wait()

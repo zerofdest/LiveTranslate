@@ -1,8 +1,10 @@
 """Real translator request paths, local gateway and backend context contracts."""
 import json
+import io
+import socket
 from dataclasses import replace
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout, redirect_stderr
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from urllib.parse import quote
@@ -16,6 +18,7 @@ from livetranslate.config.snapshot import GatewaySettings
 from livetranslate.translation import glossary as glossary
 from livetranslate.translation import translator as tm
 from livetranslate.translation.hymt import prompt as hymt, gateway as hymt_gateway
+from livetranslate.translation.hymt.diagnostics import ConsoleRelay
 from livetranslate.translation import history
 from livetranslate.translation.plamo import client, gateway, prompt as plamo
 
@@ -249,6 +252,65 @@ def test_plamo_gateway_cache_refreshes_only_on_committed_revision(plamo_session)
     assert plamo.TAG + "glossary" not in prompt_for_term()
     assert s.configure("ぶいすぽ,Recovered\n", force=True) is None
     assert plamo.ITEM + "Recovered" in prompt_for_term()
+
+
+
+def test_local_gateway_console_relay_http_success_and_failure():
+    """Exercise the actual HTTP servers and the relay's model-tab socket."""
+    for profile, service_class, make_gateway in (
+        (PLAMO_PROFILE, gateway.PlamoService, gateway.make_server),
+        (HYMT_PROFILE, hymt_gateway.HymtService, hymt_gateway.make_hymt_server),
+    ):
+        backend = ThreadingHTTPServer(("127.0.0.1", 0), FakeLlama)
+        backend.requests, backend.responses = [], []
+        relay = ConsoleRelay()
+        output, errors = io.StringIO(), io.StringIO()
+        sender, receiver = socket.socketpair()
+        with sender, receiver, redirect_stdout(output), redirect_stderr(errors):
+            try:
+                relay.write("Gateway starting")
+                assert output.getvalue() == ""
+                relay.start(sender)
+                config = GatewaySettings.from_settings({}, profile)
+                service = service_class(backend.server_port, "test-model",
+                                        settings=config, console_writer=relay.write)
+                with serving(backend), serving(make_gateway(0, service)) as server:
+                    url = f"http://127.0.0.1:{server.server_port}/translate"
+                    with urlopen(url + "?sl=auto&tl=zh-TW&q=" + quote("日本語"), timeout=3) as response:
+                        assert json.load(response)["sentences"] == [{"trans": "Translated"}]
+                    result = client.request_google(url, "POST 日本語", "ja", "zh-TW", 3)
+                    assert result["sentences"] == [{"trans": "Translated"}]
+                    # A backend failure must still be an HTTP 502, with the
+                    # access record and the error forwarded to the model tab.
+                    backend.responses.append({"error": "simulated backend failure"})
+                    try:
+                        client.request_google(url, "Bad response", "ja", "zh-TW", 3)
+                    except RuntimeError as error:
+                        assert "HTTP 502:" in str(error)
+                    else:
+                        raise AssertionError("Expected HTTP 502")
+                    # Console output failure must not break a valid translation.
+                    def broken_writer(message):
+                        raise OSError("console disconnected")
+                    service.console_writer = broken_writer
+                    assert client.request_google(url, "Still works", "ja", "zh-TW", 3)["sentences"] == [
+                        {"trans": "Translated"}]
+            finally:
+                relay.close()
+                sender.shutdown(socket.SHUT_WR)
+            with receiver.makefile("rb") as stream:
+                messages = [json.loads(line) for line in stream]
+        assert output.getvalue() == errors.getvalue() == ""
+        assert messages[0] == "Gateway starting"
+        assert any("BEGIN PFML3" in m if profile == PLAMO_PROFILE else "BEGIN PROMPT" in m
+                   for m in messages)
+        assert any("prompt_tokens=42 completion_tokens=3 total_tokens=45" in m for m in messages)
+        assert any('"GET /translate?' in m and ' 200 -' in m for m in messages)
+        assert any('"POST /translate HTTP/1.0" 200 -' in m for m in messages)
+        assert any('"POST /translate HTTP/1.0" 502 -' in m for m in messages)
+        assert any("Translation failed:" in m for m in messages)
+        if profile == PLAMO_PROFILE:
+            assert any(plamo.TAG + "context" + plamo.MSG + "\n" in m for m in messages)
 
 
 def test_shared_history_is_bounded_and_context_zero_preserves_recent_sources():

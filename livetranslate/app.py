@@ -37,6 +37,7 @@ from livetranslate.ui.subtitle_window import SubtitleWindow
 from livetranslate.ui.log_window import LogWindow
 from livetranslate.ui.tray import WindowVisibilityAction, SilentTrayNotifications
 from livetranslate.ui.settings.panel import ControlPanel
+from livetranslate.ui.settings.runtime_validation import RuntimeProbe
 from livetranslate.config.settings import _load_saved_settings
 from livetranslate.config.ipc import managed_request
 from livetranslate.config.service import SettingsService, model_list_for
@@ -750,6 +751,7 @@ def main():
             log_action.detach()
             panel_action.detach()
             panel.hide()
+            RuntimeProbe.shutdown_all()
             log_window.hide()
             tray.hide()
             tray.setContextMenu(None)
