@@ -1,0 +1,141 @@
+"""ASR/VAD log relay, including best-effort native C stdout/stderr capture."""
+import ctypes
+import json
+import logging
+import os
+import queue
+import socket
+import sys
+import threading
+
+from livetranslate.config.defaults import LOCAL_HOST
+
+PORT_ENV = "LIVETRANSLATE_ASR_DIAGNOSTICS_PORT"
+TOKEN_ENV = "LIVETRANSLATE_ASR_DIAGNOSTICS_TOKEN"
+
+
+class ASRLogFilter(logging.Filter):
+    def filter(self, record):
+        return not record.name.startswith("LiveTranslate.ASR")
+
+
+class ASRConsole(logging.Handler):
+    """Never block native inference on a slow or unavailable Terminal tab."""
+    def __init__(self):
+        super().__init__(logging.DEBUG)
+        self.port = int(os.environ[PORT_ENV])
+        self.token = os.environ[TOKEN_ENV]
+        self.queue = queue.Queue(maxsize=4096)
+        self.original_stdout, self.original_stderr = sys.stdout, sys.stderr
+        self.fallback_stream = sys.stdout
+        self.stopping = threading.Event()
+        self.saved_fds = {}
+        self.readers = []
+        self.dropped = 0
+        self.worker = threading.Thread(target=self._send, name="ASR-Log-Relay", daemon=True)
+        self.worker.start()
+
+    def emit(self, record):
+        if record.name.startswith("LiveTranslate.ASR"):
+            self.submit(self.format(record))
+
+    def submit(self, message):
+        try:
+            self.queue.put_nowait(message)
+        except queue.Full:
+            self.dropped += 1
+
+    def _send(self):
+        while not self.stopping.is_set() or not self.queue.empty():
+            try:
+                message = self.queue.get(timeout=.1)
+            except queue.Empty:
+                continue
+            if self.dropped:
+                message = f"[ASR/VAD] {self.dropped} log messages dropped (relay overloaded)\n{message}"
+                self.dropped = 0
+            try:
+                data = (json.dumps({"token": self.token, "message": message}, ensure_ascii=False) + "\n").encode("utf-8")
+                with socket.create_connection((LOCAL_HOST, self.port), timeout=.5) as conn:
+                    conn.sendall(data)
+                    if conn.recv(1) != b"1":
+                        raise OSError("ASR console acknowledgement missing")
+            except (OSError, UnicodeError):
+                try:
+                    print(message, file=self.fallback_stream, flush=True)
+                except (OSError, ValueError):
+                    pass
+
+    @staticmethod
+    def _set_handle(fd):
+        if os.name == "nt":
+            import msvcrt
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            set_handle = kernel.SetStdHandle
+            set_handle.argtypes = (ctypes.c_ulong, ctypes.c_void_p)
+            set_handle.restype = ctypes.c_int
+            if not set_handle(-11 if fd == 1 else -12, msvcrt.get_osfhandle(fd)):
+                raise ctypes.WinError(ctypes.get_last_error())
+
+    def capture_native(self):
+        """Redirect CRT fds and Win32 standard handles, keeping Python logs on
+        duplicates of the original console. Process-wide, not thread-local.
+        """
+        for fd, name in ((1, "stdout"), (2, "stderr")):
+            original = getattr(sys, name)
+            original.flush()
+            saved = os.dup(fd)
+            self.saved_fds[fd] = saved
+            # StreamHandler must be constructed after this redirection.
+            replacement = os.fdopen(os.dup(saved), "w", encoding=original.encoding or "utf-8",
+                                    errors="replace", buffering=1)
+            setattr(sys, name, replacement)
+            if fd == 1:
+                self.fallback_stream = replacement
+            read_fd, write_fd = os.pipe()
+            try:
+                os.dup2(write_fd, fd)
+            except OSError:
+                os.close(read_fd)
+                raise
+            finally:
+                os.close(write_fd)
+            reader = threading.Thread(target=self._read, args=(read_fd, name),
+                                      name=f"ASR-native-{name}", daemon=True)
+            self.readers.append(reader)
+            reader.start()
+            self._set_handle(fd)
+
+    def _read(self, fd, name):
+        with os.fdopen(fd, "rb") as stream:
+            while data := stream.readline(8192):
+                self.submit(f"[native {name}] {data.decode('utf-8', 'replace').rstrip()}")
+
+    def close_capture(self):
+        # Called after worker shutdown. Restore native handles first so pipe
+        # readers see EOF; keep Python duplicate streams alive for logging.
+        if self.saved_fds and os.name == "nt":
+            # Native stdout can be fully buffered when attached to a pipe.
+            # Flush the shared UCRT before restoring its descriptors.
+            try:
+                fflush = ctypes.CDLL("ucrtbase.dll").fflush
+                fflush.argtypes = (ctypes.c_void_p,)
+                fflush.restype = ctypes.c_int
+                fflush(None)
+            except OSError:
+                pass
+        for fd, saved in self.saved_fds.items():
+            try:
+                os.dup2(saved, fd)
+                self._set_handle(fd)
+            except OSError as exc:
+                print(f"[ASR/VAD] Could not restore native fd {fd}: {exc}",
+                      file=self.fallback_stream, flush=True)
+            finally:
+                os.close(saved)
+        self.saved_fds.clear()
+        for reader in self.readers:
+            reader.join(.5)
+        self.stopping.set()
+        self.worker.join(2)
+        super().close()

@@ -275,3 +275,95 @@ def test_terminal_handoff_reads_once_and_authenticates_bootstrap(tmp_path, monke
     threads[0].join(5)
     assert results == [saved]
     loader.assert_called_once_with(path)
+
+
+def test_startup_trace_across_processes_and_failure(tmp_path, monkeypatch, capsys):
+    import os
+    import subprocess
+    import sys
+    import time
+    from livetranslate.startup import StartupTrace, REQUIRED, ORIGIN_ENV
+    from livetranslate.launcher import SettingsCoordinator
+    from livetranslate.config.ipc import SettingsChannel, request
+
+    origin = time.perf_counter_ns()
+    trace = StartupTrace(origin, local_model=True)
+    coordinator = SettingsCoordinator({"saved": {}, "exists": True}, trace=trace)
+    with SettingsChannel(coordinator.dispatch) as channel:
+        env = {**os.environ, **channel.environment(), ORIGIN_ENV: str(origin)}
+        subprocess.run([sys.executable, "-c",
+                        'from livetranslate.startup import mark; mark("GUI ready")'],
+                       env=env, check=True, timeout=10)
+        assert trace.events["GUI ready"] >= origin
+        for name in REQUIRED:
+            if name != "GUI ready":
+                trace.mark(name)
+        assert not trace.ready.is_set()
+        assert not request(channel.port, channel.token, "startup_status")["translation_ready"]
+        request(channel.port, channel.token, "startup_event",
+                event="llama.cpp model ready", at_ns=time.perf_counter_ns())
+        assert trace.ready.is_set()
+        assert trace.translation_ready.is_set()
+        assert "Full pipeline ready" in capsys.readouterr().out
+        trace.finish()
+        assert not capsys.readouterr().out
+
+    failed = StartupTrace(time.perf_counter_ns(), local_model=True)
+    failed.mark("FAILED: llama.cpp model missing")
+    for name in REQUIRED:
+        failed.mark(name)
+    failed.finish()
+    assert failed.translation_failed.is_set() and not failed.ready.is_set()
+    assert "Full pipeline not ready" in capsys.readouterr().out
+
+
+def test_llama_health_loading_then_ready_and_exit():
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+    from livetranslate.launcher import _wait_server_ready
+
+    calls = []
+    class Health(BaseHTTPRequestHandler):
+        def do_GET(self):
+            assert self.path == "/health"
+            calls.append(self.path)
+            self.send_response(503 if len(calls) == 1 else 200)
+            self.end_headers()
+            self.wfile.write(b'{"status":"loading model"}' if len(calls) == 1 else b'{"status":"ok"}')
+        def log_message(self, *_):
+            pass
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Health)
+    worker = Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        process = Mock()
+        process.poll.return_value = None
+        events = []
+        _wait_server_ready(process, server.server_port, Event(), events.append, timeout=2)
+        assert len(calls) == 2 and events == ["llama.cpp model ready"]
+        process.poll.return_value = 1
+        _wait_server_ready(process, server.server_port, Event(), events.append, timeout=2)
+        assert events[-1].startswith("FAILED: llama.cpp")
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join()
+
+
+def test_translation_readiness_mirrors_supervisor_event(monkeypatch):
+    from livetranslate.startup import TranslationReadiness
+    status = {"translation_ready": False, "translation_failed": False}
+    monkeypatch.setattr("livetranslate.startup.managed_request", lambda *_: dict(status))
+    readiness = TranslationReadiness(required=True)
+    try:
+        assert not readiness.ready.is_set()
+        status["translation_ready"] = True
+        assert readiness.ready.wait(2)
+        assert readiness.wait()
+    finally:
+        readiness.close()
+    status.update(translation_ready=False, translation_failed=True)
+    failure = TranslationReadiness(required=True)
+    assert failure.failed.wait(2)
+    assert not failure.wait()
+    failure.close()

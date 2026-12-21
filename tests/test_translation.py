@@ -477,3 +477,85 @@ def test_plamo_inflight_retry_keeps_original_settings(monkeypatch, tmp_path):
     assert observed[0][1] == 5
     service.translate("text", "ja", "en")
     assert "new context" in observed[2][0] and observed[2][1] == 20
+
+
+def test_console_relay_buffers_early_asr_logs(monkeypatch):
+    import json
+    import os
+    import socket
+    from livetranslate.asr.diagnostics import ASRConsole, PORT_ENV, TOKEN_ENV
+    relay = ConsoleRelay(PORT_ENV, TOKEN_ENV)
+    relay.start_receiver()
+    for k, v in relay.environment().items():
+        monkeypatch.setenv(k, v)
+    sender, receiver = socket.socketpair()
+    with sender, receiver:
+        try:
+            console = ASRConsole()
+            console.submit("ASR model loading before tab connects")
+            console.close_capture()
+            relay.start(sender)
+            receiver.settimeout(2)
+            with receiver.makefile("rb") as stream:
+                assert json.loads(stream.readline()) == "ASR model loading before tab connects"
+        finally:
+            relay.close()
+
+
+def test_gateway_returns_503_before_managed_backend_ready():
+    from urllib.error import HTTPError
+    from urllib.request import urlopen
+    from unittest.mock import Mock
+    from livetranslate.translation.plamo.gateway import make_server
+    service = Mock()
+    service.translate.return_value = ("Translated", {}, [])
+    state = {"translation_ready": False, "translation_failed": False}
+    with serving(make_server(0, service)) as server:
+        server.startup_status = lambda: dict(state)
+        url = f"http://127.0.0.1:{server.server_port}/translate?q=hello&sl=en&tl=ja"
+        try:
+            urlopen(url, timeout=2)
+        except HTTPError as exc:
+            assert exc.code == 503
+        else:
+            raise AssertionError("Loading backend must not receive inference")
+        service.translate.assert_not_called()
+        state["translation_ready"] = True
+        with urlopen(url, timeout=2) as response:
+            assert response.status == 200
+        service.translate.assert_called_once()
+
+
+def test_asr_native_fd_capture_and_python_console_separation():
+    import json
+    import os
+    import socket
+    import subprocess
+    import sys
+    from livetranslate.asr.diagnostics import PORT_ENV, TOKEN_ENV
+    relay = ConsoleRelay(PORT_ENV, TOKEN_ENV)
+    relay.start_receiver()
+    sender, receiver = socket.socketpair()
+    with sender, receiver:
+        try:
+            env = {**os.environ, **relay.environment()}
+            child = subprocess.run([sys.executable, "-c", """
+import os, sys
+from livetranslate.asr.diagnostics import ASRConsole
+console = ASRConsole()
+console.capture_native()
+print("Python main console", flush=True)
+os.write(1, b"native ASR stdout\\n")
+os.write(2, b"native VAD stderr\\n")
+console.close_capture()
+print("after restore", flush=True)
+"""], env=env, capture_output=True, text=True, timeout=8, check=True)
+            assert child.stdout == "Python main console\nafter restore\n"
+            assert child.stderr == ""
+            relay.start(sender)
+            receiver.settimeout(2)
+            with receiver.makefile("rb") as stream:
+                messages = {json.loads(stream.readline()), json.loads(stream.readline())}
+            assert messages == {"[native stdout] native ASR stdout", "[native stderr] native VAD stderr"}
+        finally:
+            relay.close()

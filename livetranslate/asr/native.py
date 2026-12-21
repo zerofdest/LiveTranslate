@@ -21,9 +21,15 @@ _IGNORE_TOKEN = TOKEN_CB(lambda *_: None)
 
 @LOG_CB
 def _native_log(level, message, _):
-    if level in (3, 4) and message:
-        log.log(logging.WARNING if level == 3 else logging.ERROR, "%s",
-                message.decode("utf-8", "replace").rstrip())
+    if not message:
+        return
+    severity = {1: logging.DEBUG, 3: logging.WARNING, 4: logging.ERROR}.get(level, logging.INFO)
+    # Silero reports four routine diagnostics for each 512-sample frame.
+    # Drop these at the callback boundary before logging, formatting or IPC,
+    # while keeping native warnings/errors and model initialization logs.
+    if severity < logging.WARNING and message.lstrip().startswith(b"whisper_vad_detect_speech_impl:"):
+        return
+    log.log(severity, "%s", message.decode("utf-8", "replace").rstrip())
 FRAME_SAMPLES = 512
 SAMPLE_RATE = 16000
 

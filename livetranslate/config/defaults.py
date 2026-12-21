@@ -11,7 +11,7 @@ DEFAULT_SOURCE_LANGUAGE = "auto"
 DEFAULT_UI_LANGUAGE = "en"
 
 # ASR filler-only segments discarded before subtitles, transcripts and translation.
-ASR_IGNORED_TEXTS = frozenset({"うん", "その", "えっ", "あの", "Okay", "Ha", "Ah", "Yeah", "Oh", "おい"})
+ASR_IGNORED_TEXTS = frozenset({"うん", "その", "えっ", "あの", "Okay", "Ha", "Ah", "Yeah", "Oh", "おい", "はい", "はっ", "はね"})
 
 
 # Startup configuration (formerly resources/config.yaml).

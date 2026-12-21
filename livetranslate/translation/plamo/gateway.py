@@ -123,6 +123,16 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(400, {"error": str(exc)})
             return
 
+        # Managed gateways may listen while the native backend is loading.
+        # External callers receive an explicit 503 rather than contacting a
+        # partially initialized backend; standalone test/services are unchanged.
+        status = getattr(self.server, "startup_status", None)
+        if status is not None:
+            state = status()
+            if state["translation_failed"] or not state["translation_ready"]:
+                self.send_json(503, {"error": "Local model startup failed" if state["translation_failed"]
+                                     else "Local model is still loading"})
+                return
         try:
             translated, usage, warnings = self.server.service.translate(text, source_lang, target_lang)
         except Exception as exc:

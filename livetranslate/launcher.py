@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from pathlib import Path
 
 import psutil
@@ -23,7 +24,7 @@ import psutil
 from livetranslate.translation.local.config import LOCAL_BACKEND, HYMT_GATEWAY_PORT_ENV, server_command
 from livetranslate.paths import APP_DIR, PYCACHE_DIR, SETTINGS_FILE, GLOSSARY_INDEX_FILE, DATA_DIR, initialize_layout
 from livetranslate.translation.local.catalog import PLAMO_MODELS
-from livetranslate.translation.hymt.diagnostics import ConsoleRelay, console as hymt_console
+from livetranslate.translation.hymt.diagnostics import ConsoleRelay, console as hymt_console, ENV_PORT as LLAMA_LOG_PORT, ENV_TOKEN as LLAMA_LOG_TOKEN
 from livetranslate.translation.hymt.gateway import HymtService, make_hymt_server
 from livetranslate.translation.plamo.gateway import PlamoService, make_server
 from livetranslate.translation.glossary import (
@@ -34,6 +35,10 @@ from livetranslate.config.settings import _load_saved_settings
 from livetranslate.config.snapshot import GatewaySettings
 from livetranslate.config.normalize import startup_values
 from livetranslate.config.ipc import SettingsChannel, request, PORT_ENV, TOKEN_ENV
+from livetranslate.startup import ENTRY_NS, ORIGIN_ENV, StartupTrace
+from livetranslate.asr.diagnostics import PORT_ENV as ASR_PORT_ENV, TOKEN_ENV as ASR_TOKEN_ENV
+
+_IMPORTS_COMPLETED_NS = time.perf_counter_ns()
 
 
 RESTART_EXIT_CODE = 75
@@ -51,18 +56,24 @@ def _load_bootstrap():
 
 class SettingsCoordinator:
     """Supervisor settings cache and authenticated source-history dispatcher."""
-    def __init__(self, bootstrap, gateway=None, profile=None, gateway_settings=None):
+    def __init__(self, bootstrap, gateway=None, profile=None, gateway_settings=None, trace=None):
         self.bootstrap = bootstrap
         self.gateway = gateway
         self.profile = profile
         self.gateway_settings = gateway_settings
         self.revision = 0
         self.restart = False
+        self.trace = trace
 
     def dispatch(self, message):
         action = message["action"]
         if action == "bootstrap":
             return self.bootstrap
+        if action == "startup_event" and self.trace is not None:
+            self.trace.mark(message["event"], message["at_ns"])
+            return {}
+        if action == "startup_status":
+            return self.trace.status() if self.trace is not None else {"translation_ready": False, "translation_failed": True}
         if action in ("history_record", "history_clear"):
             if self.gateway is None:
                 raise ValueError("No managed local gateway")
@@ -109,20 +120,13 @@ def _terminal_tab(terminal, window, title, *args):
     ]
 
 
-def _open_server_tab(terminal, window, app, command):
-    executable, _, model = command[:3]
-    for filename in (executable, model):
-        if not Path(filename).is_file():
-            print(f"[LiveTranslate] File not found: {filename}", flush=True)
-            return None
-
+def _open_log_tab(terminal, window, app, title, mode, payload=None):
+    """Authenticate the tab, then give it its per-generation startup payload."""
     token = secrets.token_hex(16)
     with socket.create_server((LOCAL_HOST, 0)) as listener:
         listener.settimeout(0.2)
         port = listener.getsockname()[1]
-        tab = subprocess.Popen(
-            _terminal_tab(terminal, window, "llama.cpp", "--server-tab", str(port), token)
-        )
+        tab = subprocess.Popen(_terminal_tab(terminal, window, title, mode, str(port), token))
         deadline = time.monotonic() + 10
         while app.poll() is None and time.monotonic() < deadline:
             result = tab.poll()
@@ -137,15 +141,30 @@ def _open_server_tab(terminal, window, app, command):
                 with connection.makefile("rb") as stream:
                     authorized = stream.readline(100).strip() == token.encode("ascii")
                 if authorized and app.poll() is None:
-                    connection.sendall((json.dumps(command) + "\n").encode("utf-8"))
+                    if payload is not None:
+                        connection.sendall((json.dumps(payload) + "\n").encode("utf-8"))
                     return connection
             except OSError:
                 pass
             connection.close()
-
     if app.poll() is None:
-        raise TimeoutError("The llama.cpp terminal tab did not connect")
+        raise TimeoutError(f"The {title} terminal tab did not connect")
     return None
+
+
+def _run_asr_log_tab(port, token):
+    with socket.create_connection((LOCAL_HOST, port), timeout=5) as connection:
+        connection.sendall((token + "\n").encode("ascii"))
+        connection.settimeout(None)
+        with connection.makefile("rb") as stream:
+            for line in stream:
+                try:
+                    message = json.loads(line)
+                    if isinstance(message, str):
+                        print(message, flush=True)
+                except (ValueError, UnicodeError):
+                    continue
+    return 0
 
 
 def _stop_server_tab(connection):
@@ -227,19 +246,70 @@ def _prepare_plamo_gateway(command, settings, console_writer=None):
         raise
 
 
+MODEL_READY_TIMEOUT = 300  # seconds; health check, not a fixed startup delay
+
+
+def _wait_server_ready(process, port, stop, report, timeout=MODEL_READY_TIMEOUT):
+    deadline = time.monotonic() + timeout
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    while not stop.is_set() and time.monotonic() < deadline:
+        if process.poll() is not None:
+            report("FAILED: llama.cpp exited before model ready")
+            return
+        try:
+            with opener.open(f"http://{LOCAL_HOST}:{port}/health", timeout=1) as response:
+                if response.status == 200 and json.load(response).get("status") == "ok":
+                    if process.poll() is None and not stop.is_set():
+                        report("llama.cpp model ready")
+                    return
+        except (OSError, ValueError, AttributeError):
+            pass
+        stop.wait(.2)
+    if not stop.is_set():
+        report("FAILED: llama.cpp model readiness timed out")
+
+
 def _run_server_tab(port, token):
     with socket.create_connection((LOCAL_HOST, port), timeout=5) as connection:
         connection.sendall((token + "\n").encode("ascii"))
-        with connection.makefile("rb") as stream:
+        with connection.makefile("rb", buffering=0) as stream:
             line = stream.readline(65536)
         if not line:
             return 0
-        command = json.loads(line)
+        payload = json.loads(line)
+        command = payload["command"]
+        def report(event):
+            # Use the bootstrap channel credentials, not Terminal's inherited
+            # environment, which may belong to an older launcher generation.
+            try:
+                request(payload["trace_port"], payload["trace_token"], "startup_event",
+                        event=event, at_ns=time.perf_counter_ns())
+            except (OSError, ValueError):
+                pass
         connection.settimeout(None)
         process = None
-        result = None
+        health_thread = None
+        stop = threading.Event()
+        result = 1
         try:
+            report("llama.cpp tab connected")
+            for filename in (command[0], command[2]):
+                if not Path(filename).is_file():
+                    raise FileNotFoundError(filename)
+            report("llama.cpp executable and model validated")
+            backend_port = int(command[command.index("--port") + 1])
+            # Do not mistake an already-running server for this model.
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as check:
+                if os.name == "nt":
+                    check.setsockopt(
+                        socket.SOL_SOCKET,
+                        socket.SO_EXCLUSIVEADDRUSE,
+                        1,
+                    )
+
+                check.bind((LOCAL_HOST, backend_port))
             print(f"[llama.cpp] Starting {Path(command[2]).name}", flush=True)
+            report("llama.cpp model load started")
             process = subprocess.Popen(
                 command, cwd=Path(command[0]).parent,
                 creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
@@ -250,6 +320,9 @@ def _run_server_tab(port, token):
                 pass
             else:
                 connection.sendall(f"started {process.pid} {created}\n".encode("ascii"))
+            health_thread = threading.Thread(target=_wait_server_ready,
+                args=(process, backend_port, stop, report), daemon=True)
+            health_thread.start()
             diagnostics_buffer = bytearray()
             while process.poll() is None:
                 readable, _, _ = select.select([connection], [], [], 0.2)
@@ -267,10 +340,17 @@ def _run_server_tab(port, token):
                         if isinstance(message, str):
                             print(message, flush=True)
                     except (ValueError, UnicodeError, OSError):
-                        # Console diagnostics must not stop the model server.
                         continue
             result = process.poll()
+            if result is not None:
+                report(f"FAILED: llama.cpp exited (code {result})")
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            report(f"FAILED: llama.cpp: {str(exc)[:300]}")
+            print(f"[llama.cpp] {exc}", flush=True)
         finally:
+            stop.set()
+            if health_thread is not None:
+                health_thread.join(2)
             if process is not None:
                 _stop_server(process)
             try:
@@ -331,10 +411,15 @@ def _close_gateway(gateway, worker):
         gateway.server_close()
 
 
-def _launch(window, bootstrap=None):
+def _launch(window, bootstrap=None, trace=None):
+    if trace is None:
+        trace = StartupTrace()
+        trace.mark("Launcher entry", ENTRY_NS)
+        trace.mark("Launcher imports completed", _IMPORTS_COMPLETED_NS)
     terminal = shutil.which("wt.exe")
     if bootstrap is None:
         bootstrap = _load_bootstrap()
+        trace.mark("Bootstrap settings loaded")
         # Remove the retired file once on upgrade, without reading its contents.
         try:
             (DATA_DIR / "source_history.txt").unlink(missing_ok=True)
@@ -342,7 +427,7 @@ def _launch(window, bootstrap=None):
             print(f"[LiveTranslate] Could not remove legacy source history: {error}", flush=True)
     while True:
         is_local = bootstrap["saved"].get("translation_backend") == LOCAL_BACKEND
-        if is_local and not window and terminal:
+        if not window and terminal:
             name = f"LiveTranslate-{secrets.token_hex(6)}"
             # Windows Terminal creates a new Python process, not a child with
             # shared Python memory. Transfer the already-read snapshot once.
@@ -352,8 +437,10 @@ def _launch(window, bootstrap=None):
                 if message.get("action") != "bootstrap":
                     raise ValueError("Expected bootstrap request")
                 reply = coordinator.dispatch(message)
+                reply = {**reply, "startup_origin": trace.origin, "startup_events": trace.events}
                 received.set()
                 return reply
+            trace.mark("Main Terminal tab requested")
             with SettingsChannel(handoff) as channel:
                 result = subprocess.call(_terminal_tab(
                     terminal, name, "LiveTranslate", "--window", name,
@@ -370,14 +457,29 @@ def _launch(window, bootstrap=None):
             bootstrap = {"saved": recovered, "exists": bootstrap["exists"]}
         effective = startup_values(bootstrap["saved"])
         command = server_command(effective)
+        trace.local_model = command is not None
+        from livetranslate.startup import REQUIRED
+        trace.required = REQUIRED + (("llama.cpp model ready",) if command is not None else ())
+        trace.mark("Settings normalized")
 
         connection = relay = gateway = gateway_worker = None
+        asr_connection = asr_relay = None
+        tab_workers = []
+        connections = {}
         profile = gateway_settings = None
         stopped = True
         env = {**os.environ, LAUNCHED_ENV: "1"}
-        for key in (HYMT_GATEWAY_PORT_ENV, PORT_ENV, TOKEN_ENV):
+        for key in (HYMT_GATEWAY_PORT_ENV, PORT_ENV, TOKEN_ENV, ASR_PORT_ENV, ASR_TOKEN_ENV, ORIGIN_ENV, LLAMA_LOG_PORT, LLAMA_LOG_TOKEN):
             env.pop(key, None)
+        env[ORIGIN_ENV] = str(trace.origin)
         try:
+            if window and terminal:
+                try:
+                    asr_relay = ConsoleRelay(ASR_PORT_ENV, ASR_TOKEN_ENV)
+                    asr_relay.start_receiver()
+                    env.update(asr_relay.environment())
+                except OSError as error:
+                    print(f"[LiveTranslate] ASR/VAD console unavailable: {error}", flush=True)
             if command is not None:
                 # Keep both gateway services in the supervisor. The llama tab
                 # owns only the native process and receives console diagnostics.
@@ -386,6 +488,7 @@ def _launch(window, bootstrap=None):
                 if window and terminal:
                     try:
                         relay = ConsoleRelay()
+                        relay.start_receiver()
                         env.update(relay.environment())
                         writer = relay.write
                     except OSError as error:
@@ -403,32 +506,71 @@ def _launch(window, bootstrap=None):
                     gateway_settings = GatewaySettings.from_settings(effective, profile)
                     gateway = _prepare_hymt_gateway(command, gateway_settings, writer)
                     env[HYMT_GATEWAY_PORT_ENV] = str(gateway.server_port)
+                gateway.startup_status = trace.status
                 worker = threading.Thread(target=gateway.serve_forever, daemon=True)
                 worker.start()
                 gateway_worker = worker
-            coordinator = SettingsCoordinator(bootstrap, gateway, profile, gateway_settings)
+                trace.mark("Gateway listening")
+            coordinator = SettingsCoordinator(bootstrap, gateway, profile, gateway_settings, trace)
             with SettingsChannel(coordinator.dispatch) as channel:
                 env.update(channel.environment())
                 app = subprocess.Popen(_python_module_command("livetranslate.app"), cwd=APP_DIR, env=env)
+                trace.mark("GUI process spawned")
+
+                def open_tab(title, mode, tab_relay, payload=None):
+                    try:
+                        control = _open_log_tab(terminal, window, app, title, mode, payload)
+                        if control is not None:
+                            connections[title] = control
+                            if tab_relay is not None:
+                                tab_relay.start(control)
+                            return
+                    except (OSError, subprocess.SubprocessError) as error:
+                        print(f"[LiveTranslate] Could not open {title}: {error}", flush=True)
+                    if tab_relay is not None:
+                        tab_relay.fallback()
+                    if title == "llama.cpp" and app.poll() is None:
+                        trace.mark("FAILED: llama.cpp terminal tab unavailable")
+
+                def start_tab(title, mode, tab_relay, payload=None):
+                    trace.mark(f"{title} tab requested")
+                    worker = threading.Thread(target=open_tab, args=(title, mode, tab_relay, payload),
+                                              name=f"Open-{title}", daemon=True)
+                    tab_workers.append(worker)
+                    worker.start()
+
+                if asr_relay is not None:
+                    start_tab("ASR & VAD", "--asr-log-tab", asr_relay)
+                if command is not None:
+                    if window and terminal:
+                        start_tab("llama.cpp", "--server-tab", relay, {
+                            "command": command, "trace_port": channel.port, "trace_token": channel.token})
+                    else:
+                        trace.mark("FAILED: llama.cpp Windows Terminal unavailable")
                 try:
-                    if command is not None and window and terminal:
-                        try:
-                            connection = _open_server_tab(terminal, window, app, command)
-                            if connection is not None and relay is not None:
-                                relay.start(connection)
-                        except OSError as error:
-                            print(f"[LiveTranslate] Could not open the llama.cpp tab: {error}", flush=True)
-                        if connection is None and relay is not None:
-                            relay.fallback()
                     result = app.wait()
                 except KeyboardInterrupt:
                     result = app.wait()
+                finally:
+                    for tab_worker in tab_workers:
+                        tab_worker.join()
+                    connection = connections.get("llama.cpp")
+                    asr_connection = connections.get("ASR & VAD")
+                    trace.finish()
             # The channel has joined any acknowledged commit before restart.
             bootstrap = coordinator.bootstrap
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            trace.mark(f"FAILED: Launcher: {str(error)[:250]}")
+            trace.finish()
+            raise
         finally:
             _close_gateway(gateway, gateway_worker)
             if relay is not None:
                 relay.close()
+            if asr_relay is not None:
+                asr_relay.close()
+            if asr_connection is not None:
+                asr_connection.close()
             stopped = _stop_server_tab(connection)
         if not stopped:
             print("[LiveTranslate] Could not confirm that llama-server.exe exited.", flush=True)
@@ -437,6 +579,8 @@ def _launch(window, bootstrap=None):
         if result != RESTART_EXIT_CODE:
             return result
         print("[LiveTranslate] Restarting with committed in-memory settings...", flush=True)
+        trace = StartupTrace(time.perf_counter_ns())
+        trace.mark("Managed restart with committed settings")
 
 
 def restart_after_exit():
@@ -452,6 +596,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--window")
     mode.add_argument("--server-tab", nargs=2, metavar=("PORT", "TOKEN"))
+    mode.add_argument("--asr-log-tab", nargs=2, metavar=("PORT", "TOKEN"))
     mode.add_argument("--wait-for", type=int, metavar="PID")
     parser.add_argument("--bootstrap-port", type=int)
     parser.add_argument("--bootstrap-token")
@@ -460,18 +605,25 @@ def main():
         initialize_layout()
         if args.server_tab:
             return _run_server_tab(int(args.server_tab[0]), args.server_tab[1])
+        if args.asr_log_tab:
+            return _run_asr_log_tab(int(args.asr_log_tab[0]), args.asr_log_tab[1])
         if args.wait_for:
             try:
                 psutil.Process(args.wait_for).wait()
             except psutil.NoSuchProcess:
                 pass
         bootstrap = None
+        trace = None
         if args.bootstrap_port is not None or args.bootstrap_token is not None:
             if args.bootstrap_port is None or not args.bootstrap_token:
                 raise OSError("Incomplete launcher bootstrap")
             bootstrap = request(args.bootstrap_port, args.bootstrap_token, "bootstrap")
+            trace = StartupTrace(bootstrap["startup_origin"], bootstrap["startup_events"])
+            trace.mark("Terminal Launcher entry", ENTRY_NS)
+            trace.mark("Terminal Launcher imports completed", _IMPORTS_COMPLETED_NS)
+            trace.mark("Terminal Launcher bootstrap received")
             bootstrap = {"saved": bootstrap["saved"], "exists": bootstrap["exists"]}
-        return _launch(args.window, bootstrap)
+        return _launch(args.window, bootstrap, trace)
     except (OSError, subprocess.SubprocessError) as error:
         print(f"[LiveTranslate] {error}", file=sys.stderr, flush=True)
         return 1

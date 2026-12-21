@@ -2,6 +2,8 @@
 LiveTranslate - Real-time translation using WASAPI loopback and CrispASR.
 """
 
+from livetranslate.startup import ENTRY_NS, ORIGIN_ENV, StartupTrace, mark, use_local_trace, finish_local_trace, TranslationReadiness
+
 from livetranslate.config.defaults import STARTUP_CONFIG, USER_DEFAULTS, OVERLAY_DEFAULTS, DEFAULT_SUBTITLE_WIN_SETTINGS
 
 import sys
@@ -38,6 +40,11 @@ from livetranslate.ui.settings.runtime_validation import RuntimeProbe
 from livetranslate.config.settings import _load_saved_settings
 from livetranslate.config.ipc import managed_request
 from livetranslate.config.service import SettingsService
+from livetranslate.config.normalize import startup_values
+from livetranslate.asr.local_settings import CRISPASR_SETTINGS
+from livetranslate.asr.crispasr import ASRSettings, CrispASREngine
+from livetranslate.asr.diagnostics import ASRConsole, ASRLogFilter, PORT_ENV as ASR_LOG_PORT
+from livetranslate.translation.local.config import LOCAL_BACKEND
 from livetranslate.ui.quick_selection import QuickSelectionControls
 from livetranslate.paths import SETTINGS_FILE, LOG_DIR, initialize_layout
 from livetranslate.ui.dialogs import ModelEditDialog
@@ -45,7 +52,7 @@ from livetranslate.launcher import LAUNCHED_ENV, RESTART_EXIT_CODE, restart_afte
 from livetranslate.i18n import t, set_lang, get_lang, UI_LANGUAGES
 
 
-def setup_logging():
+def setup_logging(asr_console=None):
     log_dir = LOG_DIR
     log_dir.mkdir(parents=True, exist_ok=True)
     log_file = log_dir / f"livetrans_{datetime.now():%Y%m%d_%H%M%S}.log"
@@ -59,7 +66,12 @@ def setup_logging():
     file_handler.setFormatter(fmt)
     console_handler.setFormatter(fmt)
 
-    logging.basicConfig(level=logging.DEBUG, handlers=[file_handler, console_handler])
+    handlers = [file_handler, console_handler]
+    if asr_console is not None:
+        asr_console.setFormatter(fmt)
+        console_handler.addFilter(ASRLogFilter())
+        handlers.append(asr_console)
+    logging.basicConfig(level=logging.DEBUG, handlers=handlers)
 
     for noisy in (
         "httpcore",
@@ -116,10 +128,24 @@ def load_config():
 
 def main():
     initialize_layout()
-    setup_logging()
+    asr_console = None
+    if os.environ.get(ASR_LOG_PORT):
+        try:
+            asr_console = ASRConsole()
+            asr_console.capture_native()
+        except (OSError, ValueError, KeyError) as exc:
+            if asr_console is not None:
+                asr_console.close_capture()
+            asr_console = None
+            print(f"[ASR/VAD] Native log relay unavailable: {exc}", flush=True)
+    setup_logging(asr_console)
     log.info("LiveTranslate starting...")
     config = load_config()
     managed = bool(os.environ.get(LAUNCHED_ENV))
+    if not managed:
+        use_local_trace(StartupTrace(ENTRY_NS))
+    mark("GUI process entry", ENTRY_NS)
+    mark("GUI imports completed", _IMPORTS_COMPLETED_NS)
     if managed:
         # Never fall back to disk in a managed process. A failed handshake is
         # an explicit startup failure, not an independent config generation.
@@ -129,6 +155,22 @@ def main():
     else:
         settings_exist = SETTINGS_FILE.exists()
         saved = _load_saved_settings() or {}
+    mark("GUI bootstrap received")
+    effective = startup_values(saved)
+    mark("GUI settings normalized")
+
+    # Start the native session before QApplication, Settings widgets, tray,
+    # audio device construction or translator initialization. No PCM is fed
+    # until the controller adopts this very same generation.
+    preloaded = None
+    try:
+        native_cfg = ASRSettings.from_settings(effective[CRISPASR_SETTINGS], effective.get("asr_language"))
+        preloaded = CrispASREngine(native_cfg, lambda *_: None, lambda *_: None)
+        preloaded.start(0)
+    except (OSError, ValueError, TypeError) as exc:
+        mark(f"FAILED: ASR configuration: {str(exc)[:250]}")
+        log.error("ASR preload configuration failed: %s", exc)
+    translation_readiness = TranslationReadiness(required=managed and effective.get("translation_backend") == LOCAL_BACKEND)
 
     _active_idx = (saved or {}).get("active_model", USER_DEFAULTS["active_model"])
     _models = (saved or {}).get("models", [])
@@ -146,7 +188,9 @@ def main():
     os.environ["QT_LOGGING_RULES"] = (
         "qt.text.font.db=false;qt.qpa.fonts.warning=false"
     )
+    mark("GUI initialization started")
     app = QApplication(sys.argv)
+    mark("QApplication initialized")
     # Load the matching Qt catalog for standard dialogs and controls.
     qt_catalog = {"ja": "qtbase_ja", "zh_TW": "qtbase_zh_TW"}.get(get_lang())
     qt_translator = QTranslator(app)
@@ -245,12 +289,15 @@ def main():
         if ow and oh:
             overlay.resize(ow, oh)
     overlay.show()
+    mark("Overlay initialized")
 
     # Subtitle window
     subwin_cfg = service.get("subtitle_mode")
     subwin = SubtitleWindow(subwin_cfg)
 
     live_trans = LiveTranslateApp(config)
+    live_trans.adopt_preloaded(preloaded)
+    live_trans.translation_readiness = translation_readiness
     live_trans.set_overlay(overlay)
     live_trans.set_subtitle_window(subwin)
     live_trans.set_panel(panel)
@@ -497,6 +544,7 @@ def main():
 
     tray.setContextMenu(menu)
     tray.show()
+    mark("Tray initialized")
 
     def _on_memory_warning(rss_mb: float):
         notifications.show_message(
@@ -512,6 +560,7 @@ def main():
         try:
             live_trans.start()
         except Exception as e:
+            mark(f"FAILED: GUI pipeline: {str(e)[:250]}")
             log.error(f"Start error: {e}", exc_info=True)
 
     def _initialize_and_start():
@@ -524,7 +573,8 @@ def main():
     startup_timer = QTimer(app)
     startup_timer.setSingleShot(True)
     startup_timer.timeout.connect(_initialize_and_start)
-    startup_timer.start(100)
+    mark("GUI ready")
+    startup_timer.start(0)
     signal.signal(signal.SIGINT, lambda *_: on_quit())
     timer = QTimer()
     timer.timeout.connect(lambda: None)
@@ -553,8 +603,24 @@ def main():
             log_window.hide()
             tray.hide()
             tray.setContextMenu(None)
+            # Idempotent even if an early restart skips initial publication.
+            translation_readiness.close()
+            if preloaded is not None and preloaded.generation is not None:
+                preloaded.shutdown()
+            if asr_console is not None:
+                logging.getLogger().removeHandler(asr_console)
+                asr_console.close_capture()
+            if not managed:
+                finish_local_trace()
     sys.exit(exit_code)
 
 
+_IMPORTS_COMPLETED_NS = __import__("time").perf_counter_ns()
+
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as exc:
+        mark(f"FAILED: GUI: {str(exc)[:250]}")
+        finish_local_trace()
+        raise

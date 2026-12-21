@@ -78,3 +78,29 @@ Run on Windows with the actual native DLL (CPU-only and GPU-enabled releases), d
 `manual/audio_capture_probe.py` remains available for diagnosing actual audio capture.
 It is not collected by pytest. Automated tests cannot certify model quality,
 real DLL ABI compatibility, actual CPU/GPU inference or WASAPI device behavior.
+
+### Startup diagnostics smoke check (Windows)
+
+- With a local translation model, verify three tabs: LiveTranslate, ASR & VAD,
+  and llama.cpp. With an API model, verify only the first two. ASR/VAD remain
+  threads in the GUI process; the extra tab is a log receiver.
+- Confirm early model/DLL validation and ASR/VAD worker events precede
+  QApplication/overlay/tray readiness. VAD native model initialization waits
+  for ASR's backend registration. Check that only one ASR model load takes
+  place on ordinary startup, including when the configured input differs
+  from the default.
+- Check the sorted T+ trace and duration summary on the main tab. Loading
+  llama.cpp must not count as ready until its private /health endpoint returns
+  status=ok. A missing model or occupied port must produce a FAILED event and
+  no Full pipeline ready. For an API backend, client construction is the only
+  readiness check (no external API probe).
+- Speak during slow model loading: originals can be produced once ASR/VAD
+  are ready, but GUI translation waits for local llama readiness. External
+  callers get HTTP 503 while loading. Quit during loading and test a managed
+  restart; no old tab or model process should survive the restart.
+- Verify native DLL logs (including any direct stdout/stderr messages)
+  and accepted VAD segment durations appear in ASR & VAD,
+  while recognized text, normal Python logs and startup trace remain on LiveTranslate. Close
+  the ASR log tab and check fallback to the main console. Check Windows native
+  stdio redirection with the actual supplied DLL; fd/Win32 handle capture
+  cannot guarantee interception of a DLL that uses its own private handles.

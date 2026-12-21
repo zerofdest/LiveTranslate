@@ -15,6 +15,7 @@ from livetranslate.asr.local_settings import (
 )
 from livetranslate.asr.native import FRAME_SAMPLES, SAMPLE_RATE, get_library
 from livetranslate.i18n import source_language_selection
+from livetranslate.startup import mark
 from livetranslate.paths import CRISPASR_DIR, MODEL_DIR, resolve_user_path
 
 log = logging.getLogger("LiveTranslate.ASR.CrispASR")
@@ -165,6 +166,19 @@ class CrispASREngine:
         self._retired = []
 
     @property
+    def generation(self):
+        return self._session.generation if self._session is not None else None
+
+    @property
+    def model_ready(self):
+        """Combined ASR/VAD ready event for the current capture generation."""
+        return self._session.ready if self._session is not None else None
+
+    @property
+    def model_failed(self):
+        return self._session is not None and self._session.cancelled.is_set()
+
+    @property
     def vad_reading(self):
         session = self._session
         if session is None or not session.ready.is_set() or session.cancelled.is_set():
@@ -262,6 +276,7 @@ class _CaptureSession:
                 # Never silently skip frames and then join unrelated audio.
                 self.error = "VAD audio queue exceeded 12 seconds"
                 self.cancelled.set()
+                self.ready.clear()
                 self.audio.put(_STOP)
                 return
             self.queued_samples += len(pcm)
@@ -270,6 +285,7 @@ class _CaptureSession:
     def cancel(self):
         with self.lock:
             self.cancelled.set()
+            self.ready.clear()
             self.audio.put(_STOP)
 
     def finish(self):
@@ -277,12 +293,14 @@ class _CaptureSession:
             self.finishing = True
             self.audio.put(_STOP)
 
-    def _fail(self, exc):
+    def _fail(self, exc, stage):
+        mark(f"FAILED: {stage}: {str(exc)[:300]}")
         log.error("Local CrispASR: %s", exc, exc_info=True)
         self.cancel()
         self.engine.on_connection(self.generation, False)
 
     def _run_asr(self):
+        mark("ASR worker started")
         cfg = self.settings
         model = None
         acquired = False
@@ -294,13 +312,19 @@ class _CaptureSession:
                     break
             if not acquired or self.cancelled.is_set():
                 return
-            for path in (cfg.asr_path, cfg.vad_path):
-                if not path.is_file():
-                    raise FileNotFoundError(path)
+            if not cfg.asr_path.is_file():
+                raise FileNotFoundError(cfg.asr_path)
+            mark("ASR model file validated")
+            mark("CrispASR DLL initialization started")
             self.library = get_library(cfg.runtime_dir)
+            mark("CrispASR DLL loaded")
+            mark("ASR model load started")
             model = self.library.open_asr(cfg.asr_path, cfg.backend, cfg.language)
             log.info("Local ASR loaded: backend=%s, language=%s, prefer_gpu=True", cfg.backend, cfg.language)
             # Session open registers ggml backends. CPU VAD can now initialize.
+            if self.cancelled.is_set():
+                return
+            mark("ASR model ready")
             self.asr_ready.set()
             while not self.cancelled.is_set():
                 try:
@@ -318,7 +342,7 @@ class _CaptureSession:
                 if text and not self.cancelled.is_set():
                     self.engine.on_result(self.generation, text, elapsed, language)
         except Exception as exc:
-            self._fail(exc)
+            self._fail(exc, "ASR")
         finally:
             try:
                 if model is not None:
@@ -331,23 +355,35 @@ class _CaptureSession:
         # VAD must not block on ASR; a stalled ASR is an explicit error.
         try:
             self.segments.put_nowait((segment, language))
+            log.info("VAD segment: %.0f ms", len(segment) * 1000 / SAMPLE_RATE)
         except queue.Full:
             raise RuntimeError("Local ASR segment queue full; ASR inference cannot keep up")
 
     def _run_vad(self):
+        mark("VAD worker started")
         cfg = self.settings
         vad = None
         try:
+            if not cfg.vad_path.is_file():
+                raise FileNotFoundError(cfg.vad_path)
+            mark("VAD model file validated")
             while not self.asr_ready.wait(0.1):
                 if self.cancelled.is_set():
                     return
             if self.cancelled.is_set():
                 return
+            mark("VAD model load started")
             vad = self.library.open_vad(cfg.vad_path)
+            if self.cancelled.is_set():
+                return
             detector = VADEndpointDetector(*cfg.vad_parameters)
             applied_parameters = cfg.vad_parameters
             remainder = np.empty(0, dtype=np.float32)
-            self.ready.set()
+            with self.lock:
+                if self.cancelled.is_set():
+                    return
+                self.ready.set()
+            mark("Silero VAD ready")
             self.engine.on_connection(self.generation, True)
             log.info("Local streaming Silero ready: CPU, threshold=%s, neg_threshold=%s, silence=%sms, max_speech=%ss, min_speech=%sms",
                      cfg.threshold, cfg.neg_threshold, cfg.min_silence_ms, cfg.max_speech, cfg.min_speech_ms)
@@ -393,7 +429,7 @@ class _CaptureSession:
                     except queue.Full:
                         pass
         except Exception as exc:
-            self._fail(exc)
+            self._fail(exc, "VAD")
         finally:
             self.ready.clear()
             self.vad_reading = None

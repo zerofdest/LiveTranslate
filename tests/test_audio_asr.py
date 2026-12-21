@@ -4,7 +4,7 @@ from dataclasses import replace
 import queue
 import threading
 import time
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
@@ -398,3 +398,63 @@ def test_hot_settings_keep_model_and_source_change_restarts_session():
     app._audio.source_revision = 2
     app._configure_crispasr({CRISPASR_SETTINGS: {"max_speech": 2.5}})
     app._start_crispasr_session.assert_called_once_with()
+
+
+def test_preloaded_session_is_adopted_without_reloading(worker):
+    engine, lib, _, _, cfg = worker([.1, .9, .1, .1])
+    session = engine._session
+    assert engine.model_ready.is_set()
+    app = object.__new__(LiveTranslateApp)
+    app._config = {"audio": {"sample_rate": 16000}, "asr": {"language": "ja"}}
+    app._asr_lock = threading.RLock()
+    app._asr = None
+    app._asr_generation = 0
+    app._audio = Mock(source_revision=2)
+    app._overlay = app._panel = None
+    app._start_crispasr_session = Mock()
+    app.adopt_preloaded(engine)
+    with patch.object(ASRSettings, "from_settings", return_value=cfg):
+        app._configure_crispasr({"asr_language": "ja"})
+    assert app._asr is engine and engine._session is session
+    assert app._crispasr_audio_revision == 2
+    assert app._is_current_crispasr_session(session.generation)
+    app._start_crispasr_session.assert_not_called()
+    engine.suspend()
+    assert not session.ready.is_set()
+    assert engine.model_ready is None
+
+
+def test_vad_logs_only_accepted_pcm_duration(worker, caplog):
+    import logging
+    caplog.set_level(logging.INFO, logger="LiveTranslate.ASR.CrispASR")
+    engine, lib, _, _, _ = worker([.8, .1, .1, .1, .8, .8, .8, .1, .1],
+                                   min_speech_ms=100)
+    lib.asr.release.set()
+    engine.feed_audio(np.concatenate([frame(i) for i in range(9)]))
+    engine.finish()
+    messages = [r.message for r in caplog.records if r.message.startswith("VAD segment:")]
+    assert messages == ["VAD segment: 160 ms"]
+
+
+
+def test_native_callback_suppresses_routine_vad_frame_logs(caplog):
+    import logging
+    from livetranslate.asr.native import _native_log
+
+    caplog.set_level(logging.DEBUG, logger="LiveTranslate.ASR.Native")
+    for text in (
+        b"detecting speech in 512 samples",
+        b"n_chunks: 1",
+        b"props size: 1",
+        b"vad time = 0.18 ms processing 512 samples",
+    ):
+        _native_log(2, b"whisper_vad_detect_speech_impl: " + text + b"\r\n", None)
+    _native_log(1, b"whisper_vad_detect_speech_impl: routine debug", None)
+    _native_log(2, b"whisper_vad_init_from_file_with_params: model loaded", None)
+    _native_log(3, b"whisper_vad_detect_speech_impl: native warning", None)
+    _native_log(4, b"whisper_vad_detect_speech_impl: native error", None)
+    assert [(record.levelno, record.message) for record in caplog.records] == [
+        (logging.INFO, "whisper_vad_init_from_file_with_params: model loaded"),
+        (logging.WARNING, "whisper_vad_detect_speech_impl: native warning"),
+        (logging.ERROR, "whisper_vad_detect_speech_impl: native error"),
+    ]

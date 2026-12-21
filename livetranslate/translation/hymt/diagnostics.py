@@ -65,7 +65,8 @@ def report_usage(label, usage, *, writer=console):
 class ConsoleRelay:
     """Receive authenticated GUI events and forward to the server-tab control socket."""
 
-    def __init__(self):
+    def __init__(self, port_env=ENV_PORT, token_env=ENV_TOKEN):
+        self.port_env, self.token_env = port_env, token_env
         self.listener = socket.create_server((LOCAL_HOST, 0))
         self.listener.settimeout(0.1)
         self.token = secrets.token_hex(32)
@@ -75,19 +76,25 @@ class ConsoleRelay:
         self._write_lock = threading.Lock()
         # The gateway may receive a request while Windows Terminal is opening.
         # Keep a bounded queue rather than leaking early output to the main tab.
-        self._pending = deque(maxlen=128)
+        self._pending = deque(maxlen=2048)
         self._fallback = False
 
     def environment(self):
-        return {ENV_PORT: str(self.listener.getsockname()[1]), ENV_TOKEN: self.token}
+        return {self.port_env: str(self.listener.getsockname()[1]), self.token_env: self.token}
+
+    def start_receiver(self):
+        if self._worker is None:
+            self._worker = threading.Thread(target=self._run, daemon=True)
+            self._worker.start()
 
     def start(self, control):
+        # Receive/buffer messages even before the Terminal tab connects.
         with self._write_lock:
             self._control = control
+            control.settimeout(0.5)
             while self._pending:
                 self._write_locked(self._pending.popleft())
-        self._worker = threading.Thread(target=self._run, daemon=True)
-        self._worker.start()
+        self.start_receiver()
 
     def _write_locked(self, message):
         if self._control is not None:

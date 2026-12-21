@@ -25,6 +25,7 @@ from livetranslate.ui.subtitle_window import SubtitleWindow
 from livetranslate.ui.settings.panel import ControlPanel
 from livetranslate.i18n import t, target_language_selection
 from livetranslate.asr.local_settings import CRISPASR_SETTINGS
+from livetranslate.startup import mark
 
 
 log = logging.getLogger("LiveTranslate")
@@ -36,12 +37,16 @@ class LiveTranslateApp:
         self._running = False
         self._runtime_settings = {}
 
+        mark("Audio device initialization started")
         self._audio = AudioCapture(
             device=config["audio"].get("device"),
             sample_rate=config["audio"]["sample_rate"],
             chunk_duration=config["audio"]["chunk_duration"],
         )
+        mark("Audio device initialized")
         self._asr = None
+        self._preloaded = None
+        self.translation_readiness = None
         self._asr_config_key = None
         self._asr_lock = threading.RLock()
         self._asr_generation = 0
@@ -90,6 +95,11 @@ class LiveTranslateApp:
     def set_panel(self, panel: ControlPanel):
         self._panel = panel
 
+    def adopt_preloaded(self, engine):
+        # No PCM is fed before start(). The initial settings publication
+        # attaches the already-loading session to the selected audio source.
+        self._preloaded = engine
+
     def bind_settings(self, service):
         self._settings_service = service
         service.settings_changed.connect(self._on_settings_changed)
@@ -134,6 +144,24 @@ class LiveTranslateApp:
                 native_settings = ASRSettings.from_settings(local_settings, source_language)
             with self._asr_lock:
                 previous = self._asr
+                preloaded = getattr(self, "_preloaded", None)
+                if preloaded is not None:
+                    self._preloaded = None
+                    if preloaded.settings.model_key == native_settings.model_key:
+                        self._asr = preloaded
+                        self._asr_generation = preloaded.generation
+                        self._crispasr_audio_revision = self._audio.source_revision
+                        preloaded.on_result = self._on_crispasr_result
+                        preloaded.on_connection = self._on_crispasr_connection
+                        preloaded.update_runtime_settings(native_settings)
+                        self._asr_config_key = config_key
+                        if self._overlay:
+                            label = ("crispasr_disconnected" if preloaded.model_failed else
+                                     "crispasr_connected" if preloaded.model_ready.is_set() else
+                                     "crispasr_connecting")
+                            self._overlay.update_asr_device(t(label))
+                        return
+                    preloaded.shutdown()
                 if previous is not None and previous.settings.model_key == native_settings.model_key:
                     if previous.settings != native_settings:
                         previous.update_runtime_settings(native_settings)
@@ -154,6 +182,7 @@ class LiveTranslateApp:
                     self._overlay.update_asr_device(f"CrispASR [{native_settings.backend}]")
                 self._start_crispasr_session()
         except (TypeError, ValueError, OSError) as error:
+            mark(f"FAILED: ASR configuration: {str(error)[:250]}")
             log.warning(f"CrispASR configuration error: {error}")
             if self._asr is None and self._overlay:
                 self._overlay.update_asr_device(t("crispasr_disconnected"))
@@ -174,7 +203,11 @@ class LiveTranslateApp:
 
     def _on_crispasr_connection(self, generation, connected):
         with self._asr_lock:
-            if self._overlay and self._is_current_crispasr_session(generation):
+            if not self._is_current_crispasr_session(generation):
+                return
+            if connected:
+                mark("Active ASR/VAD session ready")
+            if self._overlay:
                 label = "crispasr_connected" if connected else "crispasr_disconnected"
                 self._overlay.update_asr_device(t(label))
                 if not connected:
@@ -225,6 +258,7 @@ class LiveTranslateApp:
         with self._translation_lock:
             self._target_language = selected
             self._translator = translator
+        mark("Translation client ready")
         self._input_price = model_config.get("input_price", API_MODEL_DEFAULTS["input_price"])
         self._output_price = model_config.get("output_price", API_MODEL_DEFAULTS["output_price"])
 
@@ -379,6 +413,9 @@ class LiveTranslateApp:
         """One FIFO consumer; finish a whole segment before taking the next."""
         while (job := self._translation_queue.get()) is not None:
             try:
+                readiness = getattr(self, "translation_readiness", None)
+                if readiness is not None and not readiness.wait():
+                    raise RuntimeError("Local translation model did not become ready")
                 self._translate_segment(*job)
             except Exception as e:
                 log.error(f"Translation job failed: {e}", exc_info=True)
@@ -395,8 +432,21 @@ class LiveTranslateApp:
         self._translation_queue = queue.Queue()
         self._running = True
         self._accept_asr_results = True
-        self._audio.start()
-        self._start_crispasr_session()
+        mark("Audio initialization started")
+        try:
+            audio_ready = self._audio.start()
+        except Exception as exc:
+            mark(f"FAILED: Audio: {str(exc)[:250]}")
+            raise
+        else:
+            if audio_ready is False:
+                mark("FAILED: Audio: neither configured audio stream opened")
+            else:
+                mark("Audio stream opened")
+                mark("Audio ready")
+        if (self._asr is None or self._asr.model_ready is None or
+                self._crispasr_audio_revision != self._audio.source_revision):
+            self._start_crispasr_session()
         self._capture_thread = threading.Thread(
             target=self._capture_loop, daemon=True
         )
@@ -409,6 +459,12 @@ class LiveTranslateApp:
         self._translation_thread.start()
         self._capture_thread.start()
         self._asr_thread.start()
+        mark("Pipeline workers ready")
+        if self._asr is not None:
+            with self._asr_lock:
+                ready = self._asr.model_ready
+                if ready is not None and ready.is_set():
+                    mark("Active ASR/VAD session ready")
         # Periodic memory snapshot every 30s
         if self._mem_periodic_timer is None:
             self._mem_periodic_timer = QTimer()
@@ -418,6 +474,13 @@ class LiveTranslateApp:
 
     def stop(self):
         self._running = False
+        readiness = getattr(self, "translation_readiness", None)
+        if readiness is not None:
+            readiness.close()
+        preloaded = getattr(self, "_preloaded", None)
+        if preloaded is not None:
+            preloaded.shutdown()
+            self._preloaded = None
         self._audio.stop()
         if self._capture_thread:
             self._capture_thread.join(timeout=3)
@@ -428,9 +491,15 @@ class LiveTranslateApp:
             if self._overlay:
                 self._overlay.update_monitor(0.0, None)
             if self._is_current_crispasr_session(self._asr_generation):
-                while (item := self._audio.get_audio(timeout=0)) is not None:
-                    client.feed_audio(item[0])
-                client.finish()
+                ready = client.model_ready
+                if ready is not None and ready.is_set():
+                    while (item := self._audio.get_audio(timeout=0)) is not None:
+                        client.feed_audio(item[0])
+                    client.finish()
+                else:
+                    # Never wait ten seconds for an unready model just to
+                    # drain PCM that could not have been accepted.
+                    client.suspend()
         with self._asr_lock:
             self._accept_asr_results = False
             self._asr_queue.put(None)

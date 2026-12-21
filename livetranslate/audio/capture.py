@@ -453,6 +453,7 @@ class AudioCapture:
         self._read_thread = threading.Thread(target=self._read_loop, daemon=True)
         self._read_thread.start()
         log.info("Audio capture started")
+        return self._stream is not None or self._mic_stream is not None
 
     def stop(self):
         self._running = False
