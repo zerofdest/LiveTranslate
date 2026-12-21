@@ -33,10 +33,6 @@ class SubtitleOverlay(QWidget):
     update_stats_signal = pyqtSignal(int, int, int, int, float)
     update_asr_device_signal = pyqtSignal(str)
 
-    settings_requested = pyqtSignal()
-    hide_requested = pyqtSignal()
-    quit_requested = pyqtSignal()
-    subtitle_toggled = pyqtSignal()
     mode_changed = pyqtSignal(str)  # "full" or "compact"
     position_changed = pyqtSignal()
 
@@ -98,14 +94,10 @@ class SubtitleOverlay(QWidget):
 
         # Drag handle
         self._handle = DragHandle()
-        self._handle.settings_clicked.connect(self.settings_requested.emit)
-        self._handle.subtitle_clicked.connect(self.subtitle_toggled.emit)
-        self._handle.click_through_toggled.connect(self._set_click_through)
-        self._handle.topmost_toggled.connect(self._set_topmost)
-        self._handle.taskbar_toggled.connect(self._set_taskbar)
-        self._handle.hide_clicked.connect(self.hide_requested.emit)
+        self.option_actions["click_through"].toggled.connect(self._set_click_through)
+        self.option_actions["topmost"].toggled.connect(self._set_topmost)
+        self.option_actions["taskbar"].toggled.connect(self._set_taskbar)
         self._handle.clear_clicked.connect(self._on_clear)
-        self._handle.quit_clicked.connect(self.quit_requested.emit)
         self._handle.mode_changed.connect(self._on_mode_changed)
         self._handle.position_changed.connect(self.position_changed)
         container_layout.addWidget(self._handle)
@@ -152,6 +144,9 @@ class SubtitleOverlay(QWidget):
         container_layout.addLayout(grip_row)
 
         main_layout.addWidget(self._container)
+        # The localized header now includes Glossary. Keep its title and
+        # buttons usable even at the smallest allowed overlay width.
+        self.setMinimumWidth(max(self.minimumWidth(), main_layout.minimumSize().width()))
 
         self._ct_timer = QTimer(self)
         self._ct_timer.timeout.connect(self._check_click_through)
@@ -257,8 +252,12 @@ class SubtitleOverlay(QWidget):
     def set_mode(self, mode: str):
         self._handle.set_mode(mode)
 
-    def set_subtitle_checked(self, checked: bool):
-        self._handle.set_subtitle_checked(checked)
+    @property
+    def option_actions(self):
+        return self._handle.option_actions
+
+    def bind_actions(self, **actions):
+        self._handle.bind_actions(**actions)
 
     @pyqtSlot(float, object, object)
     def _on_update_monitor(self, rms: float, vad_reading, mic_rms):

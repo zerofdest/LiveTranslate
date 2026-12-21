@@ -267,41 +267,26 @@ def main():
     menu = QMenu()
 
     # --- Show/hide overlay ---
-    overlay_toggle_action = QAction(t("tray_hide_overlay"))
+    overlay_toggle_action = WindowVisibilityAction(
+        t("tray_show_overlay"), overlay, menu, visible_text=t("tray_hide_overlay"))
+    hide_notified = False
 
-    _hide_notified = [False]
+    def notify_overlay_hidden():
+        nonlocal hide_notified
+        if not overlay.isVisible() and not hide_notified:
+            hide_notified = True
+            notifications.show_message("LiveTranslate", t("hide_tray_hint"), 3000)
 
-    def on_toggle_overlay():
-        if overlay.isVisible():
-            overlay.hide()
-            overlay_toggle_action.setText(t("tray_show_overlay"))
-            if not _hide_notified[0]:
-                _hide_notified[0] = True
-                notifications.show_message(
-                    "LiveTranslate",
-                    t("hide_tray_hint"),
-                    3000,
-                )
-        else:
-            overlay.show()
-            overlay.raise_()
-            overlay_toggle_action.setText(t("tray_hide_overlay"))
-
-    overlay_toggle_action.triggered.connect(on_toggle_overlay)
+    overlay_toggle_action.triggered.connect(notify_overlay_hidden)
     menu.addAction(overlay_toggle_action)
 
     # --- Committed window state ---
-    subwin_toggle_action = QAction(t("subwin_show"), checkable=True)
-    subwin_ct_action = QAction(t("subwin_click_through_tray"), checkable=True)
+    subwin_toggle_action = QAction(t("subwin_show"), menu, checkable=True)
+    subwin_ct_action = QAction(t("subwin_click_through_tray"), menu, checkable=True)
     _subwin_notified = False
     initial_overlay_geometry = overlay.geometry()
     initial_subwin_position = subwin.pos()
     overlay._pos_save_timer.stop()
-
-    def _set_checked(action, checked):
-        blocked = action.blockSignals(True)
-        action.setChecked(checked)
-        action.blockSignals(blocked)
 
     def _commit(changes, *, origin="external", restore=None):
         result = service.commit_changes(changes, origin=origin)
@@ -349,9 +334,10 @@ def main():
                 subwin.apply_settings(sm)
             enabled = bool(sm.get("enabled", DEFAULT_SUBTITLE_WIN_SETTINGS["enabled"]))
             click_through = bool(sm.get("click_through", DEFAULT_SUBTITLE_WIN_SETTINGS["click_through"]))
-            _set_checked(subwin_toggle_action, enabled)
-            _set_checked(subwin_ct_action, click_through)
-            overlay.set_subtitle_checked(enabled)
+            # Only triggered (user input) commits; programmatic check changes
+            # also refresh the overlay button without causing another save.
+            subwin_toggle_action.setChecked(enabled)
+            subwin_ct_action.setChecked(click_through)
             if enabled and not subwin.isVisible():
                 subwin.show()
                 subwin.raise_()
@@ -387,10 +373,9 @@ def main():
         if not _commit({"subtitle_mode": {"enabled": False}}):
             QTimer.singleShot(0, _sync_subtitle_state)
 
-    subwin_toggle_action.toggled.connect(_toggle_subtitle)
-    subwin_ct_action.toggled.connect(
+    subwin_toggle_action.triggered.connect(_toggle_subtitle)
+    subwin_ct_action.triggered.connect(
         lambda checked: _commit({"subtitle_mode": {"click_through": checked}}, restore=_sync_subtitle_state))
-    overlay.subtitle_toggled.connect(lambda: _toggle_subtitle(not subwin_toggle_action.isChecked()))
     overlay.position_changed.connect(_save_overlay_pos)
     subwin.position_changed.connect(_save_subwin_pos)
     subwin.window_closed.connect(_on_subwin_closed)
@@ -415,9 +400,7 @@ def main():
 
     menu.addAction(panel_action)
     menu.addAction(log_action)
-    glossary_action = QAction(t("tray_glossary"), menu)
-    glossary_action.triggered.connect(panel.open_glossary)
-    menu.addAction(glossary_action)
+    glossary_action = menu.addAction(t("tray_glossary"), panel.open_glossary)
 
     # UI language selection shares the control panel setting.
     ui_lang_menu = QMenu(t("tray_menu_ui_lang"))
@@ -449,62 +432,25 @@ def main():
     menu.addSeparator()
 
     # --- Overlay submenu (click-through, topmost, auto-scroll, taskbar) ---
-    overlay_menu = QMenu(t("tray_menu_overlay"))
-
-    ct_action = QAction(t("click_through"), checkable=True)
-    topmost_action = QAction(t("top_most"), checkable=True)
-    topmost_action.setChecked(True)
-    autoscroll_action = QAction(t("auto_scroll"), checkable=True)
-    autoscroll_action.setChecked(True)
-    taskbar_action = QAction(t("taskbar"), checkable=True)
-
-    # Tray → overlay sync
-    ct_action.toggled.connect(lambda v: overlay._handle._ct_check.setChecked(v))
-    topmost_action.toggled.connect(
-        lambda v: overlay._handle._topmost_check.setChecked(v)
-    )
-    autoscroll_action.toggled.connect(
-        lambda v: overlay._handle._auto_scroll.setChecked(v)
-    )
-    taskbar_action.toggled.connect(
-        lambda v: overlay._handle._taskbar_check.setChecked(v)
-    )
-
-    # Overlay → tray sync
-    overlay._handle.click_through_toggled.connect(lambda v: ct_action.setChecked(v))
-    overlay._handle.topmost_toggled.connect(lambda v: topmost_action.setChecked(v))
-    overlay._handle.auto_scroll_toggled.connect(
-        lambda v: autoscroll_action.setChecked(v)
-    )
-    overlay._handle.taskbar_toggled.connect(lambda v: taskbar_action.setChecked(v))
-
-    overlay_menu.addAction(ct_action)
-    overlay_menu.addAction(topmost_action)
-    overlay_menu.addAction(autoscroll_action)
-    overlay_menu.addAction(taskbar_action)
-    menu.addMenu(overlay_menu)
+    overlay_menu = menu.addMenu(t("tray_menu_overlay"))
+    overlay_menu.addActions(list(overlay.option_actions.values()))
 
     # Shared ASR/translation model and language selectors (tray + overlay).
     quick_selection = QuickSelectionControls(service, panel, overlay, menu, _commit)
     menu.addSeparator()
 
     # --- Export submenu ---
-    export_menu = QMenu(t("export_menu"))
-    export_orig_action = QAction(t("export_original"))
-    export_trans_action = QAction(t("export_translation"))
-    export_all_action = QAction(t("export_all"))
-    export_orig_action.triggered.connect(lambda: overlay.export_messages("original", parent=panel))
-    export_trans_action.triggered.connect(lambda: overlay.export_messages("translation", parent=panel))
-    export_all_action.triggered.connect(lambda: overlay.export_messages("both", parent=panel))
-    export_menu.addAction(export_orig_action)
-    export_menu.addAction(export_trans_action)
-    export_menu.addAction(export_all_action)
-    menu.addMenu(export_menu)
+    export_menu = menu.addMenu(t("export_menu"))
+    for label, mode in (
+        ("export_original", "original"),
+        ("export_translation", "translation"),
+        ("export_all", "both"),
+    ):
+        export_menu.addAction(t(label), lambda checked=False, mode=mode:
+                              overlay.export_messages(mode, parent=panel))
     menu.addSeparator()
 
     # --- Quit ---
-    quit_action = QAction(t("quit"))
-
     shutting_down = False
 
     def shutdown(exit_code):
@@ -541,13 +487,13 @@ def main():
 
     retry_timer.timeout.connect(retry_settings_sync)
     service.restart_requested.connect(on_restart)
-    quit_action.triggered.connect(on_quit)
-    menu.addAction(quit_action)
+    quit_action = menu.addAction(t("quit"), on_quit)
 
-    # --- Connect overlay signals ---
-    overlay.settings_requested.connect(panel_action.toggle_window)
-    overlay.hide_requested.connect(on_toggle_overlay)
-    overlay.quit_requested.connect(on_quit)
+    # Each header button triggers the exact same action as the tray menu.
+    overlay.bind_actions(
+        hide=overlay_toggle_action, subtitle=subwin_toggle_action,
+        settings=panel_action, glossary=glossary_action, quit=quit_action,
+    )
 
     tray.setContextMenu(menu)
     tray.show()
@@ -600,8 +546,8 @@ def main():
         finally:
             # QAction belongs to the menu, not the watched top-level window.
             # Detach explicitly before hiding windows or destroying the menu.
-            log_action.detach()
-            panel_action.detach()
+            for action in (overlay_toggle_action, log_action, panel_action):
+                action.detach()
             panel.hide()
             RuntimeProbe.shutdown_all()
             log_window.hide()

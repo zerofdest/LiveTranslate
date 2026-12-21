@@ -2,8 +2,8 @@
 
 from livetranslate.config.defaults import OVERLAY_DEFAULTS
 
-from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QCursor, QFont
+from PyQt6.QtCore import Qt, pyqtSignal, pyqtSlot
+from PyQt6.QtGui import QAction, QCursor, QFont
 from PyQt6.QtWidgets import (
     QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLabel, QPushButton,
     QSizePolicy, QVBoxLayout, QWidget,
@@ -25,6 +25,56 @@ _BTN_CSS = """
         color: #ddd;
     }
 """
+
+def _invert_button_background(css, normal, hover):
+    """Swap only background colors, preserving the border and text styles."""
+    return (css.replace(f"background: {normal};", "background: __swap__;", 1)
+            .replace(f"background: {hover};", f"background: {normal};", 1)
+            .replace("background: __swap__;", f"background: {hover};", 1))
+
+
+class _ActionButton(QPushButton):
+    """Keep the compact overlay style while dispatching a shared QAction."""
+
+    def __init__(self, text, *, highlight_checked=False):
+        super().__init__(text)
+        self._action = None
+        self._highlight_checked = highlight_checked
+        self.setFixedHeight(20)
+        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.setFont(QFont("Consolas", 8))
+        self.setStyleSheet(_BTN_CSS)
+
+    def bind_action(self, action):
+        self._action = action
+        self.clicked.connect(action.trigger)
+        action.changed.connect(self._sync)
+        action.destroyed.connect(self._action_destroyed)
+        self._sync()
+
+    @pyqtSlot()
+    def _sync(self):
+        action = self._action
+        if action is None:
+            return
+        self.setEnabled(action.isEnabled())
+        if self._highlight_checked:
+            css = _BTN_CSS
+            if action.isChecked():
+                normal = "rgba(80,180,80,60)"
+                hover = "rgba(80,180,80,120)"
+                css = _invert_button_background(
+                    css.replace("rgba(255,255,255,20)", normal).replace(
+                        "rgba(255,255,255,40)", hover
+                    ), normal, hover
+                )
+            self.setStyleSheet(css)
+
+    @pyqtSlot()
+    def _action_destroyed(self):
+        self._action = None
+        self.setEnabled(False)
+
 
 class _DragArea(QWidget):
     """Small draggable area (title + grip)."""
@@ -79,15 +129,7 @@ _CHECK_CSS = (
 class DragHandle(QWidget):
     """Top bar with actions, checkboxes and two quick-selection rows."""
 
-    settings_clicked = pyqtSignal()
-    subtitle_clicked = pyqtSignal()
-    click_through_toggled = pyqtSignal(bool)
-    topmost_toggled = pyqtSignal(bool)
-    auto_scroll_toggled = pyqtSignal(bool)
-    taskbar_toggled = pyqtSignal(bool)
     clear_clicked = pyqtSignal()
-    hide_clicked = pyqtSignal()
-    quit_clicked = pyqtSignal()
     mode_changed = pyqtSignal(str)  # "full" or "compact"
     position_changed = pyqtSignal()
 
@@ -119,45 +161,44 @@ class DragHandle(QWidget):
         drag_layout.addStretch()
         row1.addWidget(drag, 1)
 
-        def _btn(text, tip=None):
-            b = QPushButton(text)
-            b.setFixedHeight(20)
-            b.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-            b.setFont(QFont("Consolas", 8))
-            b.setStyleSheet(_BTN_CSS)
-            if tip:
-                b.setToolTip(tip)
-            return b
-
-        hide_btn = _btn(t("hide"))
-        hide_btn.clicked.connect(self.hide_clicked.emit)
+        # Shared action views keep their short labels and original styling.
+        hide_btn = _ActionButton(t("hide"))
         row1.addWidget(hide_btn)
 
-        self._subtitle_btn = _btn(t("subtitle"))
-        self._subtitle_btn.clicked.connect(self.subtitle_clicked.emit)
+        self._subtitle_btn = _ActionButton(t("subtitle"), highlight_checked=True)
         row1.addWidget(self._subtitle_btn)
 
-        self._clear_btn = _btn(t("clear"))
+        self._clear_btn = _ActionButton(t("clear"))
         self._clear_btn.clicked.connect(self.clear_clicked.emit)
         row1.addWidget(self._clear_btn)
 
-        # Mode toggle button
-        self._mode_btn = _btn(t("mode_full"))
+        self._mode_btn = _ActionButton(t("mode_full"))
         self._mode_btn.clicked.connect(self._toggle_mode)
         row1.addWidget(self._mode_btn)
 
-        settings_btn = _btn(t("settings"))
-        settings_btn.clicked.connect(self.settings_clicked.emit)
+        settings_btn = _ActionButton(t("settings"))
         row1.addWidget(settings_btn)
+        glossary_btn = _ActionButton(t("tray_glossary"))
+        row1.addWidget(glossary_btn)
 
-        quit_btn = _btn(t("quit"))
+        quit_btn = _ActionButton(t("quit"))
+
+        normal = "rgba(200,60,60,60)"
+        hover = "rgba(200,60,60,120)"
         quit_btn.setStyleSheet(
-            _BTN_CSS.replace("rgba(255,255,255,20)", "rgba(200,60,60,40)").replace(
-                "rgba(255,255,255,40)", "rgba(200,60,60,80)"
+            _invert_button_background(
+                _BTN_CSS.replace("rgba(255,255,255,20)", normal).replace(
+                    "rgba(255,255,255,40)", hover
+                ), normal, hover
             )
         )
-        quit_btn.clicked.connect(self.quit_clicked.emit)
         row1.addWidget(quit_btn)
+        self._action_buttons = {
+            "hide": hide_btn, "subtitle": self._subtitle_btn,
+            "settings": settings_btn, "glossary": glossary_btn, "quit": quit_btn,
+        }
+        for button in self._action_buttons.values():
+            button.setEnabled(False)  # Enabled by bind_actions before startup.
 
         outer.addLayout(row1)
 
@@ -173,37 +214,24 @@ class DragHandle(QWidget):
         row2a.setContentsMargins(0, 0, 0, 0)
         row2a.setSpacing(6)
 
-        self._ct_check = QCheckBox(t("click_through"))
-        self._ct_check.setFont(QFont("Consolas", 8))
-        self._ct_check.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._ct_check.setStyleSheet(_CHECK_CSS)
-        self._ct_check.setChecked(OVERLAY_DEFAULTS["click_through"])
-        self._ct_check.toggled.connect(self.click_through_toggled.emit)
-        row2a.addWidget(self._ct_check)
-
-        self._topmost_check = QCheckBox(t("top_most"))
-        self._topmost_check.setFont(QFont("Consolas", 8))
-        self._topmost_check.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._topmost_check.setStyleSheet(_CHECK_CSS)
-        self._topmost_check.setChecked(OVERLAY_DEFAULTS["topmost"])
-        self._topmost_check.toggled.connect(self.topmost_toggled.emit)
-        row2a.addWidget(self._topmost_check)
-
-        self._auto_scroll = QCheckBox(t("auto_scroll"))
-        self._auto_scroll.setFont(QFont("Consolas", 8))
-        self._auto_scroll.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._auto_scroll.setStyleSheet(_CHECK_CSS)
-        self._auto_scroll.setChecked(OVERLAY_DEFAULTS["auto_scroll"])
-        self._auto_scroll.toggled.connect(self.auto_scroll_toggled.emit)
-        row2a.addWidget(self._auto_scroll)
-
-        self._taskbar_check = QCheckBox(t("taskbar"))
-        self._taskbar_check.setFont(QFont("Consolas", 8))
-        self._taskbar_check.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._taskbar_check.setStyleSheet(_CHECK_CSS)
-        self._taskbar_check.setChecked(OVERLAY_DEFAULTS["taskbar"])
-        self._taskbar_check.toggled.connect(self.taskbar_toggled.emit)
-        row2a.addWidget(self._taskbar_check)
+        self.option_actions = {}
+        for key, label in (
+            ("click_through", "click_through"),
+            ("topmost", "top_most"),
+            ("auto_scroll", "auto_scroll"),
+            ("taskbar", "taskbar"),
+        ):
+            action = QAction(t(label), self, checkable=True)
+            action.setChecked(OVERLAY_DEFAULTS[key])
+            self.option_actions[key] = action
+            check = QCheckBox(action.text())
+            check.setFont(QFont("Consolas", 8))
+            check.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+            check.setStyleSheet(_CHECK_CSS)
+            check.setChecked(action.isChecked())
+            check.clicked.connect(action.trigger)
+            action.toggled.connect(check.setChecked)
+            row2a.addWidget(check)
 
         row2a.addStretch()
         row2_outer.addLayout(row2a)
@@ -249,9 +277,13 @@ class DragHandle(QWidget):
             "translation_model": self._model_combo,
         }
 
+    def bind_actions(self, **actions):
+        for key, action in actions.items():
+            self._action_buttons[key].bind_action(action)
+
     @property
     def auto_scroll(self) -> bool:
-        return self._auto_scroll.isChecked()
+        return self.option_actions["auto_scroll"].isChecked()
 
     def _toggle_mode(self):
         new_mode = "compact" if self._mode == "full" else "full"
@@ -267,16 +299,3 @@ class DragHandle(QWidget):
         self._mode_btn.setText(t("mode_compact") if compact else t("mode_full"))
         self.layout().invalidate()
         self.setFixedHeight(self.layout().sizeHint().height())
-
-    def set_mode(self, mode: str):
-        if mode != self._mode:
-            self._apply_mode(mode)
-
-    def set_subtitle_checked(self, checked: bool):
-        self._subtitle_btn.setStyleSheet(
-            _BTN_CSS.replace("rgba(255,255,255,20)", "rgba(80,180,80,40)").replace(
-                "rgba(255,255,255,40)", "rgba(80,180,80,80)"
-            ) if checked else _BTN_CSS
-        )
-
-

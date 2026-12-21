@@ -9,14 +9,16 @@ from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayou
 
 
 class WindowVisibilityAction(QAction):
-    """A checkable action reflecting whether its window is open."""
+    """A window toggle with a checkmark or dynamic show/hide label."""
 
-    def __init__(self, text, window, menu):
+    def __init__(self, text, window, menu, *, visible_text=None):
         super().__init__(text, menu)
         self._window = window
-        self.setCheckable(True)
+        self._hidden_text = text
+        self._visible_text = visible_text
+        self.setCheckable(visible_text is None)
         self.sync()
-        self.triggered.connect(self._set_visible)
+        self.triggered.connect(self._toggle)
         window.installEventFilter(self)
         menu.aboutToShow.connect(self.sync)
 
@@ -38,7 +40,10 @@ class WindowVisibilityAction(QAction):
         # A minimized window is still open, just not on screen.
         window = self._live_window()
         if window is not None:
-            self.setChecked(window.isVisible())
+            if self.isCheckable():
+                self.setChecked(window.isVisible())
+            else:
+                self.setText(self._visible_text if window.isVisible() else self._hidden_text)
 
     def eventFilter(self, watched, event):
         # A late Hide event must not touch an action whose C++ owner is gone.
@@ -50,10 +55,11 @@ class WindowVisibilityAction(QAction):
             self.sync()
         return False
 
-    def _set_visible(self, visible):
+    def _toggle(self, checked):
         window = self._live_window()
         if window is None:
             return
+        visible = checked if self.isCheckable() else not window.isVisible()
         if visible:
             if window.isMinimized():
                 window.showNormal()
@@ -63,12 +69,6 @@ class WindowVisibilityAction(QAction):
         else:
             window.hide()
         self.sync()
-
-    def toggle_window(self):
-        """Also support toggling from another UI control."""
-        window = self._live_window()
-        if window is not None:
-            self._set_visible(not window.isVisible())
 
 
 class SilentTrayNotifications(QObject):

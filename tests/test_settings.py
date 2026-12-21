@@ -409,6 +409,93 @@ def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkey
                 assert [a.data() for a in choices.actions() if a.isChecked()] == [combo.currentData()]
 
         verify_quick_selectors()
+
+        # Shared header actions use the same QAction instances as the tray.
+        from PyQt6.QtWidgets import QCheckBox
+        from PyQt6.QtGui import QDesktopServices
+        from PyQt6.QtCore import Qt
+        from livetranslate.ui import overlay as overlay_module
+        from livetranslate.config.defaults import OVERLAY_DEFAULTS
+        buttons = handle._action_buttons
+        def menu_action(key):
+            return next(a for a in menu.actions() if a.text() == t(key))
+
+        for key, label in (("hide", "tray_hide_overlay"), ("subtitle", "subwin_show"),
+                           ("settings", "tray_show_panel"), ("glossary", "tray_glossary"),
+                           ("quit", "quit")):
+            assert buttons[key]._action is menu_action(label)
+        assert buttons["glossary"].x() > buttons["settings"].x()
+        assert buttons["glossary"].x() < buttons["quit"].x()
+
+        # Exercise Settings and Glossary, including the actual existing
+        # navigation/open-file path, without launching an external application.
+        settings_action = menu_action("tray_show_panel")
+        buttons["settings"].click()
+        assert panel.isVisible() and settings_action.isChecked()
+        settings_action.trigger()
+        assert not panel.isVisible() and not settings_action.isChecked()
+        settings_action.trigger()
+        assert panel.isVisible() and settings_action.isChecked()
+        glossary = tmp_path / "terms.txt"
+        glossary.write_text("test = term", encoding="utf-8")
+        panel._local_translation._glossary_edit.setText(str(glossary))
+        opener = Mock(return_value=True)
+        monkeypatch.setattr(QDesktopServices, "openUrl", opener)
+        for trigger in (buttons["glossary"].click, menu_action("tray_glossary").trigger):
+            trigger()
+            QTest.qWait(10)
+            assert panel._tabs.currentWidget() is panel._translation_tab
+            opener.assert_called_once()
+            assert opener.call_args.args[0].toLocalFile() == str(glossary)
+            opener.reset_mock()
+        buttons["settings"].click()
+        assert not panel.isVisible()
+
+        # Hide/show is one window action and the existing hint is sent once.
+        hide = buttons["hide"]._action
+        buttons["hide"].click()
+        assert not overlay.isVisible() and hide.text() == t("tray_show_overlay")
+        hide.trigger()
+        assert overlay.isVisible() and hide.text() == t("tray_hide_overlay")
+        hide.trigger()
+        assert not overlay.isVisible()
+        hide.trigger()
+        assert overlay.isVisible()
+        assert sum(call.args[1] == t("hide_tray_hint") for call
+                   in gui.SilentTrayNotifications.return_value.show_message.call_args_list) == 1
+
+        # Click-through uses the Windows native boundary; the Qt toggle and
+        # action sharing below are exercised on every platform.
+        monkeypatch.setattr(overlay_module.ctypes, "windll",
+                            Mock(user32=Mock(GetWindowLongW=Mock(return_value=0))), raising=False)
+        options = menu_action("tray_menu_overlay").menu()
+        assert options.actions() == list(overlay.option_actions.values())
+        checks = {check.text(): check for check in handle.findChildren(QCheckBox)}
+        for key, action in overlay.option_actions.items():
+            check = checks[action.text()]
+            initial = OVERLAY_DEFAULTS[key]
+            assert check.isChecked() == action.isChecked() == initial
+            toggled = Mock()
+            action.toggled.connect(toggled)
+            check.click()
+            assert check.isChecked() == action.isChecked() == (not initial)
+            toggled.assert_called_once_with(not initial)
+            if key == "click_through":
+                assert overlay._click_through == (not initial)
+            elif key == "topmost":
+                assert bool(overlay.windowFlags() & Qt.WindowType.WindowStaysOnTopHint) == (not initial)
+            elif key == "auto_scroll":
+                assert handle.auto_scroll == (not initial)
+            elif key == "taskbar":
+                assert (overlay.windowType() == Qt.WindowType.Tool) == initial
+            toggled.reset_mock()
+            action.trigger()
+            assert check.isChecked() == action.isChecked() == initial
+            toggled.assert_called_once_with(initial)
+            action.toggled.disconnect(toggled)
+        overlay._pos_save_timer.stop()
+        writes.assert_not_called()
+
         assert handle._source_lang.y() == handle._asr_model_combo.y()
         assert handle._target_lang.y() == handle._model_combo.y()
         assert handle._source_lang.y() < handle._target_lang.y()
@@ -436,6 +523,34 @@ def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkey
         show_subtitle.trigger()
         writes.assert_called_once()
         assert subtitle.isVisible()
+        assert show_subtitle.isChecked()
+        subtitle_button = buttons["subtitle"]
+        active_style = subtitle_button.styleSheet()
+        assert "rgba(80,180,80" in active_style
+
+        # Overlay click dispatches through the same action and saves once.
+        writes.reset_mock()
+        subtitle_button.click()
+        writes.assert_called_once()
+        assert not subtitle.isVisible() and not show_subtitle.isChecked()
+        assert "rgba(80,180,80" not in subtitle_button.styleSheet()
+        writes.reset_mock()
+        subtitle_button.click()
+        writes.assert_called_once()
+        assert subtitle.isVisible() and show_subtitle.isChecked()
+        assert subtitle_button.styleSheet() == active_style
+
+        # Both entry points must restore committed state if saving fails.
+        before = service.snapshot()
+        for trigger in (subtitle_button.click, show_subtitle.trigger):
+            writes.reset_mock()
+            writes.side_effect = OSError("read-only")
+            trigger()
+            writes.assert_called_once()
+            assert service.snapshot() == before
+            assert subtitle.isVisible() and show_subtitle.isChecked()
+            assert subtitle_button.styleSheet() == active_style
+        writes.side_effect = None
 
         before = service.snapshot()
         writes.reset_mock()
@@ -608,7 +723,7 @@ def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, chang
             menu = widgets["QSystemTrayIcon"].contextMenu()
             menus.append(menu)
             actions.extend(a for a in menu.actions() if isinstance(a, gui.WindowVisibilityAction))
-            assert len(actions) == 2
+            assert len(actions) == 3
             widgets["LogWindow"].show()
             if change.startswith("tray_"):
                 assert not panel.isVisible()
@@ -638,7 +753,7 @@ def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, chang
                     cancel_driver.start(20)
                 return
             panel.show()
-            assert all(a.isChecked() for a in actions)
+            assert all(a.isChecked() for a in actions if a.isCheckable())
             if change.startswith("asr"):
                 panel._crispasr_local._asr_combo.setCurrentText("haas-ja-v1.0")
             if change != "asr":
@@ -662,9 +777,12 @@ def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, chang
             assert not widgets["ControlPanel"].isVisible()
             writes.assert_not_called()
             assert coordinator.revision == 0
-            quit_action = next(a for a in widgets["QSystemTrayIcon"].contextMenu().actions()
-                               if a.text() == t("quit"))
-            quit_action.trigger()
+            if change == "same_translate":
+                widgets["SubtitleOverlay"]._handle._action_buttons["quit"].click()
+            else:
+                quit_action = next(a for a in widgets["QSystemTrayIcon"].contextMenu().actions()
+                                   if a.text() == t("quit"))
+                quit_action.trigger()
         except BaseException as error:
             failures.append(error)
             qt.exit(99)
@@ -998,7 +1116,7 @@ def test_overlay_settings_toggle_rebuilds_during_version_probe(qt, tmp_path, mon
     overlay = SubtitleOverlay(config["subtitle"])
     menu = QMenu()
     action = WindowVisibilityAction("Settings", panel, menu)
-    overlay.settings_requested.connect(action.toggle_window)
+    overlay.bind_actions(settings=action)
     button = next(b for b in overlay._handle.findChildren(QPushButton)
                   if b.text() == t("settings"))
     try:
@@ -1051,3 +1169,51 @@ def test_confirm_without_edits_never_persists_or_notifies(transaction):
     persisted.assert_not_called()
     runtime.assert_not_called()
     restart.assert_not_called()
+
+
+@pytest.mark.parametrize("lang", ["en", "zh", "zh_TW", "ja"])
+def test_overlay_glossary_layout_at_minimum_width(qt, lang):
+    """The added button fits the localized header in both overlay modes."""
+    from PyQt6 import sip
+    from PyQt6.QtWidgets import QLabel, QMenu
+    from livetranslate.ui.overlay import SubtitleOverlay
+
+    old_lang = get_lang()
+    set_lang(lang)
+    overlay = SubtitleOverlay(STARTUP_CONFIG["subtitle"])
+    menu = QMenu()
+    glossary = menu.addAction(t("tray_glossary"))
+    overlay.bind_actions(glossary=glossary)
+    handle = overlay._handle
+    try:
+        overlay.resize(overlay.minimumWidth(), overlay.minimumHeight())
+        overlay.show()
+        qt.processEvents()
+
+        buttons = handle._action_buttons
+        title = next(label for label in handle.findChildren(QLabel)
+                     if "LiveTranslate" in label.text())
+
+        def verify_header():
+            assert title.width() >= title.minimumSizeHint().width()
+            assert buttons["glossary"].isVisible()
+            assert buttons["settings"].geometry().right() < buttons["glossary"].x()
+            assert buttons["glossary"].geometry().right() < buttons["quit"].x()
+            assert buttons["quit"].geometry().right() < handle.width()
+        verify_header()
+        handle._mode_btn.click()
+        qt.processEvents()
+        verify_header()
+        assert not buttons["subtitle"].isVisible()
+        # Destroying the menu cannot leave an enabled dangling button.
+        sip.delete(menu)
+        assert not buttons["glossary"].isEnabled()
+    finally:
+        if overlay._mode_anim is not None:
+            overlay._mode_anim.stop()
+        overlay._pos_save_timer.stop()
+        overlay.close()
+        sip.delete(overlay)
+        if not sip.isdeleted(menu):
+            sip.delete(menu)
+        set_lang(old_lang)
