@@ -1,11 +1,14 @@
+from __future__ import annotations
 
 from livetranslate.config.defaults import STARTUP_CONFIG, DEFAULT_TARGET_LANGUAGE, DEFAULT_SOURCE_LANGUAGE, API_MODEL_DEFAULTS, API_TIMEOUT, API_CONNECT_TIMEOUT, API_MAX_RETRIES, DIRECT_TRANSLATOR_THINKING_STYLE
 import json
 import logging
 import re
 
-import httpx
-from openai import OpenAI
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from openai import OpenAI
 
 from livetranslate.translation.plamo.client import request_google
 from livetranslate.translation.history import normalize_source
@@ -20,12 +23,17 @@ from livetranslate.translation.prompts import (
 
 def _api_timeout(timeout):
     """Apply the same HTTP phase timeouts at construction and hot update."""
+    import httpx
+
     return httpx.Timeout(timeout, connect=API_CONNECT_TIMEOUT)
 
 
 def make_openai_client(
     api_base: str, api_key: str, proxy: str = API_MODEL_DEFAULTS["proxy"], timeout=API_TIMEOUT, max_retries=API_MAX_RETRIES
 ) -> OpenAI:
+    import httpx
+    from openai import OpenAI
+
     # openai 3.x rejects an empty key; keyless servers (Ollama, llama.cpp) accept any value
     # SDK retries would multiply the timeout; a late subtitle is useless, the next sentence retries
     kwargs = {"base_url": api_base, "api_key": api_key or STARTUP_CONFIG["translation"]["api_key"], "max_retries": max_retries}

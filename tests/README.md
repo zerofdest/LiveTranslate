@@ -25,6 +25,9 @@ requests use a real local HTTP gateway and fake llama-server on ephemeral ports.
 | `test_settings.py` | Invalid or unsaved settings becoming effective; failed persistence/rollback; lost external updates; unnecessary restart; shared Overlay/tray model/language catalog, selection and dispatch, shared QAction identity and toggles (including subtitle rollback, Glossary navigation/open and Quit), runtime confirmation/download retries and cancellation, version probe lifetime during Settings toggle/rebuild/widget destruction and application shutdown, shared glossary revision; lazy Settings creation from the latest committed snapshot, single committed Translator creation (no API client for local models), no-op Confirm, managed GUI bootstrap/ACK and real Qt event-loop shutdown after ASR/local translation model switches; deleted log receiver cannot break other handlers |
 | `test_runtime.py` | Incorrect portable paths, model/server routing and public/private port collision; single disk read across Terminal handoff and managed restart; authenticated commit updates; missing index recovery; corrupted runtime archive replacing existing installation |
 
+Run the startup critical-path tests without Qt, pytest, or native models with
+`python -m unittest discover -s tests -p test_startup_critical_path.py -v`.
+
 Run a single area while developing, e.g.
 `python -m pytest -q tests/test_audio_asr.py`. Run the entire suite before release.
 
@@ -75,7 +78,6 @@ Run on Windows with the actual native DLL (CPU-only and GPU-enabled releases), d
 7. Compare the two Overlay selector rows with the tray menus. Switch ASR and translation models from either UI, including local/API backend changes; verify committed selection, missing-model prompts/cancellation, language capability restrictions and full/compact mode. Hover long model names to see the full selection.
 8. With both local models, change context count, prompt and timeout without restarting; confirm new requests (including Flusher) see the committed values. Confirm the launcher reports only one bootstrap disk load and a managed restart keeps the committed snapshot. Verify GET/POST access logs, prompts, usage and gateway-side errors appear only in the llama.cpp tab while it is connected. Test invalid IPC/closed supervisor: settings retry rather than reload; source-history submissions retry once with the same segment ID and fail the affected translation job if unacknowledged.
 
-`manual/audio_capture_probe.py` remains available for diagnosing actual audio capture.
 It is not collected by pytest. Automated tests cannot certify model quality,
 real DLL ABI compatibility, actual CPU/GPU inference or WASAPI device behavior.
 
@@ -89,7 +91,11 @@ real DLL ABI compatibility, actual CPU/GPU inference or WASAPI device behavior.
   for ASR's backend registration. Check that only one ASR model load takes
   place on ordinary startup, including when the configured input differs
   from the default.
-- Check the sorted T+ trace and duration summary on the main tab. Loading
+- Check the sorted T+ trace and duration summary on the main tab. Inspect
+  GUI imports, Qt font-family enumeration, Application font assignment, After translation client, Runtime
+  ASR configuration and Transcript preference when comparing cold and warm
+  launches. No transcript session files are created until there is data to save.
+  Loading
   llama.cpp must not count as ready until its private /health endpoint returns
   status=ok. A missing model or occupied port must produce a FAILED event and
   no Full pipeline ready. For an API backend, client construction is the only

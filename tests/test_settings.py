@@ -10,11 +10,11 @@ from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
 from livetranslate.config import settings as store
-from livetranslate import app as gui
+from livetranslate import app as bootstrap_app, gui
 from livetranslate.i18n import t, get_lang, set_lang
 from livetranslate.pipeline import controller
 from livetranslate.audio import capture
-from livetranslate.config.defaults import STARTUP_CONFIG, DEFAULT_TARGET_LANGUAGE
+from livetranslate.config.defaults import STARTUP_CONFIG, DEFAULT_TARGET_LANGUAGE, ASR_PARAMETER_DEFAULTS
 from livetranslate.config.service import SettingsService
 from livetranslate.asr.local_settings import CRISPASR_SETTINGS
 from livetranslate.translation.local.config import LOCAL_BACKEND
@@ -343,7 +343,7 @@ def test_switch_model_keeps_shared_index_even_on_failed_commit(transaction, tmp_
 def test_drafts_cancel_and_confirm_without_restarting(transaction, qt):
     p, restart, applied, path = transaction()
     before = p.get_settings()
-    assert p._crispasr_local._vad_min_speech_duration_ms.value() == 250
+    assert p._crispasr_local._vad_min_speech_duration_ms.value() == ASR_PARAMETER_DEFAULTS["vad_min_speech_duration_ms"]
     p._crispasr_local._vad_min_speech_duration_ms.setValue(150)
     p._timeout_spin.setValue(p._timeout_spin.value() + 1)
     p._prompt_edit.setPlainText("Unsaved prompt")
@@ -359,7 +359,7 @@ def test_drafts_cancel_and_confirm_without_restarting(transaction, qt):
     assert p._draft_settings == before
 
     p._asr_lang.setCurrentIndex(p._asr_lang.findData("en"))
-    assert p._crispasr_local._vad_min_speech_duration_ms.value() == 250
+    assert p._crispasr_local._vad_min_speech_duration_ms.value() == ASR_PARAMETER_DEFAULTS["vad_min_speech_duration_ms"]
     p._crispasr_local._vad_min_speech_duration_ms.setValue(350)
     p._crispasr_local._max_speech.setValue(6.5)
     p._prompt_edit.setPlainText("Confirmed prompt")
@@ -415,12 +415,12 @@ def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkey
         monkeypatch.setenv(LAUNCHED_ENV, "1")
         for key, value in channel.environment().items():
             monkeypatch.setenv(key, value)
-        monkeypatch.setattr(gui, "_load_saved_settings",
+        monkeypatch.setattr(bootstrap_app, "_load_saved_settings",
                             Mock(side_effect=AssertionError("managed GUI must not read settings")))
-    monkeypatch.setattr(gui, "SETTINGS_FILE", path)
+    monkeypatch.setattr(bootstrap_app, "SETTINGS_FILE", path)
     monkeypatch.setattr(store, "SETTINGS_FILE", path)
-    monkeypatch.setattr(gui, "initialize_layout", Mock())
-    monkeypatch.setattr(gui, "setup_logging", Mock())
+    monkeypatch.setattr(bootstrap_app, "initialize_layout", Mock())
+    monkeypatch.setattr(bootstrap_app, "setup_logging", Mock())
     monkeypatch.setattr(gui.signal, "signal", Mock())
     monkeypatch.setattr(gui.SilentMessageBox, "warning", Mock())
     monkeypatch.setattr(gui, "SilentTrayNotifications", Mock())
@@ -666,7 +666,7 @@ def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkey
     try:
         with channel:
             with pytest.raises(SystemExit) as result:
-                gui.main()
+                bootstrap_app.main()
             assert result.value.code == 0
     finally:
         # Production teardown, not test cleanup, must detach the filters.
@@ -734,11 +734,11 @@ def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, chang
     monkeypatch.setenv(LAUNCHED_ENV, "1")
     for key, value in channel.environment().items():
         monkeypatch.setenv(key, value)
-    monkeypatch.setattr(gui, "_load_saved_settings",
+    monkeypatch.setattr(bootstrap_app, "_load_saved_settings",
                         Mock(side_effect=AssertionError("managed GUI must not read settings")))
     monkeypatch.setattr(store, "SETTINGS_FILE", path)
-    monkeypatch.setattr(gui, "initialize_layout", Mock())
-    monkeypatch.setattr(gui, "setup_logging", Mock())
+    monkeypatch.setattr(bootstrap_app, "initialize_layout", Mock())
+    monkeypatch.setattr(bootstrap_app, "setup_logging", Mock())
     monkeypatch.setattr(gui.signal, "signal", Mock())
     monkeypatch.setattr(gui.SilentMessageBox, "warning", Mock())
     monkeypatch.setattr(capture, "list_input_devices", lambda: [])
@@ -908,7 +908,7 @@ def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, chang
     try:
         with channel:
             with pytest.raises(SystemExit) as result:
-                gui.main()
+                bootstrap_app.main()
         assert not failures, failures
         restart = change not in ("same_translate", "tray_cancel_translate")
         if change.startswith("tray_"):

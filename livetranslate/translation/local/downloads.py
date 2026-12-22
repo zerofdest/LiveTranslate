@@ -6,8 +6,6 @@ import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
 
-import httpx
-
 
 class DownloadCancelled(Exception):
     pass
@@ -75,6 +73,8 @@ def _install_runtime(archive_path, work_dir, destination, cancelled, executable_
 def download_asset(asset, directory, cancelled, progress, installing):
     """Stage an asset beside its destination and publish it after validation."""
     _check_cancelled(cancelled)
+    import httpx
+
     directory = Path(directory).resolve()
     directory.mkdir(parents=True, exist_ok=True)
     work_dir = Path(tempfile.mkdtemp(prefix=".livetranslate-download-", dir=directory))

@@ -136,7 +136,6 @@ class DragHandle(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._mode = "full"
-        self.setStyleSheet("background: rgba(60, 60, 80, 200); border-radius: 4px;")
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(8, 2, 8, 2)

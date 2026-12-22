@@ -4,8 +4,6 @@ import statistics
 import threading
 import time
 
-from livetranslate.translation.translator import make_openai_client
-
 BENCH_SENTENCES = {
     "ja": [
         "こんにちは、今日はいい天気ですね。",
@@ -64,6 +62,8 @@ def run_benchmark(models, source_lang, target_lang, timeout_s, prompt, result_ca
     )
 
     def _test_model(m):
+        from livetranslate.translation.translator import make_openai_client
+
         name = m["name"]
         lines = [f"Model: {name}", f"  {'─' * 50}"]
         try:

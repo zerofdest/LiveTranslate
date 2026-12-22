@@ -7,8 +7,6 @@ import queue
 import threading
 import time
 
-import numpy as np
-
 from livetranslate.asr.local_settings import (
     ASR_DEFAULT, ASR_MODELS, VAD_DEFAULT, VAD_MODELS, DEFAULTS,
     MAX_SPEECH_MIN_S, MAX_SPEECH_MAX_S, shared_asr_parameters,
@@ -87,6 +85,9 @@ class VADEndpointDetector:
 
     def __init__(self, threshold, neg_threshold, min_silence_ms, max_speech=DEFAULTS["max_speech"],
                  min_speech_ms=DEFAULTS["vad_min_speech_duration_ms"]):
+        from numpy import concatenate
+
+        self._concatenate = concatenate
         self.update_parameters(threshold, neg_threshold, min_silence_ms, max_speech, min_speech_ms)
         self.current_sample = 0
         self.previous_frame = None
@@ -136,7 +137,7 @@ class VADEndpointDetector:
                 # Measure the endpoint interval, not the later confirmation
                 # time. Discard short segments before they reach the ASR queue.
                 if length > 0 and length >= self.min_speech_samples:
-                    result = np.concatenate(self.frames[:length // FRAME_SAMPLES])
+                    result = self._concatenate(self.frames[:length // FRAME_SAMPLES])
                 self.last_end_sample = max(self.last_end_sample, self.pending_end_sample)
                 self.start_sample = self.pending_end_sample = None
                 self.frames = []
@@ -144,7 +145,7 @@ class VADEndpointDetector:
             # Apply the same minimum to forced segments, including when
             # Max speech was configured below the minimum speech duration.
             if self.current_sample - self.start_sample >= self.min_speech_samples:
-                result = np.concatenate(self.frames)
+                result = self._concatenate(self.frames)
             self.last_end_sample = self.start_sample = self.current_sample
             self.frames = []
             # Keep the VAD speech state and any pending silence candidate.
@@ -255,13 +256,18 @@ class _CaptureSession:
         return self.vad_thread.is_alive() or self.asr_thread.is_alive()
 
     def start(self):
-        self.asr_thread.start()
-        self.vad_thread.start()
+        try:
+            self.asr_thread.start()
+            self.vad_thread.start()
+        except BaseException:
+            self.cancel()
+            raise
 
     def join(self, timeout):
         deadline = time.monotonic() + timeout
         for thread in (self.vad_thread, self.asr_thread):
-            thread.join(max(0, deadline - time.monotonic()))
+            if thread.ident is not None:  # Either worker may have failed to start.
+                thread.join(max(0, deadline - time.monotonic()))
 
     def update_runtime_settings(self, settings):
         with self.lock:
@@ -271,6 +277,8 @@ class _CaptureSession:
         with self.lock:
             if not self.ready.is_set() or self.finishing or self.cancelled.is_set():
                 return
+            import numpy as np
+
             pcm = np.array(chunk, dtype=np.float32, order="C", copy=True).reshape(-1)
             if self.queued_samples + len(pcm) > 12 * SAMPLE_RATE:
                 # Never silently skip frames and then join unrelated audio.
@@ -377,6 +385,9 @@ class _CaptureSession:
             vad = self.library.open_vad(cfg.vad_path)
             if self.cancelled.is_set():
                 return
+            # Audio processing needs NumPy; model/DLL preload does not.
+            import numpy as np
+
             detector = VADEndpointDetector(*cfg.vad_parameters)
             applied_parameters = cfg.vad_parameters
             remainder = np.empty(0, dtype=np.float32)

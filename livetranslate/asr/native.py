@@ -6,8 +6,6 @@ import os
 from pathlib import Path
 import threading
 
-import numpy as np
-
 log = logging.getLogger("LiveTranslate.ASR.Native")
 REQUIRED_DLLS = ("crispasr.dll", "ggml.dll", "ggml-base.dll", "ggml-cpu.dll")
 FLOAT_PTR = C.POINTER(C.c_float)
@@ -58,6 +56,8 @@ def _bind(dll, name, result, *arguments):
 
 
 def _pcm(value):
+    import numpy as np
+
     return np.ascontiguousarray(value, dtype=np.float32).reshape(-1)
 
 

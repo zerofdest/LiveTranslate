@@ -1,8 +1,6 @@
 """Hy-MT3 translation endpoint: read committed context and build raw prompts server-side."""
 from types import SimpleNamespace
 
-import httpx
-
 from livetranslate.config.defaults import (
     API_CONNECT_TIMEOUT, HYMT_PROFILE, HY_MT_OPTIONS,
     LOCAL_HOST, PROMPT_DEFAULTS, SERVER_DEFAULTS,
@@ -48,6 +46,8 @@ class HymtService:
         self._settings.update(settings)
 
     def translate(self, text, source_lang, target_lang):
+        import httpx
+
         settings = self._settings.get()
         template = settings.prompt
         try:

@@ -306,7 +306,9 @@ def test_min_speech_hot_update_during_pending_silence_and_forced_cuts():
 
 
 def test_min_speech_defaults_and_validation():
-    assert ASRSettings.from_settings({}, "ja").min_speech_ms == 250
+    from livetranslate.config.defaults import ASR_PARAMETER_DEFAULTS
+
+    assert ASRSettings.from_settings({}, "ja").min_speech_ms == ASR_PARAMETER_DEFAULTS["vad_min_speech_duration_ms"]
     assert ASRSettings.from_settings({"vad_min_speech_duration_ms": 0}, "ja").min_speech_ms == 0
     for invalid in (-1, 2**31, 1.5, True):
         with pytest.raises(ValueError):

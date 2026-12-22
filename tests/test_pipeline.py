@@ -193,6 +193,22 @@ def test_segment_updates_real_overlay_subtitle_and_primary_language(pipeline, qt
         subtitle.close()
         qt.processEvents()
 
+def test_overlay_reuses_style_set_before_show(qt, monkeypatch):
+    style = {"bg_color": "#224466"}
+    overlay = SubtitleOverlay({}, style=style)
+    background = Mock(wraps=overlay._container.setStyleSheet)
+    monkeypatch.setattr(overlay._container, "setStyleSheet", background)
+    try:
+        assert "rgba(34,68,102," in overlay._container.styleSheet()
+        overlay.show()
+        overlay.apply_style(style)
+        background.assert_not_called()
+        overlay.apply_style({"bg_color": "#113355"})
+        background.assert_called_once()
+    finally:
+        overlay.close()
+
+
 def test_overlay_monitor_displays_native_probability_and_thresholds(qt):
     overlay = SubtitleOverlay({})
     try:

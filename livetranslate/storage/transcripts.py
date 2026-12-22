@@ -29,15 +29,10 @@ class TranscriptWriter:
         self._session_ts = None
 
     def set_enabled(self, enabled: bool):
-        enabled = bool(enabled)
+        # Settings publication runs on the Qt thread. Open the session on the
+        # first write instead, so starting capture never waits on file I/O here.
         with self._lock:
-            if enabled == self._enabled:
-                if enabled and not self._opened:
-                    self._open_session_locked()
-                return
-            self._enabled = enabled
-            if enabled and not self._opened:
-                self._open_session_locked()
+            self._enabled = bool(enabled)
 
     def is_enabled(self) -> bool:
         return self._enabled
@@ -99,14 +94,11 @@ class TranscriptWriter:
     def finalize_no_translation(self, msg_id: int):
         """Mark a message complete without a translation (same-language or error)."""
         with self._lock:
-            if not self._enabled:
-                self._pending.pop(msg_id, None)
+            entry = self._pending.pop(msg_id, None)
+            if not self._enabled or entry is None:
                 return
             if not self._opened:
                 self._open_session_locked()
-            entry = self._pending.pop(msg_id, None)
-            if entry is None:
-                return
             ts, original = entry
             self._write_locked("all", f"[{ts}] {original}\n\n")
 

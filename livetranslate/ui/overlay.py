@@ -36,9 +36,10 @@ class SubtitleOverlay(QWidget):
     mode_changed = pyqtSignal(str)  # "full" or "compact"
     position_changed = pyqtSignal()
 
-    def __init__(self, config):
+    def __init__(self, config, *, style=None):
         super().__init__()
         self._config = config
+        self._applied_style = None
         self._messages = {}
         self._max_messages = OVERLAY_DEFAULTS["max_messages"]
         self._click_through = OVERLAY_DEFAULTS["click_through"]
@@ -49,7 +50,7 @@ class SubtitleOverlay(QWidget):
         self._pos_save_timer.setInterval(500)
         self._pos_save_timer.timeout.connect(lambda: self.position_changed.emit())
         self._last_saved_geo = None
-        self._setup_ui()
+        self._setup_ui(style if style is not None else DEFAULT_STYLE)
 
         self.add_message_signal.connect(self._on_add_message)
         self.update_translation_signal.connect(self._on_update_translation)
@@ -59,7 +60,7 @@ class SubtitleOverlay(QWidget):
         self.update_stats_signal.connect(self._on_update_stats)
         self.update_asr_device_signal.connect(self._on_update_asr_device)
 
-    def _setup_ui(self):
+    def _setup_ui(self, style):
         flags = Qt.WindowType.FramelessWindowHint
         if OVERLAY_DEFAULTS["topmost"]:
             flags |= Qt.WindowType.WindowStaysOnTopHint
@@ -84,9 +85,6 @@ class SubtitleOverlay(QWidget):
         main_layout.setSpacing(0)
 
         self._container = QWidget()
-        self._container.setStyleSheet(
-            "background-color: rgba(15, 15, 25, 200); border-radius: 8px;"
-        )
 
         container_layout = QVBoxLayout(self._container)
         container_layout.setContentsMargins(4, 4, 4, 4)
@@ -94,6 +92,7 @@ class SubtitleOverlay(QWidget):
 
         # Drag handle
         self._handle = DragHandle()
+        self.apply_style(style)
         self.option_actions["click_through"].toggled.connect(self._set_click_through)
         self.option_actions["topmost"].toggled.connect(self._set_topmost)
         self.option_actions["taskbar"].toggled.connect(self._set_taskbar)
@@ -316,6 +315,8 @@ class SubtitleOverlay(QWidget):
 
     def apply_style(self, style: dict):
         s = {key: style.get(key, default) for key, default in DEFAULT_STYLE.items()}
+        if s == self._applied_style:
+            return
         # Container background
         bg_rgba = _hex_to_rgba(s["bg_color"], s["bg_opacity"])
         self._container.setStyleSheet(
@@ -330,6 +331,7 @@ class SubtitleOverlay(QWidget):
         ChatMessage._current_style = s
         for msg in self._messages.values():
             msg.apply_style(s)
+        self._applied_style = s
 
     def export_messages(self, mode: str, parent=None):
         """Export captured messages to a .txt file.

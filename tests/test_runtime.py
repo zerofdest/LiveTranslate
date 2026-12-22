@@ -19,7 +19,7 @@ def download(payload, asset, directory):
     context = Mock()
     context.__enter__ = Mock(return_value=response)
     context.__exit__ = Mock(return_value=False)
-    with patch("livetranslate.translation.local.downloads.httpx.stream", return_value=context):
+    with patch("httpx.stream", return_value=context):
         download_asset(asset, directory, Event(), Mock(), Mock())
 
 
@@ -295,6 +295,12 @@ def test_startup_trace_across_processes_and_failure(tmp_path, monkeypatch, capsy
                         'from livetranslate.startup import mark; mark("GUI ready")'],
                        env=env, check=True, timeout=10)
         assert trace.events["GUI ready"] >= origin
+        first_timestamp = trace.events["GUI ready"] - 1
+        request(channel.port, channel.token, "startup_events", events=[
+            ("GUI ready", first_timestamp),
+            ("Pipeline start returned", time.perf_counter_ns()),
+        ])
+        assert trace.events["GUI ready"] == first_timestamp
         for name in REQUIRED:
             if name != "GUI ready":
                 trace.mark(name)
@@ -304,7 +310,9 @@ def test_startup_trace_across_processes_and_failure(tmp_path, monkeypatch, capsy
                 event="llama.cpp model ready", at_ns=time.perf_counter_ns())
         assert trace.ready.is_set()
         assert trace.translation_ready.is_set()
-        assert "Full pipeline ready" in capsys.readouterr().out
+        report = capsys.readouterr().out
+        assert "Full pipeline ready" in report
+        assert "Pipeline start returned" in report
         trace.finish()
         assert not capsys.readouterr().out
 
@@ -320,7 +328,7 @@ def test_startup_trace_across_processes_and_failure(tmp_path, monkeypatch, capsy
 def test_llama_health_loading_then_ready_and_exit():
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from threading import Thread
-    from livetranslate.launcher import _wait_server_ready
+    from livetranslate.terminal_tabs import _wait_server_ready
 
     calls = []
     class Health(BaseHTTPRequestHandler):

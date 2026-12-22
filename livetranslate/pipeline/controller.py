@@ -25,7 +25,7 @@ from livetranslate.ui.subtitle_window import SubtitleWindow
 from livetranslate.ui.settings.panel import ControlPanel
 from livetranslate.i18n import t, target_language_selection
 from livetranslate.asr.local_settings import CRISPASR_SETTINGS
-from livetranslate.startup import mark
+from livetranslate.startup import gui_step, mark
 
 
 log = logging.getLogger("LiveTranslate")
@@ -106,6 +106,7 @@ class LiveTranslateApp:
         service.model_changed.connect(self._on_model_changed)
 
     def _on_settings_changed(self, settings):
+        gui_step("Runtime settings received")
         previous = self._runtime_settings
         def changed(key):
             return key in settings and (key not in previous or previous[key] != settings[key])
@@ -113,12 +114,15 @@ class LiveTranslateApp:
         audio_changed = changed("audio_device") or changed("mic_device")
         if changed("style") and self._overlay:
             self._overlay.apply_style(settings["style"])
+        gui_step("Runtime overlay style applied")
         if changed("audio_device"):
             self._audio.set_device(settings["audio_device"])
         if changed("mic_device"):
             self._audio.set_mic_device(settings["mic_device"])
+        gui_step("Runtime audio settings applied")
         if not previous or audio_changed or changed("asr_language") or changed(CRISPASR_SETTINGS):
             self._configure_crispasr(settings)
+        gui_step("Runtime ASR configured")
         if changed("target_language"):
             with self._translation_lock:
                 self._target_language = settings["target_language"]
@@ -126,9 +130,11 @@ class LiveTranslateApp:
                     self._translator.set_target_language(self._target_language)
         if changed("timeout") and self._translator:
             self._translator.set_timeout(settings["timeout"])
+        gui_step("Runtime translator settings applied")
         if changed("auto_save_transcript"):
             self._transcript.set_enabled(settings["auto_save_transcript"])
         self._runtime_settings = settings
+        gui_step("Runtime transcript preference applied")
 
     def _configure_crispasr(self, settings):
         asr_config = self._config["asr"]
