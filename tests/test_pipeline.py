@@ -142,13 +142,13 @@ def test_stop_drains_final_asr_translation_and_clears_history(pipeline, tmp_path
         store.clear()
     app._translator.clear_shared_history.side_effect = clear
     app._translator.translate.side_effect = lambda text, source: "translated " + text
-    app._asr.finish.side_effect = lambda: app._on_crispasr_result(1, "final", 0, "ja")
+    app._asr.finish.side_effect = lambda: app._on_crispasr_result(1, "final", 0, "ja", 320)
     app._asr_thread = threading.Thread(target=app._asr_loop, daemon=True)
     app._translation_thread = threading.Thread(target=app._translation_loop, daemon=True)
     app._asr_thread.start()
     app._translation_thread.start()
     for i in range(30):
-        app._on_crispasr_result(1, f"segment{i}", 0, "ja")
+        app._on_crispasr_result(1, f"segment{i}", 0, "ja", 640)
     app.stop()
     lines = Path(app._transcript.session_paths()["all"]).read_text(encoding="utf-8").splitlines()
     assert [line.strip() for line in lines if line.startswith("  ->")] == [
@@ -220,3 +220,19 @@ def test_overlay_monitor_displays_native_probability_and_thresholds(qt):
     finally:
         overlay.close()
         qt.processEvents()
+
+
+def test_main_console_vad_duration_matches_queued_asr_result(pipeline, caplog):
+    caplog.set_level("INFO", logger="LiveTranslate")
+    app = pipeline
+    app._on_crispasr_result(1, "first segment", 12, "ja", 320)
+    app._on_crispasr_result(1, "うん", 8, "ja", 256)
+    app._on_crispasr_result(1, "second segment", 24, "en", 1600)
+    app._on_crispasr_result(0, "stale segment", 36, "en", 2400)
+    app._asr_queue.put(None)
+    app._asr_loop()
+    assert [record.getMessage() for record in caplog.records] == [
+        "VAD segment: 320 ms\nCrispASR [ja] (12ms): first segment",
+        "VAD segment: 1600 ms\nCrispASR [en] (24ms): second segment",
+    ]
+    assert app._overlay.add_message.call_count == 2

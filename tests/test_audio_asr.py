@@ -159,9 +159,10 @@ def test_frames_and_workers_are_independent(worker):
     assert lib.vad.worker_ids != lib.asr.worker_ids
     assert lib.vad.closed and lib.asr.closed
     for _ in range(2):
-        generation, text, elapsed, language = results.get(timeout=1)
+        generation, text, elapsed, language, vad_ms = results.get(timeout=1)
         assert (generation, text, language) == (7, "認識結果", "ja")
         assert elapsed >= 0
+        assert vad_ms == 96
 
 
 def test_max_speech_queues_while_previous_asr_is_running(worker):
@@ -177,6 +178,7 @@ def test_max_speech_queues_while_previous_asr_is_running(worker):
     assert len(lib.asr.audio) == results.qsize() == 3
     for segment, indices in zip(lib.asr.audio, [range(4), range(4, 8), range(8, 10)]):
         np.testing.assert_array_equal(segment, np.repeat(indices, N))
+        assert results.get(timeout=1)[4] == len(indices) * 32
 
 
 def test_live_settings_preserve_workers_buffer_and_language(worker):
@@ -382,7 +384,7 @@ def test_hot_settings_keep_model_and_source_change_restarts_session():
     app._start_crispasr_session = Mock()
     app._asr_queue = queue.Queue()
     app._process_segment_text = Mock()
-    app._on_crispasr_result(7, "old", 12, "ja")
+    app._on_crispasr_result(7, "old", 12, "ja", 320)
     app._configure_crispasr({"asr_language": "en", CRISPASR_SETTINGS: {
         "max_speech": 2.5, "vad_threshold": .7, "neg_threshold": .2,
         "vad_min_silence_duration_ms": 100, "vad_min_speech_duration_ms": 320,
@@ -390,11 +392,11 @@ def test_hot_settings_keep_model_and_source_change_restarts_session():
     assert app._asr is engine and app._asr_generation == 7
     assert engine.settings.vad_parameters == (.7, .2, 100, 2.5, 320)
     app._start_crispasr_session.assert_not_called()
-    app._on_crispasr_result(7, "new", 13, "en")
+    app._on_crispasr_result(7, "new", 13, "en", 640)
     app._asr_queue.put(None)
     app._asr_loop()
     assert [c.args for c in app._process_segment_text.call_args_list] == [
-        ("old", "ja", 12), ("new", "en", 13)]
+        ("old", "ja", 12, 320), ("new", "en", 13, 640)]
     app._audio.source_revision = 2
     app._configure_crispasr({CRISPASR_SETTINGS: {"max_speech": 2.5}})
     app._start_crispasr_session.assert_called_once_with()

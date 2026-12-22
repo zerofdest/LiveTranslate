@@ -118,9 +118,9 @@ VAD_DEFAULT = "ggml-silero-v6.3.0"
 
 ASR_PARAMETER_DEFAULTS = {
     "max_speech": 5.0,  # seconds
-    "vad_threshold": 0.6,
+    "vad_threshold": 0.5,
     "vad_min_silence_duration_ms": 250,
-    "vad_min_speech_duration_ms": 250,
+    "vad_min_speech_duration_ms": 324,
     "neg_threshold": 0.35,
 }
 

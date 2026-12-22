@@ -340,7 +340,8 @@ class _CaptureSession:
                 text = model.transcribe(pcm).strip()
                 elapsed = (time.perf_counter() - start) * 1000
                 if text and not self.cancelled.is_set():
-                    self.engine.on_result(self.generation, text, elapsed, language)
+                    self.engine.on_result(self.generation, text, elapsed, language,
+                                          len(pcm) * 1000 / SAMPLE_RATE)
         except Exception as exc:
             self._fail(exc, "ASR")
         finally:

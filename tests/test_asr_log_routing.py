@@ -20,9 +20,8 @@ class ASRLogRoutingTests(unittest.TestCase):
         file_stream = io.StringIO()
         file_handler = logging.StreamHandler(file_stream)
         records = [
-            ("LiveTranslate.ASR.Result", "recognized text"),
-            ("LiveTranslate.ASR.Result", "configuration warning"),
-            ("LiveTranslate.ASR.Result.Child", "result child"),
+            ("LiveTranslate", "VAD segment: 1000 ms\nCrispASR [ja] (12ms): recognized text"),
+            ("LiveTranslate", "configuration warning"),
             ("LiveTranslate.ASR.CrispASR", "VAD segment: 1000 ms"),
             ("LiveTranslate.ASR.Native", "native callback"),
             ("LiveTranslate", "startup trace"),
@@ -35,12 +34,13 @@ class ASRLogRoutingTests(unittest.TestCase):
             file_handler.handle(record)
 
         self.assertEqual(main_stream.getvalue().splitlines(), [
-            "recognized text", "configuration warning", "result child", "startup trace",
+            "VAD segment: 1000 ms", "CrispASR [ja] (12ms): recognized text",
+            "configuration warning", "startup trace",
         ])
         self.assertEqual([call.args[0] for call in relay.submit.call_args_list], [
             "VAD segment: 1000 ms", "native callback",
         ])
-        self.assertEqual(file_stream.getvalue().splitlines(), [message for _, message in records])
+        self.assertEqual(file_stream.getvalue().splitlines(), [line for _, message in records for line in message.splitlines()])
 
 
 if __name__ == "__main__":

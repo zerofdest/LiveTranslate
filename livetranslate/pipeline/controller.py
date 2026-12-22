@@ -220,10 +220,10 @@ class LiveTranslateApp:
             and self._crispasr_audio_revision == self._audio.source_revision
         )
 
-    def _on_crispasr_result(self, generation, text, asr_ms, source_lang):
+    def _on_crispasr_result(self, generation, text, asr_ms, source_lang, vad_ms):
         with self._asr_lock:
             if self._accept_asr_results and self._is_current_crispasr_session(generation):
-                self._enqueue_asr((generation, text, asr_ms, source_lang))
+                self._enqueue_asr((generation, text, asr_ms, source_lang, vad_ms))
 
     def _on_model_changed(self, model_config: dict):
         log.info(
@@ -530,7 +530,7 @@ class LiveTranslateApp:
         log.info("Pipeline stopped")
 
     def _process_segment_text(
-        self, text: str, source_lang: str, asr_ms: float = 0
+        self, text: str, source_lang: str, asr_ms: float = 0, vad_ms: float | None = None
     ):
         """Send an already transcribed result to the subtitle and translation pipeline."""
         original_text = text.strip()
@@ -547,7 +547,8 @@ class LiveTranslateApp:
         self._msg_id += 1
         msg_id = self._msg_id
         timestamp = datetime.now().strftime("%H:%M:%S")
-        log.info(f"CrispASR [{source_lang}] ({asr_ms:.0f}ms): {original_text}")
+        vad_prefix = f"VAD segment: {vad_ms:.0f} ms\n" if vad_ms is not None else ""
+        log.info(f"{vad_prefix}CrispASR [{source_lang}] ({asr_ms:.0f}ms): {original_text}")
 
         if self._overlay:
             self._overlay.add_message(msg_id, timestamp, original_text, source_lang, asr_ms)
@@ -581,9 +582,9 @@ class LiveTranslateApp:
 
     def _asr_loop(self):
         while (result := self._asr_queue.get()) is not None:
-            generation, text, asr_ms, source_lang = result
+            generation, text, asr_ms, source_lang, vad_ms = result
             with self._asr_lock:
                 if self._is_current_crispasr_session(generation):
-                    self._process_segment_text(text, source_lang, asr_ms)
+                    self._process_segment_text(text, source_lang, asr_ms, vad_ms)
 
 
