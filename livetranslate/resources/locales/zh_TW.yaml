@@ -98,6 +98,7 @@ audio_disabled: "停用 (僅麥克風)"
 mic_disabled: "停用"
 system_default: "系統預設"
 label_ui_lang: "介面語言:"
+label_ui_font: "介面字型:"
 
 # Translation tab
 group_active_model: "目前模型 (用於翻譯管線)"
@@ -223,10 +224,6 @@ override_hint: "未勾選時採用伺服器預設值或全域設定"
 error_title: "錯誤"
 error_load_asr: "CrispASR 設定失敗:\n{error}"
 
-# Log window
-window_log: "LiveTranslate - 記錄"
-show_debug: "顯示 DEBUG"
-
 # System tray
 tray_tooltip: "LiveTranslate - 即時翻譯"
 tray_start: "啟動"
@@ -235,7 +232,6 @@ tray_show_overlay: "顯示浮動視窗"
 tray_hide_overlay: "隱藏浮動視窗"
 hide: "隱藏"
 hide_tray_hint: "浮動視窗已隱藏，右鍵系統匣圖示可重新顯示"
-tray_show_log: "顯示記錄"
 tray_show_panel: "顯示設定"
 tray_menu_overlay: "浮動視窗"
 tray_menu_asr_model: "ASR 模型"

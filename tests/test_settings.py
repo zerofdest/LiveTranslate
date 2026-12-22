@@ -204,6 +204,59 @@ def test_unopened_settings_use_latest_committed_values(qt, tmp_path, monkeypatch
         sip.delete(panel)
 
 
+def test_font_choices_load_once_on_show_and_commit_independently(qt, tmp_path, monkeypatch):
+    from PyQt6 import sip
+    from PyQt6.QtGui import QFontDatabase
+    from livetranslate.ui.settings.panel import ControlPanel
+    from livetranslate.ui.settings.crispasr_local import CrispASRLocalSettings
+
+    font_names = ["Test Mono", "Test Sans", "Test Serif"]
+    enumerate_fonts = Mock(return_value=font_names)
+    monkeypatch.setattr(QFontDatabase, "families", enumerate_fonts)
+    monkeypatch.setattr(CrispASRLocalSettings, "check_for_confirmation",
+                        lambda self: self.confirmation_checked.emit(True))
+    config = deepcopy(STARTUP_CONFIG)
+    saved = {"style": {"original_font_family": "Missing Font",
+                       "translation_font_family": "Test Serif"}}
+    path = tmp_path / "font-settings.json"
+    svc = SettingsService(config, saved, path=path)
+    panel = ControlPanel(config, settings_service=svc)
+    restart = Mock()
+    svc.restart_requested.connect(restart)
+    try:
+        svc.publish_initial()
+        assert svc.get("ui_font_family") == "Segoe UI"
+        # Model validation can construct Settings controls while still hidden.
+        panel._reload_settings_controls()
+        assert not panel.isVisible()
+        enumerate_fonts.assert_not_called()
+
+        panel.show()
+        enumerate_fonts.assert_called_once_with()
+        for combo in (panel._ui_font_combo, panel._orig_font_combo, panel._trans_font_combo):
+            assert [combo.itemText(i) for i in range(len(font_names))] == font_names
+        assert panel._ui_font_combo.currentText() == "Segoe UI"
+        assert panel._orig_font_combo.currentText() == "Missing Font"
+        panel._ui_font_combo.setCurrentText("Test Sans")
+        panel.close()
+        panel.show()
+        assert panel._ui_font_combo.currentText() == "Segoe UI"
+        panel._ui_font_combo.setCurrentText("Test Mono")
+        panel._confirm_settings()
+        committed = json.loads(path.read_text())
+        assert committed["ui_font_family"] == "Test Mono"
+        assert committed["style"]["original_font_family"] == "Missing Font"
+        assert committed["style"]["translation_font_family"] == "Test Serif"
+        restart.assert_not_called()
+
+        panel.show()
+        assert panel._ui_font_combo.currentText() == "Test Mono"
+        enumerate_fonts.assert_called_once_with()
+    finally:
+        panel.close()
+        sip.delete(panel)
+
+
 @pytest.mark.parametrize("local_model", [None, PLAMO_8B_MODEL, HYMT_18B_MODELS[0]])
 def test_startup_constructs_only_committed_translator(qt, monkeypatch, local_model):
     from livetranslate.translation import translator as module
@@ -434,7 +487,7 @@ def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkey
     monkeypatch.setattr(controller.LiveTranslateApp, "stop", Mock())
 
     widgets = {}
-    for name in ("ControlPanel", "SubtitleOverlay", "SubtitleWindow", "QSystemTrayIcon", "LogWindow"):
+    for name in ("ControlPanel", "SubtitleOverlay", "SubtitleWindow", "QSystemTrayIcon"):
         factory = getattr(gui, name)
         def build(*args, _name=name, _factory=factory, **kwargs):
             obj = _factory(*args, **kwargs)
@@ -697,7 +750,7 @@ def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkey
 ])
 def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, change):
     """Exercise Confirm from the asynchronous local validation callback,
-    including a visible Settings and Log window, and the real Qt exit code.
+    including the real Qt exit code and tray action cleanup.
     """
     from PyQt6 import sip
     from PyQt6.QtCore import QTimer
@@ -783,7 +836,7 @@ def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, chang
             monkeypatch.setattr(widget, "_missing_model_targets", lambda self: ())
 
     widgets = {}
-    for name in ("ControlPanel", "SubtitleOverlay", "SubtitleWindow", "QSystemTrayIcon", "LogWindow"):
+    for name in ("ControlPanel", "SubtitleOverlay", "SubtitleWindow", "QSystemTrayIcon"):
         factory = getattr(gui, name)
 
         def build(*args, _name=name, _factory=factory, **kwargs):
@@ -806,8 +859,9 @@ def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, chang
             menu = widgets["QSystemTrayIcon"].contextMenu()
             menus.append(menu)
             actions.extend(a for a in menu.actions() if isinstance(a, gui.WindowVisibilityAction))
-            assert len(actions) == 3
-            widgets["LogWindow"].show()
+            overlay_key = "tray_hide_overlay" if widgets["SubtitleOverlay"].isVisible() else "tray_show_overlay"
+            assert {a.text() for a in actions} == {t(overlay_key), t("tray_show_panel")}
+            assert all(a.text() != "Show Log" for a in menu.actions())
             if change.startswith("tray_"):
                 assert not panel.isVisible()
                 assert panel._tabs is None
@@ -923,13 +977,12 @@ def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, chang
         assert widgets["QSystemTrayIcon"].contextMenu() is None
         assert not widgets["QSystemTrayIcon"].isVisible()
         assert not widgets["ControlPanel"].isVisible()
-        assert not widgets["LogWindow"].isVisible()
         assert all(a._window is None for a in actions)
         # Force the original dangerous ownership order: the menu dies before
         # its former watched window receives another Show/Hide event.
         sip.delete(menus[0])
-        widgets["LogWindow"].show()
-        widgets["LogWindow"].hide()
+        widgets["ControlPanel"].show()
+        widgets["ControlPanel"].hide()
         if restart:
             writes.assert_called_once()
             committed = json.loads(path.read_text())
@@ -958,30 +1011,6 @@ def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, chang
                 root.removeHandler(handler)
                 handler.close()
         set_lang(old_lang)
-
-
-def test_deleted_log_window_cannot_break_other_logging_handlers(qt):
-    from PyQt6 import sip
-    from livetranslate.ui.log_window import LogWindow
-
-    window = LogWindow()
-    handler = window.get_handler()
-    logger = logging.Logger("test_shutdown_logging", logging.DEBUG)
-    following = Mock(spec=logging.Handler)
-    following.level = logging.DEBUG
-    logger.addHandler(handler)
-    logger.addHandler(following)
-    try:
-        logger.info("While the receiver is live")
-        assert "While the receiver is live" in window._text.toPlainText()
-        sip.delete(window)
-        logger.error("After window deletion")
-        handler.close()
-        logger.error("After handler closure")
-        assert following.handle.call_count == 3
-    finally:
-        logger.removeHandler(handler)
-        handler.close()
 
 
 @pytest.mark.parametrize("engine", ["crispasr", "llama"])

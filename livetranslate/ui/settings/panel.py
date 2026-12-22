@@ -4,13 +4,12 @@ import logging
 import os
 from copy import deepcopy
 
-from PyQt6.QtCore import QTimer, pyqtSignal
-from PyQt6.QtGui import QFont
+from PyQt6.QtCore import QSignalBlocker, QTimer, pyqtSignal
+from PyQt6.QtGui import QFont, QFontDatabase
 from PyQt6.QtWidgets import (
     QColorDialog,
     QComboBox,
     QDoubleSpinBox,
-    QFontComboBox,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -76,6 +75,7 @@ class ControlPanel(QWidget):
         # Keep a lightweight QWidget for shared actions and dialog parenting.
         # Construct controls/drafts only when opened or needed for validation.
         self._tabs = None
+        self._font_families = None
         self.settings_service.committed.connect(self._on_service_commit)
         self.settings_service.glossary_warning.connect(self._show_glossary_warning)
         self._bench_result.connect(self._on_bench_result)
@@ -148,9 +148,34 @@ class ControlPanel(QWidget):
     def setVisible(self, visible):
         # Install tabs before Qt propagates Show events to child widgets.
         # Their showEvent handlers perform runtime/model validation.
-        if visible and (self._tabs is None or self._reload_draft):
-            self._reload_settings_controls()
+        if visible:
+            if self._tabs is None or self._reload_draft:
+                self._reload_settings_controls()
+            if self._font_families is None:
+                self._font_families = QFontDatabase.families()
+                for combo in (self._ui_font_combo, self._orig_font_combo, self._trans_font_combo):
+                    family = combo.currentText()
+                    with QSignalBlocker(combo):
+                        combo.clear()
+                        combo.addItems(self._font_families)
+                        self._select_font_family(combo, family)
         super().setVisible(visible)
+
+    @staticmethod
+    def _select_font_family(combo, family):
+        index = combo.findText(family)
+        if index == -1:
+            # Preserve preferences when a saved font or preset is unavailable.
+            combo.addItem(family)
+            index = combo.count() - 1
+        combo.setCurrentIndex(index)
+
+    def _create_font_combo(self, family):
+        combo = QComboBox()
+        if self._font_families is not None:
+            combo.addItems(self._font_families)
+        self._select_font_family(combo, family)
+        return combo
 
     def hideEvent(self, event):
         # A deliberate close/hide discards pending changes. Minimize is not exit.
@@ -270,6 +295,12 @@ class ControlPanel(QWidget):
         self._ui_lang_combo.setCurrentIndex(max(0, index))
         asr_layout.addWidget(QLabel(t("label_ui_lang")), 3, 0)
         asr_layout.addWidget(self._ui_lang_combo, 3, 1)
+
+        self._ui_font_combo = self._create_font_combo(s.get("ui_font_family", USER_DEFAULTS["ui_font_family"]))
+        font_label = QLabel(t("label_ui_font"))
+        font_label.setBuddy(self._ui_font_combo)
+        asr_layout.addWidget(font_label, 4, 0)
+        asr_layout.addWidget(self._ui_font_combo, 4, 1)
 
         layout.addWidget(asr_group)
 
@@ -504,11 +535,10 @@ class ControlPanel(QWidget):
         text_layout.setColumnMinimumWidth(1, 180)
 
         text_layout.addWidget(QLabel(t("label_original_font")), 0, 0)
-        self._orig_font_combo = QFontComboBox()
-        self._orig_font_combo.setCurrentFont(
-            QFont(s.get("original_font_family", DEFAULT_STYLE["original_font_family"]))
+        self._orig_font_combo = self._create_font_combo(
+            s.get("original_font_family", DEFAULT_STYLE["original_font_family"])
         )
-        self._orig_font_combo.currentFontChanged.connect(self._on_style_value_changed)
+        self._orig_font_combo.currentTextChanged.connect(self._on_style_value_changed)
         text_layout.addWidget(self._orig_font_combo, 0, 1)
 
         text_layout.addWidget(QLabel(t("label_original_font_size")), 1, 0)
@@ -531,15 +561,10 @@ class ControlPanel(QWidget):
         text_layout.addWidget(self._orig_color_btn, 2, 1)
 
         text_layout.addWidget(QLabel(t("label_translation_font")), 3, 0)
-        self._trans_font_combo = QFontComboBox()
-        self._trans_font_combo.setCurrentFont(
-            QFont(
-                s.get(
-                    "translation_font_family", DEFAULT_STYLE["translation_font_family"]
-                )
-            )
+        self._trans_font_combo = self._create_font_combo(
+            s.get("translation_font_family", DEFAULT_STYLE["translation_font_family"])
         )
-        self._trans_font_combo.currentFontChanged.connect(self._on_style_value_changed)
+        self._trans_font_combo.currentTextChanged.connect(self._on_style_value_changed)
         text_layout.addWidget(self._trans_font_combo, 3, 1)
 
         text_layout.addWidget(QLabel(t("label_translation_font_size")), 4, 0)
@@ -617,8 +642,8 @@ class ControlPanel(QWidget):
             "header_color": self._header_color_btn.property("hex_color"),
             "header_opacity": round(self._header_opacity.value() / 100 * 255),
             "border_radius": self._border_radius.value(),
-            "original_font_family": self._orig_font_combo.currentFont().family(),
-            "translation_font_family": self._trans_font_combo.currentFont().family(),
+            "original_font_family": self._orig_font_combo.currentText(),
+            "translation_font_family": self._trans_font_combo.currentText(),
             "original_font_size": self._orig_font_size.value(),
             "translation_font_size": self._trans_font_size.value(),
             "original_color": self._orig_color_btn.property("hex_color"),
@@ -640,8 +665,8 @@ class ControlPanel(QWidget):
         )
         self._header_opacity.setValue(round(s["header_opacity"] / 255 * 100))
         self._border_radius.setValue(s["border_radius"])
-        self._orig_font_combo.setCurrentFont(QFont(s["original_font_family"]))
-        self._trans_font_combo.setCurrentFont(QFont(s["translation_font_family"]))
+        self._select_font_family(self._orig_font_combo, s["original_font_family"])
+        self._select_font_family(self._trans_font_combo, s["translation_font_family"])
         self._orig_font_size.setValue(s["original_font_size"])
         self._trans_font_size.setValue(s["translation_font_size"])
         self._orig_color_btn.setProperty("hex_color", s["original_color"])
@@ -1170,6 +1195,7 @@ class ControlPanel(QWidget):
             self._draft_settings["style"] = self._collect_style()
         self._draft_settings["translation_backend"] = self._translation_backend.currentData()
         self._draft_settings["ui_lang"] = self._ui_lang_combo.currentData() or self._startup_ui_lang
+        self._draft_settings["ui_font_family"] = self._ui_font_combo.currentText()
         self._draft_settings[LOCAL_BACKEND] = {
             **(self._draft_settings.get(LOCAL_BACKEND) or {}), **self._local_translation.get_settings()
         }

@@ -25,11 +25,16 @@ def _path(value, default):
     return str(value).strip() if value and str(value).strip() != str(default) else ""
 
 
+def ui_font_family(value):
+    return (value.strip() if isinstance(value, str) else "") or USER_DEFAULTS["ui_font_family"]
+
+
 def startup_values(saved):
     """Return the effective settings; never write defaults back implicitly."""
     result = deepcopy(saved)
     for key, value in USER_DEFAULTS.items():
         result.setdefault(key, value)
+    result["ui_font_family"] = ui_font_family(result["ui_font_family"])
     result["timeout"] = _bounded(result["timeout"], USER_DEFAULTS["timeout"], 1, 60)
 
     raw_asr = result.get(CRISPASR_SETTINGS)

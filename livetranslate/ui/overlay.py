@@ -36,9 +36,9 @@ class SubtitleOverlay(QWidget):
     mode_changed = pyqtSignal(str)  # "full" or "compact"
     position_changed = pyqtSignal()
 
-    def __init__(self, config, *, style=None):
+    def __init__(self, *, style=None, metrics=None):
         super().__init__()
-        self._config = config
+        self._metrics = metrics
         self._applied_style = None
         self._messages = {}
         self._max_messages = OVERLAY_DEFAULTS["max_messages"]
@@ -91,7 +91,7 @@ class SubtitleOverlay(QWidget):
         container_layout.setSpacing(0)
 
         # Drag handle
-        self._handle = DragHandle()
+        self._handle = DragHandle(metrics=self._metrics)
         self.apply_style(style)
         self.option_actions["click_through"].toggled.connect(self._set_click_through)
         self.option_actions["topmost"].toggled.connect(self._set_topmost)
@@ -145,11 +145,25 @@ class SubtitleOverlay(QWidget):
         main_layout.addWidget(self._container)
         # The localized header now includes Glossary. Keep its title and
         # buttons usable even at the smallest allowed overlay width.
-        self.setMinimumWidth(max(self.minimumWidth(), main_layout.minimumSize().width()))
+        minimum = (main_layout.minimumSize() if self._metrics is None else
+                   self._metrics.size("overlay-initial-minimum", main_layout.minimumSize))
+        self.setMinimumWidth(max(self.minimumWidth(), minimum.width()))
 
         self._ct_timer = QTimer(self)
         self._ct_timer.timeout.connect(self._check_click_through)
         self._ct_timer.start(50)
+
+    def finish_startup_layout(self):
+        """Validate the provisional minimum after Qt has activated the real layout."""
+        if self._metrics is None:
+            return
+        # Qt must lay out and paint the real widget tree anyway. At this point
+        # a min-size query can reuse the native layout cache, including monitor
+        # contents which deliberately are not persisted as widget hints.
+        minimum = self.layout().minimumSize()
+        self.setMinimumWidth(max(480, minimum.width()))
+        self._metrics.finish()
+        self._metrics = None
 
     def _schedule_pos_save(self):
         if not self.isVisible():

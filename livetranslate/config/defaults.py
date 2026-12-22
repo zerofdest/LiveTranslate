@@ -9,6 +9,8 @@ This module is independent of UI, native runtimes and filesystem I/O.
 DEFAULT_TARGET_LANGUAGE = "en"
 DEFAULT_SOURCE_LANGUAGE = "auto"
 DEFAULT_UI_LANGUAGE = "en"
+DEFAULT_UI_FONT_FAMILY = "Segoe UI"
+DEFAULT_UI_FONT_SIZE = 9
 
 # ASR filler-only segments discarded before subtitles, transcripts and translation.
 ASR_IGNORED_TEXTS = frozenset({"うん", "その", "えっ", "あの", "Okay", "Ha", "Ah", "Yeah", "Oh", "おい", "はい", "はっ", "はね"})
@@ -27,23 +29,9 @@ STARTUP_CONFIG = {
         "api_key": "none",
         "model": "hunyuan-mt-chimera-7b",
         "target_language": DEFAULT_TARGET_LANGUAGE,
-        "source_language": DEFAULT_SOURCE_LANGUAGE,
         "context_turns": 0,
         "max_tokens": 256,
         "temperature": 0.3,
-    },
-    "subtitle": {
-        "font_family": "Microsoft YaHei",
-        "font_size": 28,
-        "font_color": "#FFFFFF",
-        "outline_color": "#000000",
-        "outline_width": 2,
-        "bottom_margin": 80,
-        "show_original": True,
-        "original_font_size": 20,
-        "original_color": "#CCCCCC",
-        "display_duration": 5.0,
-        "opacity": 0.95,
     },
 }
 
@@ -56,6 +44,7 @@ API_MAX_RETRIES = 0
 
 # Settings stored in user_settings.json (missing keys use these values).
 USER_DEFAULTS = {
+    "ui_font_family": DEFAULT_UI_FONT_FAMILY,
     "active_model": 0,
     "audio_device": STARTUP_CONFIG["audio"]["device"],  # system output
     "mic_device": None,  # disabled

@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import (
     QSizePolicy, QVBoxLayout, QWidget,
 )
 from livetranslate.i18n import t
+from livetranslate.ui.layout_cache import CachedHintMixin
 
 
 _BTN_CSS = """
@@ -33,7 +34,19 @@ def _invert_button_background(css, normal, hover):
             .replace("background: __swap__;", f"background: {hover};", 1))
 
 
-class _ActionButton(QPushButton):
+class _CachedLabel(CachedHintMixin, QLabel):
+    pass
+
+
+class _CachedCheckBox(CachedHintMixin, QCheckBox):
+    pass
+
+
+class _CachedComboBox(CachedHintMixin, QComboBox):
+    pass
+
+
+class _ActionButton(CachedHintMixin, QPushButton):
     """Keep the compact overlay style while dispatching a shared QAction."""
 
     def __init__(self, text, *, highlight_checked=False):
@@ -133,7 +146,7 @@ class DragHandle(QWidget):
     mode_changed = pyqtSignal(str)  # "full" or "compact"
     position_changed = pyqtSignal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, metrics=None):
         super().__init__(parent)
         self._mode = "full"
 
@@ -153,9 +166,10 @@ class DragHandle(QWidget):
         drag_layout.setContentsMargins(0, 0, 4, 0)
         drag_layout.setSpacing(6)
 
-        title = QLabel("\u2630 LiveTranslate")
+        title = _CachedLabel("\u2630 LiveTranslate")
         title.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
         title.setStyleSheet("color: #aaa; background: transparent;")
+        title.set_hint_cache(metrics, "title")
         drag_layout.addWidget(title)
         drag_layout.addStretch()
         row1.addWidget(drag, 1)
@@ -199,6 +213,10 @@ class DragHandle(QWidget):
         for button in self._action_buttons.values():
             button.setEnabled(False)  # Enabled by bind_actions before startup.
 
+        for role, button in {**self._action_buttons, "clear": self._clear_btn,
+                             "mode": self._mode_btn}.items():
+            button.set_hint_cache(metrics, "button:" + role)
+
         outer.addLayout(row1)
 
         # Expanded controls: checkboxes and two language/model rows
@@ -223,13 +241,14 @@ class DragHandle(QWidget):
             action = QAction(t(label), self, checkable=True)
             action.setChecked(OVERLAY_DEFAULTS[key])
             self.option_actions[key] = action
-            check = QCheckBox(action.text())
+            check = _CachedCheckBox(action.text())
             check.setFont(QFont("Consolas", 8))
             check.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
             check.setStyleSheet(_CHECK_CSS)
             check.setChecked(action.isChecked())
             check.clicked.connect(action.trigger)
             action.toggled.connect(check.setChecked)
+            check.set_hint_cache(metrics, "check:" + key)
             row2a.addWidget(check)
 
         row2a.addStretch()
@@ -242,11 +261,12 @@ class DragHandle(QWidget):
         selection_grid.setVerticalSpacing(2)
 
         def add_selector(row, column, label):
-            lbl = QLabel(label)
+            lbl = _CachedLabel(label)
             lbl.setFont(QFont("Consolas", 8))
             lbl.setStyleSheet("color: #888; background: transparent;")
+            lbl.set_hint_cache(metrics, f"label:{row}:{column}")
             selection_grid.addWidget(lbl, row, column)
-            combo = QComboBox()
+            combo = _CachedComboBox()
             combo.setFixedHeight(18)
             combo.setFont(QFont("Consolas", 8))
             combo.setStyleSheet(_COMBO_CSS)
@@ -254,6 +274,7 @@ class DragHandle(QWidget):
             # Long GGUF/API names must not force the overlay wider.
             combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             combo.setMinimumContentsLength(6)
+            combo.set_hint_cache(metrics, f"combo:{row}:{column}")
             selection_grid.addWidget(combo, row, column + 1)
             return combo
 
@@ -265,7 +286,10 @@ class DragHandle(QWidget):
         selection_grid.setColumnStretch(3, 3)
         row2_outer.addLayout(selection_grid)
         outer.addWidget(self._row2_widget)
-        self.setFixedHeight(outer.sizeHint().height())
+        hint = outer.sizeHint() if metrics is None else metrics.size("header-full", outer.sizeHint)
+        if hint.height() <= 0:
+            hint = outer.sizeHint()
+        self.setFixedHeight(hint.height())
 
     @property
     def selection_combos(self):

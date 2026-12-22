@@ -98,6 +98,7 @@ audio_disabled: "Disabled (Mic Only)"
 mic_disabled: "Disabled"
 system_default: "System Default"
 label_ui_lang: "UI Language:"
+label_ui_font: "UI Font:"
 
 # Translation tab
 settings_confirm: "Confirm"
@@ -223,10 +224,6 @@ override_hint: "When unchecked, uses server default or global config"
 error_title: "Error"
 error_load_asr: "Failed to configure CrispASR:\n{error}"
 
-# Log Window
-window_log: "LiveTranslate - Log"
-show_debug: "Show DEBUG"
-
 # System Tray
 tray_tooltip: "LiveTranslate - Real-time Translation"
 tray_start: "Start"
@@ -235,7 +232,6 @@ tray_show_overlay: "Show Overlay"
 tray_hide_overlay: "Hide Overlay"
 hide: "Hide"
 hide_tray_hint: "Overlay hidden. Right-click the tray icon to show it again."
-tray_show_log: "Show Log"
 tray_show_panel: "Show Settings"
 tray_menu_overlay: "Overlay"
 tray_menu_asr_model: "ASR Model"

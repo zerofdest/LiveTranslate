@@ -3,28 +3,23 @@ import logging
 import signal
 import sys
 
-from livetranslate.config.defaults import USER_DEFAULTS, OVERLAY_DEFAULTS, DEFAULT_SUBTITLE_WIN_SETTINGS
+from livetranslate.config.defaults import (
+    USER_DEFAULTS, DEFAULT_UI_FONT_SIZE, OVERLAY_DEFAULTS, DEFAULT_SUBTITLE_WIN_SETTINGS,
+)
+from livetranslate.config.normalize import ui_font_family
+from livetranslate.paths import RESOURCE_DIR
 from livetranslate.startup import gui_step, mark
 
 from livetranslate.ui.message_box import SilentMessageBox
 from livetranslate.pipeline.controller import LiveTranslateApp
 
 from PyQt6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QDialog
-from PyQt6.QtGui import (
-    QAction,
-    QActionGroup,
-    QIcon,
-    QPixmap,
-    QPainter,
-    QColor,
-    QFont,
-    QFontDatabase,
-)
+from PyQt6.QtGui import QAction, QActionGroup, QFont, QIcon
 from PyQt6.QtCore import QTimer, Qt, QTranslator, QLibraryInfo
 
 from livetranslate.ui.overlay import SubtitleOverlay
+from livetranslate.ui.layout_cache import OverlayLayoutCache
 from livetranslate.ui.subtitle_window import SubtitleWindow
-from livetranslate.ui.log_window import LogWindow
 from livetranslate.ui.tray import WindowVisibilityAction, SilentTrayNotifications
 from livetranslate.ui.settings.panel import ControlPanel
 from livetranslate.ui.settings.runtime_validation import RuntimeProbe
@@ -37,21 +32,6 @@ from livetranslate.i18n import t, set_lang, get_lang, UI_LANGUAGES
 
 
 log = logging.getLogger("LiveTranslate")
-
-
-def create_app_icon() -> QIcon:
-    pix = QPixmap(64, 64)
-    pix.fill(QColor(0, 0, 0, 0))
-    p = QPainter(pix)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.setBrush(QColor(60, 130, 240))
-    p.setPen(Qt.PenStyle.NoPen)
-    p.drawRoundedRect(4, 4, 56, 56, 12, 12)
-    p.setPen(QColor(255, 255, 255))
-    p.setFont(QFont("Consolas", 28, QFont.Weight.Bold))
-    p.drawText(pix.rect(), Qt.AlignmentFlag.AlignCenter, "LT")
-    p.end()
-    return QIcon(pix)
 
 
 def run_gui(config, saved, settings_exist, managed, preloaded, translation_readiness, publish_startup_trace):
@@ -80,18 +60,20 @@ def run_gui(config, saved, settings_exist, managed, preloaded, translation_readi
         app.installTranslator(qt_translator)
     app.setQuitOnLastWindowClosed(False)
     gui_step("Qt language configured")
-    # Pin a guaranteed TrueType UI font to avoid DirectWrite failures on the
-    # legacy "MS Sans Serif" bitmap font Windows may resolve as the default
-    font_families = QFontDatabase.families()
-    gui_step("Qt font families enumerated")
-    if "Segoe UI" in font_families:
-        app.setFont(QFont("Segoe UI", 9))
+    # Assign the requested UI font directly and let Qt resolve fallbacks.
+    app.setFont(QFont(ui_font_family((saved or {}).get("ui_font_family")), DEFAULT_UI_FONT_SIZE))
     gui_step("Application font configured")
-    _app_icon = create_app_icon()
+    _app_icon = QIcon(str(RESOURCE_DIR / "app_icon.png"))
     app.setWindowIcon(_app_icon)
     gui_step("Application icon configured")
 
     service = SettingsService(config, saved or {})
+
+    def _on_ui_font_commit(previous, current, origin):
+        if origin != "startup" and previous.get("ui_font_family") != current.get("ui_font_family"):
+            app.setFont(QFont(ui_font_family(current.get("ui_font_family")), DEFAULT_UI_FONT_SIZE))
+
+    service.committed.connect(_on_ui_font_commit)
     pending_commit = [None]
     restart_pending = [False]
     retry_timer = QTimer(app)
@@ -152,16 +134,12 @@ def run_gui(config, saved, settings_exist, managed, preloaded, translation_readi
     service.initialize_effective()
     gui_step("Effective settings initialized")
 
-    log_window = LogWindow()
-    log_handler = log_window.get_handler()
-    logging.getLogger().addHandler(log_handler)
-    gui_step("Log window initialized")
-
     panel = ControlPanel(config, settings_service=service)
     gui_step("Settings panel initialized")
     saved = service.select("overlay_x", "overlay_y", "overlay_w", "overlay_h")
 
-    overlay = SubtitleOverlay(config["subtitle"], style=service.get("style"))
+    layout_metrics = OverlayLayoutCache()
+    overlay = SubtitleOverlay(style=service.get("style"), metrics=layout_metrics)
     gui_step("Overlay constructed")
     if saved:
         ox = saved.get("overlay_x")
@@ -179,6 +157,8 @@ def run_gui(config, saved, settings_exist, managed, preloaded, translation_readi
             overlay.resize(ow, oh)
     gui_step("Overlay show called")
     overlay.show()
+    overlay.finish_startup_layout()
+    gui_step(f"Overlay layout cache: {layout_metrics.hits} hits, {layout_metrics.misses} misses")
     mark("Overlay initialized")
 
     # Subtitle window
@@ -329,12 +309,9 @@ def run_gui(config, saved, settings_exist, managed, preloaded, translation_readi
 
     menu.addSeparator()
 
-    # --- Show log / panel ---
-    log_action = WindowVisibilityAction(t("tray_show_log"), log_window, menu)
     panel_action = WindowVisibilityAction(t("tray_show_panel"), panel, menu)
 
     menu.addAction(panel_action)
-    menu.addAction(log_action)
     glossary_action = menu.addAction(t("tray_glossary"), panel.open_glossary)
 
     # UI language selection shares the control panel setting.
@@ -477,20 +454,15 @@ def run_gui(config, saved, settings_exist, managed, preloaded, translation_readi
         startup_timer.stop()
         retry_timer.stop()
         timer.stop()
-        # Stop routing logs to Qt before destroying windows. File and console
-        # logging stay active throughout pipeline drain and process teardown.
-        logging.getLogger().removeHandler(log_handler)
-        log_handler.close()
         try:
             live_trans.stop()
         finally:
             # QAction belongs to the menu, not the watched top-level window.
             # Detach explicitly before hiding windows or destroying the menu.
-            for action in (overlay_toggle_action, log_action, panel_action):
+            for action in (overlay_toggle_action, panel_action):
                 action.detach()
             panel.hide()
             RuntimeProbe.shutdown_all()
-            log_window.hide()
             tray.hide()
             tray.setContextMenu(None)
     return exit_code
