@@ -1,7 +1,7 @@
 THIRD-PARTY NOTICES
 ===================
 
-LiveTranslate is licensed under the MIT License (see LICENSE). It incorporates
+LiveTranslate is licensed under the Apache-2.0 License (see LICENSE). It incorporates
 or draws on the projects listed in Section 1 and provides optional downloads
 of the third-party software and model weights listed in Section 2.
 
