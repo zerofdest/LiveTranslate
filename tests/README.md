@@ -16,14 +16,18 @@ requests use a real local HTTP gateway and fake llama-server on ephemeral ports.
 
 ## Core regression suite
 
-| File | Protects against |
+| File | Critical behavior |
 |---|---|
-| `test_audio_asr.py` | Capture/resampling and stale audio after device switch; VAD endpoint PCM, long speech cuts, concurrent inference, live settings, native CPU/GPU acceptance, ownership and language routing |
-| `test_pipeline.py` | Lost, duplicated or reordered segments; failed/extra/same-language translation blocking the queue; shutdown dropping final segments; real overlay, subtitles and transcript output |
-| `test_translation.py` | OpenAI JSON/non-streaming request and error handling; Hy-MT3 raw prompt and source-only history; PLaMo PFML/Flusher HTTP, authenticated, bounded in-memory history and idempotent record retries, context toggle, committed gateway snapshots, glossary refresh, retry/partial fallback and usage; both local gateways’ HTTP success/error and prompt/usage console relay |
-| `test_glossary.py` | Incorrect longest/non-overlapping matching, Unicode/original spans, duplicate terms, repeated index compilation/loading, incompatible revisions and legacy committed-data migration |
-| `test_settings.py` | Invalid or unsaved settings becoming effective; failed persistence/rollback; lost external updates; unnecessary restart; shared Overlay/tray model/language catalog, selection and dispatch, shared QAction identity and toggles (including subtitle rollback, Glossary navigation/open and Quit), runtime confirmation/download retries and cancellation, version probe lifetime during Settings toggle/rebuild/widget destruction and application shutdown, shared glossary revision; lazy Settings creation from the latest committed snapshot, single committed Translator creation (no API client for local models), no-op Confirm, managed GUI bootstrap/ACK and real Qt event-loop shutdown after ASR/local translation model switches |
-| `test_runtime.py` | Incorrect portable paths, model/server routing and public/private port collision; single disk read across Terminal handoff and managed restart; authenticated commit updates; missing index recovery; corrupted runtime archive replacing existing installation |
+| `test_audio_asr.py` | Audio source isolation, VAD endpoints and segmentation, concurrent ASR, live settings, native result lifetimes and session reuse |
+| `test_pipeline.py` | FIFO translation, filler filtering, shutdown drain, transcript and real subtitle/Overlay output |
+| `test_translation.py` | OpenAI and both local gateways, Flusher, glossary/context snapshots, source history bounds/idempotency, request failure and readiness |
+| `test_glossary.py` | Unicode and longest non-overlapping matches, persistent index reuse and revision integrity |
+| `test_settings.py` | Validation, atomic commits/rollback, drafts, lazy UI/font loading, shared selectors, runtime validation and representative restart/quit paths |
+| `test_runtime.py` | Verified runtime installation, backend paths and port routing, authenticated bootstrap, recovery and llama readiness |
+| `test_startup_critical_path.py` | Lightweight imports, nonblocking startup diagnostics, failure reporting and lazy transcript file creation |
+| `test_overlay_layout_cache.py` | Cold/warm layout consistency, full/compact controls and invalidation on environment or file changes |
+| `test_monitor_bar.py` | Real glyph drawing/fallback, monitor and VAD values, text wrapping and visibility |
+| `test_asr_log_routing.py` | Separation of recognition output from native diagnostics |
 
 Run the startup critical-path tests without Qt, pytest, or native models with
 `python -m unittest discover -s tests -p test_startup_critical_path.py -v`.
@@ -48,7 +52,7 @@ committed state), not verification of every internal method invocation.
   parametrization only where results differ materially.
 - Avoid static source-string/AST assertions, same-value comparisons, mocks of
   the algorithm under test, and multiple tests exercising the same path.
-- Place new permanent regression tests in the six files above unless a genuinely
+- Place new permanent regression tests in the relevant existing file unless a genuinely
   independent critical subsystem is introduced. Run focused checks for changes
   first, then the full suite.
 - A new scenario should fail if the relevant critical behavior breaks, not merely
@@ -78,7 +82,7 @@ Run on Windows with the actual native DLL (CPU-only and GPU-enabled releases), d
 7. Compare the two Overlay selector rows with the tray menus. Switch ASR and translation models from either UI, including local/API backend changes; verify committed selection, missing-model prompts/cancellation, language capability restrictions and full/compact mode. Hover long model names to see the full selection.
 8. With both local models, change context count, prompt and timeout without restarting; confirm new requests (including Flusher) see the committed values. Confirm the launcher reports only one bootstrap disk load and a managed restart keeps the committed snapshot. Verify GET/POST access logs, prompts, usage and gateway-side errors appear only in the llama.cpp tab while it is connected. Test invalid IPC/closed supervisor: settings retry rather than reload; source-history submissions retry once with the same segment ID and fail the affected translation job if unacknowledged.
 
-It is not collected by pytest. Automated tests cannot certify model quality,
+These manual checks are not collected by pytest. Automated tests cannot certify model quality,
 real DLL ABI compatibility, actual CPU/GPU inference or WASAPI device behavior.
 
 ### Startup diagnostics smoke check (Windows)

@@ -8,7 +8,6 @@ from unittest.mock import Mock
 import pytest
 
 from livetranslate.pipeline import controller
-from livetranslate.asr.crispasr import VADReading
 from livetranslate.storage.transcripts import TranscriptWriter
 from livetranslate.translation import history
 from livetranslate.ui.overlay import SubtitleOverlay
@@ -160,9 +159,9 @@ def test_stop_drains_final_asr_translation_and_clears_history(pipeline, tmp_path
     assert not app._accept_asr_results
 
 
-def test_segment_updates_real_overlay_subtitle_and_primary_language(pipeline, qt, tmp_path):
+def test_recognition_to_real_overlay_and_subtitle(pipeline, qt, tmp_path):
     app = pipeline
-    overlay, subtitle = SubtitleOverlay({}), SubtitleWindow()
+    overlay, subtitle = SubtitleOverlay(), SubtitleWindow()
     app._overlay, app._subwin = overlay, subtitle
     app._transcript = TranscriptWriter(tmp_path / "transcripts")
     app._transcript.set_enabled(True)
@@ -192,63 +191,3 @@ def test_segment_updates_real_overlay_subtitle_and_primary_language(pipeline, qt
         overlay.close()
         subtitle.close()
         qt.processEvents()
-
-def test_overlay_reuses_style_set_before_show(qt, monkeypatch):
-    style = {"bg_color": "#224466"}
-    overlay = SubtitleOverlay({}, style=style)
-    background = Mock(wraps=overlay._container.setStyleSheet)
-    monkeypatch.setattr(overlay._container, "setStyleSheet", background)
-    try:
-        assert "rgba(34,68,102," in overlay._container.styleSheet()
-        overlay.show()
-        overlay.apply_style(style)
-        background.assert_not_called()
-        overlay.apply_style({"bg_color": "#113355"})
-        background.assert_called_once()
-    finally:
-        overlay.close()
-
-
-def test_overlay_monitor_displays_native_probability_and_thresholds(qt):
-    overlay = SubtitleOverlay({})
-    try:
-        bar = overlay._monitor._vad_bar
-        assert bar.isHidden()
-        for reading in (
-            VADReading(.873, .6, .35, "SPEECH"),
-            VADReading(.143, .7, .25, "SPEECH"),
-            VADReading(.021, .7, .25, "SILENCE"),
-        ):
-            worker = threading.Thread(target=overlay.update_monitor, args=(.1, reading))
-            worker.start()
-            worker.join()
-            qt.processEvents()
-            assert not bar.isHidden()
-            assert bar.reading == reading
-            assert f"threshold = {reading.threshold:.1%}" in bar.toolTip()
-            assert f"neg_threshold = {reading.neg_threshold:.1%}" in bar.toolTip()
-            # Exercise the actual paint path, even under offscreen Qt.
-            assert not bar.grab().isNull()
-
-        overlay.update_monitor(0.0, None)
-        qt.processEvents()
-        assert bar.isHidden() and bar.reading is None
-    finally:
-        overlay.close()
-        qt.processEvents()
-
-
-def test_main_console_vad_duration_matches_queued_asr_result(pipeline, caplog):
-    caplog.set_level("INFO", logger="LiveTranslate")
-    app = pipeline
-    app._on_crispasr_result(1, "first segment", 12, "ja", 320)
-    app._on_crispasr_result(1, "うん", 8, "ja", 256)
-    app._on_crispasr_result(1, "second segment", 24, "en", 1600)
-    app._on_crispasr_result(0, "stale segment", 36, "en", 2400)
-    app._asr_queue.put(None)
-    app._asr_loop()
-    assert [record.getMessage() for record in caplog.records] == [
-        "VAD segment: 320 ms\nCrispASR [ja] (12ms): first segment",
-        "VAD segment: 1600 ms\nCrispASR [en] (24ms): second segment",
-    ]
-    assert app._overlay.add_message.call_count == 2

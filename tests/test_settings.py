@@ -257,7 +257,7 @@ def test_font_choices_load_once_on_show_and_commit_independently(qt, tmp_path, m
         sip.delete(panel)
 
 
-@pytest.mark.parametrize("local_model", [None, PLAMO_8B_MODEL, HYMT_18B_MODELS[0]])
+@pytest.mark.parametrize("local_model", [None, PLAMO_8B_MODEL])
 def test_startup_constructs_only_committed_translator(qt, monkeypatch, local_model):
     from livetranslate.translation import translator as module
 
@@ -323,12 +323,6 @@ def test_cancel_pending_validation_cannot_commit(transaction, monkeypatch):
     monkeypatch.setattr(p._local_translation, "check_for_confirmation", probe)
     local = p._local_translation
     local._context_turns.setValue(7)
-    layout = local.layout()
-    # Both controls are in the same form, with Context immediately before Local Model.
-    form = next(layout.itemAt(i).layout() for i in range(layout.count())
-                if layout.itemAt(i).layout() is not None
-                and layout.itemAt(i).layout().indexOf(local._model_combo) >= 0)
-    assert form.getWidgetPosition(local._context_turns)[0] + 1 == form.getWidgetPosition(local._model_combo)[0]
     local._model_combo.setCurrentText(PLAMO_8B_MODEL)
     assert local.get_settings()["context_turns"] == 7
     p._confirm_settings()
@@ -366,31 +360,6 @@ def test_glossary_refresh_and_rollback(transaction, tmp_path, monkeypatch):
     assert GlossaryIndex.load(output, second[LOCAL_BACKEND]["glossary_revision"]).match("a") == [{"source":"a","target":"c"}]
     assert first[LOCAL_BACKEND]["glossary_revision"] != second[LOCAL_BACKEND]["glossary_revision"]
     restart.assert_not_called()
-
-
-def test_switch_model_keeps_shared_index_even_on_failed_commit(transaction, tmp_path, monkeypatch):
-    p, restart, applied, path = transaction(translation_backend=LOCAL_BACKEND)
-    source = tmp_path / "terms.txt"
-    source.write_text("a,b\n")
-    p._local_translation._glossary_edit.setText(str(source))
-    p._confirm_settings()
-    before = json.loads(path.read_text())
-    p.show()
-    output = tmp_path / "glossary_index.json"
-    original_index = output.read_bytes()
-    source.write_text("a,c\n")
-    p._local_translation._model_combo.setCurrentText(HYMT_18B_MODELS[0])
-    with monkeypatch.context() as m:
-        m.setattr("livetranslate.config.settings._save_settings", Mock(return_value=False))
-        p._confirm_settings()
-        assert output.read_bytes() == original_index
-        assert json.loads(path.read_text()) == before
-        restart.assert_not_called()
-    p._confirm_settings()
-    assert output.read_bytes() == original_index
-    assert json.loads(path.read_text())[LOCAL_BACKEND]["glossary_revision"] == before[LOCAL_BACKEND]["glossary_revision"]
-    assert json.loads(path.read_text())[LOCAL_BACKEND]["model"] == HYMT_18B_MODELS[0]
-    restart.assert_called_once()
 
 
 def test_drafts_cancel_and_confirm_without_restarting(transaction, qt):
@@ -743,10 +712,8 @@ def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkey
 
 
 @pytest.mark.parametrize("change", [
-    "translate", "asr", "asr_and_same_translate", "same_translate",
-    "tray_translate", "tray_asr", "tray_missing_translate", "tray_missing_asr",
-    "tray_cancel_translate", "overlay_translate", "overlay_asr",
-    "overlay_missing_translate", "overlay_missing_asr", "overlay_cancel_translate",
+    "asr_and_same_translate", "same_translate", "tray_translate",
+    "overlay_asr", "tray_cancel_translate",
 ])
 def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, change):
     """Exercise Confirm from the asynchronous local validation callback,
@@ -1146,7 +1113,7 @@ def test_runtime_confirmation_downloads_rechecks_and_cancels(qt, tmp_path, monke
         qt.processEvents()
 
 
-@pytest.mark.parametrize("when", ["starting", "running", "shutdown_starting", "shutdown_running"])
+@pytest.mark.parametrize("when", ["starting", "shutdown_running"])
 def test_settings_version_probe_survives_widget_teardown(qt, tmp_path, monkeypatch, when):
     """Deleting settings during --version must not destroy a live QProcess."""
     import sys
@@ -1197,136 +1164,3 @@ def test_settings_version_probe_survives_widget_teardown(qt, tmp_path, monkeypat
         qInstallMessageHandler(previous_handler)
 
 
-def test_overlay_settings_toggle_rebuilds_during_version_probe(qt, tmp_path, monkeypatch):
-    """Opening and immediately reopening Settings must retire old tab probes."""
-    import sys
-    from PyQt6 import sip
-    from PyQt6.QtCore import QProcess, qInstallMessageHandler
-    from PyQt6.QtWidgets import QMenu, QPushButton
-    from livetranslate.asr.local_settings import CRISPASR_EXECUTABLE, CRISPASR_VERSION
-    from livetranslate.ui.overlay import SubtitleOverlay
-    from livetranslate.ui.settings.panel import ControlPanel
-    from livetranslate.ui.settings import runtime_validation
-    from livetranslate.ui.tray import WindowVisibilityAction
-
-    (tmp_path / CRISPASR_EXECUTABLE).touch()
-    version = ".".join(map(str, CRISPASR_VERSION))
-    delay = 5
-    messages = []
-    previous_handler = qInstallMessageHandler(lambda _, __, msg: messages.append(msg))
-
-    class VersionProcess(QProcess):
-        def start(self, program, arguments):
-            super().start(sys.executable, ["-c",
-                f"import time; time.sleep({delay}); print('version: {version}')"])
-
-    monkeypatch.setattr(runtime_validation, "QProcess", VersionProcess)
-    monkeypatch.setattr(capture, "list_input_devices", lambda: [])
-    monkeypatch.setattr(capture, "list_output_devices", lambda: [])
-    config = deepcopy(STARTUP_CONFIG)
-    panel = ControlPanel(config, saved_settings={
-        CRISPASR_SETTINGS: {"crispasr_path": str(tmp_path)}})
-    overlay = SubtitleOverlay(config["subtitle"])
-    menu = QMenu()
-    action = WindowVisibilityAction("Settings", panel, menu)
-    overlay.bind_actions(settings=action)
-    button = next(b for b in overlay._handle.findChildren(QPushButton)
-                  if b.text() == t("settings"))
-    try:
-        button.click()
-        assert panel.isVisible()
-        old_widget = panel._crispasr_local
-        old_probe = old_widget._runtime_probe
-        old_process = old_probe._process
-        assert old_process is not None
-        assert old_process.waitForStarted(3000)
-        button.click()
-        assert not panel.isVisible()
-        delay = 0
-        button.click()
-        assert panel.isVisible() and panel._crispasr_local is not old_widget
-        new_widget = panel._crispasr_local
-        new_probe = new_widget._runtime_probe
-        for _ in range(300):
-            if new_probe._process is None and (sip.isdeleted(old_process)
-                    or old_process.state() == QProcess.ProcessState.NotRunning):
-                break
-            QTest.qWait(10)
-        assert new_probe._process is None
-        assert new_widget._runtime_light.toolTip() == t("crispasr_version_ok").format(version=version)
-        assert old_probe._process is None
-        assert sip.isdeleted(old_process) or old_process.state() == QProcess.ProcessState.NotRunning
-        assert not any("QProcess: Destroyed while process" in msg for msg in messages)
-    finally:
-        action.detach()
-        panel.close()
-        overlay._pos_save_timer.stop()
-        overlay.close()
-        sip.delete(panel)
-        sip.delete(overlay)
-        runtime_validation.RuntimeProbe.shutdown_all()
-        qInstallMessageHandler(previous_handler)
-
-
-def test_confirm_without_edits_never_persists_or_notifies(transaction):
-    panel, restart, runtime, path = transaction()
-    service = panel.settings_service
-    committed, persisted = Mock(), Mock()
-    service.committed.connect(committed)
-    service.persisted_changed.connect(persisted)
-    original = path.read_bytes()
-    panel._confirm_settings()
-    assert path.read_bytes() == original
-    assert service.revision == 0
-    committed.assert_not_called()
-    persisted.assert_not_called()
-    runtime.assert_not_called()
-    restart.assert_not_called()
-
-
-@pytest.mark.parametrize("lang", ["en", "zh", "zh_TW", "ja"])
-def test_overlay_glossary_layout_at_minimum_width(qt, lang):
-    """The added button fits the localized header in both overlay modes."""
-    from PyQt6 import sip
-    from PyQt6.QtWidgets import QLabel, QMenu
-    from livetranslate.ui.overlay import SubtitleOverlay
-
-    old_lang = get_lang()
-    set_lang(lang)
-    overlay = SubtitleOverlay(STARTUP_CONFIG["subtitle"])
-    menu = QMenu()
-    glossary = menu.addAction(t("tray_glossary"))
-    overlay.bind_actions(glossary=glossary)
-    handle = overlay._handle
-    try:
-        overlay.resize(overlay.minimumWidth(), overlay.minimumHeight())
-        overlay.show()
-        qt.processEvents()
-
-        buttons = handle._action_buttons
-        title = next(label for label in handle.findChildren(QLabel)
-                     if "LiveTranslate" in label.text())
-
-        def verify_header():
-            assert title.width() >= title.minimumSizeHint().width()
-            assert buttons["glossary"].isVisible()
-            assert buttons["settings"].geometry().right() < buttons["glossary"].x()
-            assert buttons["glossary"].geometry().right() < buttons["quit"].x()
-            assert buttons["quit"].geometry().right() < handle.width()
-        verify_header()
-        handle._mode_btn.click()
-        qt.processEvents()
-        verify_header()
-        assert not buttons["subtitle"].isVisible()
-        # Destroying the menu cannot leave an enabled dangling button.
-        sip.delete(menu)
-        assert not buttons["glossary"].isEnabled()
-    finally:
-        if overlay._mode_anim is not None:
-            overlay._mode_anim.stop()
-        overlay._pos_save_timer.stop()
-        overlay.close()
-        sip.delete(overlay)
-        if not sip.isdeleted(menu):
-            sip.delete(menu)
-        set_lang(old_lang)

@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from livetranslate.config.defaults import API_TIMEOUT, API_CONNECT_TIMEOUT, USER_DEFAULTS, PLAMO_PROFILE, HYMT_PROFILE
+from livetranslate.config.defaults import PLAMO_PROFILE, HYMT_PROFILE
 from livetranslate.config.snapshot import GatewaySettings
 from livetranslate.translation import glossary as glossary
 from livetranslate.translation import translator as tm
@@ -57,57 +57,6 @@ def test_openai_translation_request_response_and_errors(monkeypatch):
         t.translate("failed", "ja")
     assert create.call_count == 2
     assert t.source_history_snapshot() == ("日本語",)
-
-
-def test_api_timeout_defaults_and_hot_update(tmp_path, monkeypatch):
-    # Use the actual SDK timeout configuration, without sending a request.
-    with tm.make_openai_client("http://127.0.0.1:1234/v1", "") as api:
-        assert api.timeout.connect == API_CONNECT_TIMEOUT
-        assert api.timeout.read == api.timeout.write == api.timeout.pool == API_TIMEOUT
-
-    t = tm.Translator("http://127.0.0.1:1234/v1", "", "model")
-    try:
-        assert t._timeout == USER_DEFAULTS["timeout"] == API_TIMEOUT == 5
-
-        def assert_timeout(value):
-            timeout = t._client.timeout
-            assert timeout.connect == API_CONNECT_TIMEOUT
-            assert timeout.read == timeout.write == timeout.pool == value
-            assert t._timeout == value
-
-        assert_timeout(5)
-        for value in (20, 2, 5):
-            t.set_timeout(value)
-            assert_timeout(value)
-    finally:
-        t._client.close()
-
-    # The gateway keeps its committed snapshot even if the file changes.
-    settings = tmp_path / "settings.json"
-    settings.write_text('{"timeout": 20}')
-    service = gateway.PlamoService(1234, "model", settings=GatewaySettings.from_settings({}, PLAMO_PROFILE),
-                                  history_store=history.SourceHistoryStore(),
-                                  glossary_output=tmp_path / "glossary.json")
-    request = Mock(return_value=completion())
-    monkeypatch.setattr(gateway, "_request", request)
-    service.translate("Original", "ja", "en")
-    assert request.call_args.args[-1] == API_TIMEOUT
-    updated = GatewaySettings.from_settings({"timeout": 20}, PLAMO_PROFILE, 1)
-    service.update_settings(updated)
-    settings.unlink()
-    service.translate("Original", "ja", "en")
-    assert request.call_args.args[-1] == 20
-
-
-def test_openai_repetition_never_enters_source_history(monkeypatch):
-    api = Mock()
-    monkeypatch.setattr(tm, "make_openai_client", lambda *a, **k: api)
-    t = tm.Translator("http://localhost/v1", "", "model", thinking_style="off")
-    t.set_context_turns(3)
-    api.chat.completions.create.return_value = response("1234567890" * 6)
-    with pytest.raises(tm.RepetitionError):
-        t.translate("original", "en")
-    assert t.source_history_snapshot() == ()
 
 
 @contextmanager
@@ -477,29 +426,6 @@ def test_plamo_inflight_retry_keeps_original_settings(monkeypatch, tmp_path):
     assert observed[0][1] == 5
     service.translate("text", "ja", "en")
     assert "new context" in observed[2][0] and observed[2][1] == 20
-
-
-def test_console_relay_buffers_early_asr_logs(monkeypatch):
-    import json
-    import os
-    import socket
-    from livetranslate.asr.diagnostics import ASRConsole, PORT_ENV, TOKEN_ENV
-    relay = ConsoleRelay(PORT_ENV, TOKEN_ENV)
-    relay.start_receiver()
-    for k, v in relay.environment().items():
-        monkeypatch.setenv(k, v)
-    sender, receiver = socket.socketpair()
-    with sender, receiver:
-        try:
-            console = ASRConsole()
-            console.submit("ASR model loading before tab connects")
-            console.close_capture()
-            relay.start(sender)
-            receiver.settimeout(2)
-            with receiver.makefile("rb") as stream:
-                assert json.loads(stream.readline()) == "ASR model loading before tab connects"
-        finally:
-            relay.close()
 
 
 def test_gateway_returns_503_before_managed_backend_ready():

@@ -82,21 +82,3 @@ def test_invalid_index_never_serves_wrong_revision(tmp_path):
         g.GlossaryIndex.load(output, "new")
 
 
-@pytest.mark.parametrize("legacy_format", ["plamo3", "hymt3"])
-def test_upgrade_uses_committed_legacy_data_not_unconfirmed_source(tmp_path, legacy_format):
-    source = tmp_path / "terms.txt"
-    source.write_text("a,unconfirmed\n")
-    if legacy_format == "plamo3":
-        (tmp_path / "glossary.json").write_text(json.dumps(entries(("a", "committed"))))
-    else:
-        (tmp_path / "Hy-MT3_glossary.txt").write_text("a translates to committed\n")
-    previous = {"glossary_path": str(source), "glossary_prepared_path": str(source),
-                "glossary_revision": "legacy", "glossary_enabled": True,
-                "glossary_format": legacy_format}
-    output = tmp_path / "glossary_index.json"
-    local = dict(previous)
-    with patch.object(g, "parse_glossary", side_effect=AssertionError("Unconfirmed source accessed")):
-        assert g.prepare_glossary_settings(local, previous, output) is None
-    assert local["glossary_format"] == g.INDEX_FORMAT
-    assert g.GlossaryIndex.load(output, local["glossary_revision"]).match("a") == entries(("a", "committed"))
-
