@@ -223,7 +223,7 @@ class PlamoService:
         glossary = self._prepared_glossary(settings).match(sanitize(text))
         pfml = build_pfml3_prompt(
             text, target_lang, source_lang=source_lang, prompt=settings.prompt,
-            source_history=self.history_store.get_context(text, settings.context_turns),
+            source_history=self.history_store.get_context(settings.context_turns),
             glossary=glossary,
         )
         timeout = settings.timeout

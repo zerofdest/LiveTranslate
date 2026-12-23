@@ -39,17 +39,15 @@ class SourceHistoryStore:
         with self._lock:
             return tuple(self._records)
 
-    def get_context(self, text, turns):
-        """Use the caller's committed context limit; exclude the current source."""
+    def get_context(self, turns):
+        """Use the latest committed sources without comparing the request text."""
         if type(turns) is not int or not 0 <= turns <= MAX_CONTEXT_TURNS:
             raise ValueError("Context count must be between 0 and 20")
         if not turns:
             return ""
         with self._lock:
-            if not self._records or self._records[-1] != text:
-                return ""
             records = tuple(self._records)
-        return "\n".join(records[-turns-1:-1])
+        return "\n".join(records[-turns:])
 
     def clear(self):
         with self._lock:

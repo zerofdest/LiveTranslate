@@ -205,7 +205,7 @@ def test_hymt_gateway_lifecycle_is_managed_across_restart(monkeypatch, tmp_path)
                 assert translator.record_source("two", 2) == "two"
             assert tries == [{"segment_id": 2, "text": "two"}] * 2
             assert call("history_record", segment_id=2, text="two")["segment_id"] == 2
-            assert store.get_context("two", 2) == "one"
+            assert store.get_context(2) == "one\ntwo"
             with pytest.raises(OSError):
                 request(env[PORT_ENV], "wrong-token", "history_record", segment_id=3, text="bad")
             assert store.snapshot() == ("one", "two")

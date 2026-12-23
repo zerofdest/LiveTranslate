@@ -24,7 +24,7 @@ from livetranslate.translation.glossary import GlossaryIndex
 @pytest.fixture
 def service(tmp_path, monkeypatch):
     model = {"name": "API", "model": "api", "api_base": "http://localhost/v1", "api_key": "none"}
-    saved = {"models": [model, {**model, "name": "PLaMo", "model": "plamo-3-translate-8b"}],
+    saved = {"translation_backend": "openai_compatible", "models": [model, {**model, "name": "PLaMo", "model": "plamo-3-translate-8b"}],
              "active_model": 0, "target_language": "fa", "asr_language": "auto",
              "subtitle_mode": {"window_x": 10, "window_y": 20, "enabled": False, "click_through": False}}
     path = tmp_path / "settings.json"
@@ -166,6 +166,68 @@ def transaction(qt, tmp_path, monkeypatch):
     qt.processEvents()
 
 
+def test_settings_initial_width_and_narrow_window_access(transaction, monkeypatch, qt):
+    from PyQt6.QtCore import Qt
+    from livetranslate.ui.settings import panel as module
+
+    # Simulate a wide localized label without depending on the platform font.
+    monkeypatch.setattr(module, "t", lambda key: "Audio device " * 20
+                        if key == "label_audio" else t(key))
+    panel, *_ = transaction()
+    available_width = panel.screen().availableGeometry().width() - 32
+    assert panel.width() >= min(600, max(panel.minimumWidth(), available_width))
+
+    # A deliberate narrow resize must still allow access to the right edge.
+    panel.resize(panel.minimumWidth(), panel.height())
+    qt.processEvents()
+    area = panel._tabs.widget(0)
+    assert area.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAsNeeded
+    assert area.horizontalScrollBar().maximum() > 0
+    area.horizontalScrollBar().setValue(area.horizontalScrollBar().maximum())
+    assert area.horizontalScrollBar().value() > 0
+
+    # Opening Settings again preserves the user's chosen width.
+    width = panel.width()
+    panel.close()
+    panel.show()
+    qt.processEvents()
+    assert panel.width() == width
+
+
+def test_settings_window_geometry_saved_and_restored(transaction, qt):
+    panel, restart, applied, path = transaction()
+    screen = panel.screen()
+    assert panel.frameGeometry().top() == screen.geometry().top()
+    assert json.loads(path.read_text()) == {}  # first fit must not write
+    # Move and resize, then let the debounce timer write independently of Confirm.
+    target = screen.geometry().topLeft()
+    panel.move(target.x() + 35, target.y() + 40)
+    panel.resize(panel.width(), panel.minimumHeight() + 25)
+    QTest.qWait(600)
+    saved = json.loads(path.read_text())
+    keys = ("panel_x", "panel_y", "panel_h")
+    assert tuple(saved[k] for k in keys) == panel._window_geometry()
+    restart.assert_not_called()
+    applied.assert_not_called()
+    # Closing immediately flushes any outstanding drag/resize.
+    panel.move(target.x() + 45, target.y() + 50)
+    panel.resize(panel.width(), panel.minimumHeight() + 35)
+    expected = panel._window_geometry()
+    panel.close()
+    saved = json.loads(path.read_text())
+    assert tuple(saved[k] for k in keys) == expected
+    panel.show()
+    qt.processEvents()
+    assert panel._window_geometry() == expected
+    # Simulate a fresh process with the persisted settings.
+    restored, *_ = transaction(**saved)
+    assert restored._window_geometry() == expected
+    # A missing monitor falls back to the screen top without saving a new position.
+    fallback, *_ = transaction(panel_x=100000, panel_y=100000, panel_h=100000)
+    assert fallback.frameGeometry().top() == fallback.screen().geometry().top()
+    assert fallback.height() <= max(fallback.minimumHeight(), fallback.screen().availableGeometry().height())
+
+
 def test_unopened_settings_use_latest_committed_values(qt, tmp_path, monkeypatch):
     from livetranslate.ui.settings.panel import ControlPanel
     from PyQt6.QtWidgets import QTabWidget
@@ -216,7 +278,7 @@ def test_font_choices_load_once_on_show_and_commit_independently(qt, tmp_path, m
     monkeypatch.setattr(CrispASRLocalSettings, "check_for_confirmation",
                         lambda self: self.confirmation_checked.emit(True))
     config = deepcopy(STARTUP_CONFIG)
-    saved = {"style": {"original_font_family": "Missing Font",
+    saved = {"translation_backend": "openai_compatible", "style": {"original_font_family": "Missing Font",
                        "translation_font_family": "Test Serif"}}
     path = tmp_path / "font-settings.json"
     svc = SettingsService(config, saved, path=path)
@@ -363,7 +425,7 @@ def test_glossary_refresh_and_rollback(transaction, tmp_path, monkeypatch):
 
 
 def test_drafts_cancel_and_confirm_without_restarting(transaction, qt):
-    p, restart, applied, path = transaction()
+    p, restart, applied, path = transaction(translation_backend="openai_compatible")
     before = p.get_settings()
     assert p._crispasr_local._vad_min_speech_duration_ms.value() == ASR_PARAMETER_DEFAULTS["vad_min_speech_duration_ms"]
     p._crispasr_local._vad_min_speech_duration_ms.setValue(150)
@@ -419,11 +481,99 @@ def test_drafts_cancel_and_confirm_without_restarting(transaction, qt):
     applied.assert_called_once()
 
 
+def test_periodic_interval_settings_are_frame_aligned_and_bounded():
+    from livetranslate.asr.crispasr import ASRSettings
+    from livetranslate.config.normalize import startup_values
+
+    for max_speech, interval, expected in [(8, 2048, 2048), (3, 2048, 1472),
+                                          (8, 1000, 992), (.032, 2048, 32)]:
+        raw = {"periodic_asr": True, "periodic_asr_parameters": {
+            "max_speech": max_speech, "periodic_interval_ms": interval,
+        }}
+        normalized = startup_values({CRISPASR_SETTINGS: raw})[CRISPASR_SETTINGS]
+        cfg = ASRSettings.from_settings(normalized, "ja")
+        assert cfg.periodic_interval_ms == expected
+        assert cfg.max_speech >= .064
+        if expected != interval:
+            with pytest.raises(ValueError):
+                ASRSettings.from_settings(raw, "ja")
+
+
+def test_periodic_asr_settings_preserve_both_modes_and_hide_timing_rows(transaction, qt):
+    from livetranslate.asr.crispasr import ASRSettings
+    from livetranslate.config.normalize import startup_values
+    from livetranslate.subtitles.defaults import effective_subtitle_settings
+    from livetranslate.ui.subtitle_window import SubtitleWindow
+
+    panel, restart, _, path = transaction(
+        crispasr_local={"max_speech": 6.5, "vad_min_silence_duration_ms": 400},
+        subtitle_mode={"min_display_ms_short": 700, "min_display_ms_medium": 1200,
+                       "min_display_ms_long": 2400},
+    )
+    local = panel._crispasr_local
+    subtitle = panel._subtitle_widget
+    assert not local._periodic_asr.isChecked()
+    assert local._periodic_interval_row.isHidden()
+    assert (local._max_speech.value(), local._vad_min_silence_duration_ms.value()) == (6.5, 400)
+    assert all(not label.isHidden() and not spin.isHidden() for label, spin in subtitle._timing_controls)
+
+    local._periodic_asr.setChecked(True)
+    assert not local._periodic_interval_row.isHidden()
+    assert local._periodic_interval_ms.value() == 2048
+    assert local._periodic_interval_ms.maximum() == 4000
+    assert local._periodic_interval_ms.singleStep() == 32
+    local._periodic_interval_ms.setValue(1537)
+    assert local._periodic_interval_ms.value() == 1536
+    assert (local._max_speech.value(), local._vad_min_silence_duration_ms.value()) == (8, 1000)
+    local._max_speech.setValue(3)
+    assert local._periodic_interval_ms.maximum() == 1472
+    assert local._periodic_interval_ms.value() == 1472
+    local._max_speech.setValue(.032)
+    assert local._max_speech.value() == .064
+    assert local._periodic_interval_ms.maximum() == 32
+    local._max_speech.setValue(8)
+    local._periodic_interval_ms.setValue(1536)
+    assert all(label.isHidden() and spin.isHidden() for label, spin in subtitle._timing_controls)
+    local._max_speech.setValue(9)
+    assert local._periodic_interval_ms.maximum() == 4480
+    local._vad_min_silence_duration_ms.setValue(1100)
+    assert not panel._save_asr_audio_cb.isChecked()
+    panel._save_asr_audio_cb.setChecked(True)
+    panel._confirm_settings()
+
+    saved = startup_values(json.loads(path.read_text()))
+    assert saved["save_asr_audio"] is True
+    settings = ASRSettings.from_settings(saved[CRISPASR_SETTINGS], "ja")
+    assert settings.periodic_interval_ms == 1536
+    assert settings.periodic_asr and (settings.max_speech, settings.min_silence_ms) == (9, 1100)
+    window = SubtitleWindow(effective_subtitle_settings(saved))
+    assert [window._get_min_display_ms({"": "a" * n}) for n in (1, 10, 100)] == [0, 0, 0]
+
+    panel.show()
+    qt.processEvents()
+    local = panel._crispasr_local
+    assert local._periodic_interval_ms.value() == 1536
+    local._periodic_asr.setChecked(False)
+    assert local._periodic_interval_row.isHidden()
+    assert (local._max_speech.value(), local._vad_min_silence_duration_ms.value()) == (6.5, 400)
+    assert all(not label.isHidden() and not spin.isHidden() for label, spin in panel._subtitle_widget._timing_controls)
+    panel._confirm_settings()
+    saved = startup_values(json.loads(path.read_text()))
+    window.apply_settings(effective_subtitle_settings(saved))
+    assert [window._get_min_display_ms({"": "a" * n}) for n in (1, 10, 100)] == [700, 1200, 2400]
+    assert saved[CRISPASR_SETTINGS]["periodic_asr_parameters"] == {
+        "max_speech": 9.0, "vad_min_silence_duration_ms": 1100, "periodic_interval_ms": 1536,
+    }
+    restart.assert_not_called()
+    window.close()
+    window.deleteLater()
+
+
 @pytest.mark.parametrize("haas", [False, True])
 def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkeypatch, haas):
     path = tmp_path / "settings.json"
     model = {"name": "API", "model": "api", "api_base": "http://localhost/v1", "api_key": "none"}
-    path.write_text(json.dumps({"models": [model, {**model, "name": "PLaMo", "model": "plamo-3-translate-8b"}],
+    path.write_text(json.dumps({"translation_backend": "openai_compatible", "models": [model, {**model, "name": "PLaMo", "model": "plamo-3-translate-8b"}],
                                "active_model": 0, "target_language": "fa", "ui_lang": "en",
                                "asr_language": "en", CRISPASR_SETTINGS: {
                                    "asr_model": "haas-ja-v1.0" if haas else "cohere-transcribe-2"}}))

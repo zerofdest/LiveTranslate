@@ -4,9 +4,10 @@ import logging
 import os
 from copy import deepcopy
 
-from PyQt6.QtCore import QSignalBlocker, QTimer, pyqtSignal
+from PyQt6.QtCore import QPoint, QSignalBlocker, QTimer, pyqtSignal
 from PyQt6.QtGui import QFont, QFontDatabase
 from PyQt6.QtWidgets import (
+    QApplication,
     QColorDialog,
     QComboBox,
     QDoubleSpinBox,
@@ -55,10 +56,12 @@ class ControlPanel(QWidget):
     """Settings and monitoring panel."""
 
     _bench_result = pyqtSignal(str)
+    setup_confirmed = pyqtSignal()
 
-    def __init__(self, config, saved_settings=None, *, settings_service=None):
+    def __init__(self, config, saved_settings=None, *, settings_service=None, first_run=False):
         super().__init__()
         self._config = config
+        self._first_run = first_run
         self.setWindowTitle(t("window_control_panel"))
         self.setMinimumSize(480, 420)
         self.resize(520, min(650, available_screen_height(self)))
@@ -76,6 +79,14 @@ class ControlPanel(QWidget):
         # Construct controls/drafts only when opened or needed for validation.
         self._tabs = None
         self._font_families = None
+        self._initial_geometry_fitted = False
+        self._track_geometry = False
+        self._last_geometry = None
+        self._pending_geometry = None
+        self._geometry_timer = QTimer(self)
+        self._geometry_timer.setSingleShot(True)
+        self._geometry_timer.setInterval(500)
+        self._geometry_timer.timeout.connect(self._save_window_geometry)
         self.settings_service.committed.connect(self._on_service_commit)
         self.settings_service.glossary_warning.connect(self._show_glossary_warning)
         self._bench_result.connect(self._on_bench_result)
@@ -95,17 +106,16 @@ class ControlPanel(QWidget):
         self._confirm_button.clicked.connect(self._confirm_settings)
         footer.addWidget(self._confirm_button)
         layout.addLayout(footer)
-        QTimer.singleShot(0, self._fit_height)
 
     def _build_tabs(self):
         tabs = QTabWidget()
-        tabs.addTab(make_scroll_area(self._create_vad_tab()), t("tab_vad_asr"))
-        self._translation_tab = make_scroll_area(self._create_translation_tab())
+        tabs.addTab(make_scroll_area(self._create_vad_tab(), horizontal=True), t("tab_vad_asr"))
+        self._translation_tab = make_scroll_area(self._create_translation_tab(), horizontal=True)
         tabs.addTab(self._translation_tab, t("tab_translation"))
-        tabs.addTab(make_scroll_area(self._create_style_tab()), t("tab_style"))
-        tabs.addTab(make_scroll_area(self._create_subtitle_tab()), t("tab_subtitle"))
+        tabs.addTab(make_scroll_area(self._create_style_tab(), horizontal=True), t("tab_style"))
+        tabs.addTab(make_scroll_area(self._create_subtitle_tab(), horizontal=True), t("tab_subtitle"))
         tabs.addTab(self._create_benchmark_tab(), t("tab_benchmark"))
-        tabs.addTab(make_scroll_area(self._create_transcript_tab()), t("tab_transcript"))
+        tabs.addTab(make_scroll_area(self._create_transcript_tab(), horizontal=True), t("tab_transcript"))
         tabs.addTab(self._create_changelog_tab(), t("tab_changelog"))
 
         return tabs
@@ -148,6 +158,9 @@ class ControlPanel(QWidget):
     def setVisible(self, visible):
         # Install tabs before Qt propagates Show events to child widgets.
         # Their showEvent handlers perform runtime/model validation.
+        opening = visible and not self.isVisible()
+        if opening:
+            self._track_geometry = False
         if visible:
             if self._tabs is None or self._reload_draft:
                 self._reload_settings_controls()
@@ -159,7 +172,23 @@ class ControlPanel(QWidget):
                         combo.clear()
                         combo.addItems(self._font_families)
                         self._select_font_family(combo, family)
+            if not self._initial_geometry_fitted:
+                screen, saved_pos, saved_height = self._initial_window_geometry()
+                self._fit_initial_width(screen)
+                self._fit_height(screen, saved_height)
+                self._place_window(screen, saved_pos)
         super().setVisible(visible)
+        if opening:
+            if not self._initial_geometry_fitted:
+                # Native title bar/frame dimensions are available after show.
+                if type(saved_height) is int and saved_height > 0 and screen is not None:
+                    frame_height = self.frameGeometry().height() - self.height()
+                    limit = screen.availableGeometry().height() - frame_height
+                    self.resize(self.width(), max(self.minimumHeight(), min(saved_height, limit)))
+                self._place_window(screen, saved_pos)
+                self._initial_geometry_fitted = True
+            self._last_geometry = self._window_geometry()
+            self._track_geometry = not self._first_run
 
     @staticmethod
     def _select_font_family(combo, family):
@@ -178,6 +207,7 @@ class ControlPanel(QWidget):
         return combo
 
     def hideEvent(self, event):
+        self._save_window_geometry()
         # A deliberate close/hide discards pending changes. Minimize is not exit.
         if not event.spontaneous() and not self._reload_draft:
             self._discard_draft()
@@ -210,10 +240,96 @@ class ControlPanel(QWidget):
         else:
             local._glossary_edit.setFocus()
 
-    def _fit_height(self):
-        """Resize to content height, clamped to the screen (issue #39)."""
-        h = min(self.sizeHint().height() + 20, available_screen_height(self))
-        self.resize(self.width(), max(h, self.minimumHeight()))
+    def _initial_window_geometry(self):
+        saved = self.settings_service.select("panel_x", "panel_y", "panel_h")
+        x, y, height = (saved.get(k) for k in ("panel_x", "panel_y", "panel_h"))
+        pos = None
+        screen = None
+        if all(type(v) is int and -(2**31) <= v < 2**31 for v in (x, y)):
+            pos = QPoint(x, y)
+            screen = QApplication.screenAt(pos)
+        if screen is None:
+            # A removed monitor must not strand the Settings window off-screen.
+            pos = None
+            screen = self.screen() or QApplication.primaryScreen()
+        return screen, pos, height
+
+    def _place_window(self, screen, saved_pos):
+        if screen is None:
+            return
+        available = screen.availableGeometry()
+        frame = self.frameGeometry()
+        max_x = max(available.left(), available.right() - frame.width() + 1)
+        if saved_pos is None:
+            x = available.left() + (available.width() - frame.width()) // 2
+            y = screen.geometry().top()
+        else:
+            # The saved top-left is on a connected screen; do not shift a
+            # deliberately placed window merely because its body extends past it.
+            self.move(saved_pos)
+            return
+        self.move(min(max(x, available.left()), max_x), y)
+
+    def _window_geometry(self):
+        return self.pos().x(), self.pos().y(), self.height()
+
+    def _queue_window_geometry(self):
+        if not self._track_geometry or not self.isVisible() or self.isMinimized() or self.isMaximized() or self.isFullScreen():
+            return
+        geometry = self._window_geometry()
+        if geometry == self._last_geometry:
+            self._pending_geometry = None
+            self._geometry_timer.stop()
+        else:
+            self._pending_geometry = geometry
+            self._geometry_timer.start()
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        self._queue_window_geometry()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._queue_window_geometry()
+
+    def _save_window_geometry(self):
+        self._geometry_timer.stop()
+        if self._first_run:
+            self._pending_geometry = None
+            return
+        geometry = self._pending_geometry
+        if geometry is None:
+            return
+        self._pending_geometry = None
+        if self.settings_service.commit_changes(
+                dict(zip(("panel_x", "panel_y", "panel_h"), geometry)),
+                origin="panel_geometry"):
+            self._last_geometry = geometry
+
+    def _fit_initial_width(self, screen):
+        """Fit all tabs before first show, using the actual UI font and screen."""
+        self.ensurePolished()
+        layout = self.layout()
+        layout.activate()
+        margins = layout.contentsMargins()
+        # A tab widget can cap its size hint for scroll-area pages. Include
+        # each page's own preferred width (including its vertical scrollbar).
+        page_width = max(
+            self._tabs.widget(i).sizeHint().width()
+            for i in range(self._tabs.count())
+        )
+        width = max(self.width(), self.sizeHint().width() + 20,
+                    page_width + margins.left() + margins.right() + 20)
+        if screen is not None:
+            width = min(width, max(self.minimumWidth(),
+                                   screen.availableGeometry().width() - 32))
+        self.resize(width, self.height())
+
+    def _fit_height(self, screen, saved_height):
+        """Restore user height, or fit content once when no height is saved."""
+        limit = screen.availableGeometry().height() - 60 if screen is not None else available_screen_height(self)
+        h = saved_height if type(saved_height) is int and saved_height > 0 else self.sizeHint().height() + 20
+        self.resize(self.width(), max(min(h, limit), self.minimumHeight()))
 
     # ── VAD / ASR Tab ──
 
@@ -331,7 +447,7 @@ class ControlPanel(QWidget):
         self._translation_backend.addItem(t("translation_openai"), "openai_compatible")
         self._translation_backend.addItem(t("translation_llama_local"), LOCAL_BACKEND)
         backend = self._translation_backend.findData(s.get("translation_backend", USER_DEFAULTS["translation_backend"]))
-        self._translation_backend.setCurrentIndex(max(0, backend))
+        self._translation_backend.setCurrentIndex(backend if backend >= 0 else self._translation_backend.findData(LOCAL_BACKEND))
         backend_label.setBuddy(self._translation_backend)
         backend_row.addWidget(backend_label)
         backend_row.addWidget(self._translation_backend, 1)
@@ -738,6 +854,8 @@ class ControlPanel(QWidget):
             subtitle_settings, model_provider=self.get_draft_active_model,
             target_language=self._draft_settings["target_language"],
         )
+        self._subtitle_widget.set_periodic_asr(self._crispasr_local.periodic_asr_enabled())
+        self._crispasr_local.periodic_asr_changed.connect(self._subtitle_widget.set_periodic_asr)
         self._subtitle_widget.settings_changed.connect(self._on_subtitle_settings_changed)
         return self._subtitle_widget
 
@@ -861,6 +979,11 @@ class ControlPanel(QWidget):
         ts_open_btn.clicked.connect(self._open_transcripts_folder)
         ts_layout.addWidget(ts_open_btn)
         layout.addWidget(ts_group)
+
+        self._save_asr_audio_cb = QCheckBox(t("label_save_asr_audio"))
+        self._save_asr_audio_cb.setToolTip(t("save_asr_audio_tooltip"))
+        self._save_asr_audio_cb.setChecked(s.get("save_asr_audio", USER_DEFAULTS["save_asr_audio"]) is True)
+        layout.addWidget(self._save_asr_audio_cb)
 
         layout.addStretch()
         return widget
@@ -1077,13 +1200,16 @@ class ControlPanel(QWidget):
         SilentMessageBox.information(self, "Glossary update", "Glossary will be updated on Confirm.")
 
     def _commit_confirmed_settings(self):
+        # Preserve geometry before Confirm can request a managed restart.
+        self._save_window_geometry()
         self._collect_draft_settings()
         extra = (self.reset_positions_provider() if self._reset_positions_pending
                  and self.reset_positions_provider else None)
         result = self.settings_service.commit_changes(
-            self._draft_settings, baseline=self._draft_baseline, origin="panel",
+            self._draft_settings, baseline=None if self._first_run else self._draft_baseline,
+            origin="setup" if self._first_run else "panel",
             prepare_glossary=True, force_glossary=self._glossary_update_pending,
-            extra_changes=extra,
+            extra_changes=extra, force_write=self._first_run,
         )
         if not result:
             SilentMessageBox.warning(self, self.windowTitle(), t("settings_save_failed"))
@@ -1091,6 +1217,9 @@ class ControlPanel(QWidget):
         self._draft_baseline = deepcopy(self._draft_settings)
         self._glossary_update_pending = False
         self._reset_positions_pending = False
+        if self._first_run:
+            self.setup_confirmed.emit()
+            return
         if not result.restart_required:
             if self.isVisible():
                 self.hide()
@@ -1191,6 +1320,7 @@ class ControlPanel(QWidget):
             self._draft_settings["auto_save_transcript"] = (
                 self._auto_save_transcript_cb.isChecked()
             )
+            self._draft_settings["save_asr_audio"] = self._save_asr_audio_cb.isChecked()
         if hasattr(self, "_style_preset"):
             self._draft_settings["style"] = self._collect_style()
         self._draft_settings["translation_backend"] = self._translation_backend.currentData()

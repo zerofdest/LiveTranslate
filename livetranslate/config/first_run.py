@@ -1,0 +1,147 @@
+"""Hardware detection and deterministic quick-setup plan (no Qt or native models)."""
+
+from dataclasses import dataclass
+from pathlib import Path
+import re
+import subprocess
+
+from livetranslate.asr.local_settings import (
+    ASR_MODELS, CRISPASR_PACKAGES, CRISPASR_SETTINGS, VAD_DEFAULT, VAD_MODELS,
+)
+from livetranslate.config.gpu_probe import NVIDIA_VENDOR, enumerate_adapters, vulkan_discrete_devices
+from livetranslate.paths import CRISPASR_DIR, LLAMA_DIR, MODEL_DIR
+from livetranslate.translation.local.catalog import (
+    Asset, LLAMA_PACKAGES, MODEL_ASSETS, PLAMO_MODEL, PLAMO_08B_MODEL,
+)
+from livetranslate.translation.local.config import LOCAL_BACKEND
+
+
+@dataclass(frozen=True)
+class Hardware:
+    cuda: tuple[int, int] | None
+    vram_mib: int | float
+    name: str = ""
+
+    @property
+    def needs_cuda_choice(self):
+        return self.cuda is not None and (13, 0) <= self.cuda < (13, 5)
+
+
+def parse_cuda_version(output):
+    match = re.search(r"\bCUDA(?:\s+UMD)?\s+Version\s*:\s*(\d+)\.(\d+)\b", output, re.I)
+    return tuple(map(int, match.groups())) if match else None
+
+
+def _smi(*args):
+    return subprocess.run(
+        ["nvidia-smi", *args], check=True, capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=10,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    ).stdout
+
+
+class UnsupportedHardware(ValueError):
+    """The first-run quick configuration is not applicable."""
+
+
+def detect_hardware():
+    """Prefer an NVIDIA GPU; otherwise choose the largest eligible Vulkan dGPU."""
+    adapters = enumerate_adapters()
+    if any(adapter.vendor_id == NVIDIA_VENDOR for adapter in adapters):
+        return _detect_nvidia()
+    candidates = [adapter for adapter in adapters
+                  if adapter.vendor_id != NVIDIA_VENDOR
+                  and adapter.dedicated_bytes > 2 * 1024**3]
+    if not candidates:
+        raise UnsupportedHardware("No non-NVIDIA GPU with more than 2 GiB of dedicated VRAM")
+    # A large reserved UMA allocation is not a discrete GPU. Verify that the
+    # matching adapter is actually exposed by Vulkan as a discrete compute GPU.
+    devices = vulkan_discrete_devices()
+    candidates = [adapter for adapter in candidates
+                  if (adapter.vendor_id, adapter.device_id) in devices]
+    if not candidates:
+        raise UnsupportedHardware("No eligible discrete Vulkan compute GPU")
+    selected = max(candidates, key=lambda adapter: adapter.dedicated_bytes)
+    return Hardware(None, selected.dedicated_bytes / 1024**2, selected.name)
+
+
+def _detect_nvidia():
+    """Use the driver-advertised CUDA version and GPU 0's total VRAM in MiB."""
+    version = parse_cuda_version(_smi())
+    if version is None:
+        version = parse_cuda_version(_smi("-q"))
+    if version is None:
+        raise ValueError("nvidia-smi did not report CUDA Version or CUDA UMD Version")
+    # Older drivers must be rejected even if the memory query is unavailable.
+    if version < (12, 4):
+        return Hardware(version, 0)
+    memory = _smi("--id=0", "--query-gpu=memory.total", "--format=csv,noheader,nounits").strip()
+    if not re.fullmatch(r"\d+", memory) or int(memory) <= 0:
+        raise ValueError("nvidia-smi did not report GPU 0's total VRAM")
+    return Hardware(version, int(memory))
+
+
+@dataclass(frozen=True)
+class InstallTarget:
+    asset: Asset
+    directory: Path
+
+
+@dataclass(frozen=True)
+class QuickSetupPlan:
+    targets: tuple[InstallTarget, ...]
+    asr_model: str
+    translation_model: str
+
+    def settings_patch(self):
+        return {
+            "translation_backend": LOCAL_BACKEND,
+            CRISPASR_SETTINGS: {
+                "crispasr_path": "",
+                "model_path": "",
+                "asr_model": self.asr_model,
+                "vad_model_path": "",
+                "vad_model": VAD_DEFAULT,
+            },
+            LOCAL_BACKEND: {
+                "llama_path": "",
+                "model_path": "",
+                "model": self.translation_model,
+            },
+        }
+
+
+def build_plan(hardware, llama_cuda=None):
+    if hardware.cuda is None:
+        if hardware.vram_mib <= 2048:
+            raise UnsupportedHardware("Vulkan quick setup requires more than 2 GiB of dedicated VRAM")
+        crisp_variant = "vulkan.zip"
+        llama_variant = "vulkan-x64"
+    else:
+        if hardware.cuda < (12, 4):
+            raise ValueError("CUDA 12.4 or newer is required")
+        if hardware.vram_mib <= 0:
+            raise ValueError("GPU memory is unavailable")
+        if hardware.needs_cuda_choice:
+            if llama_cuda not in ("13.5", "12.4"):
+                raise ValueError("Select llama.cpp CUDA 13.5 or 12.4")
+        else:
+            llama_cuda = "13.5" if hardware.cuda >= (13, 5) else "12.4"
+        crisp_variant = "cuda13.zip" if hardware.cuda >= (13, 0) else "cuda.zip"
+        llama_variant = f"cuda-{llama_cuda}-x64"
+    crisp = next(asset for asset in CRISPASR_PACKAGES
+                 if asset.filename == f"crispasr-windows-x86_64-{crisp_variant}")
+    llama = next(asset for asset in LLAMA_PACKAGES
+                 if asset.filename == f"llama-b13141-bin-win-{llama_variant}.zip")
+    asr_model = "cohere-transcribe-2" if hardware.vram_mib >= 8 * 1024 else "cohere-transcribe-2-nano"
+    translation_model = PLAMO_MODEL if hardware.vram_mib >= 4 * 1024 else PLAMO_08B_MODEL
+    return QuickSetupPlan(
+        (
+            InstallTarget(crisp, CRISPASR_DIR),
+            InstallTarget(llama, LLAMA_DIR),
+            InstallTarget(ASR_MODELS[asr_model], MODEL_DIR),
+            InstallTarget(MODEL_ASSETS[translation_model], MODEL_DIR),
+            InstallTarget(VAD_MODELS[VAD_DEFAULT], MODEL_DIR),
+        ),
+        asr_model, translation_model,
+    )

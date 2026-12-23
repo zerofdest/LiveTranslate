@@ -100,12 +100,16 @@ class FakeLibrary:
 def worker(tmp_path, monkeypatch):
     active = []
 
-    def start(probabilities, max_speech=5.0, min_speech_ms=0):
+    def start(probabilities, max_speech=5.0, min_speech_ms=0, *, periodic_asr=False,
+              asr=None, save_asr_audio=False, periodic_interval_ms=2048):
         asr_path, vad_path = tmp_path / "speech.gguf", tmp_path / "vad.bin"
         asr_path.touch()
         vad_path.touch()
-        cfg = ASRSettings(tmp_path, asr_path, vad_path, "cohere_v2", "ja", .6, .35, 32, max_speech, min_speech_ms)
+        cfg = ASRSettings(tmp_path, asr_path, vad_path, "cohere_v2", "ja", .6, .35, 32,
+                          max_speech, min_speech_ms, periodic_asr, save_asr_audio, periodic_interval_ms)
         lib = FakeLibrary(probabilities)
+        if asr is not None:
+            lib.asr = asr
         results, status = queue.Queue(), queue.Queue()
         monkeypatch.setattr("livetranslate.asr.crispasr.get_library", lambda _: lib)
         engine = CrispASREngine(cfg, lambda *a: results.put(a), lambda *a: status.put(a))
@@ -152,11 +156,14 @@ def test_frames_and_workers_are_independent(worker):
         assert vad_ms == 96
 
 
-def test_max_speech_queues_while_previous_asr_is_running(worker):
-    engine, lib, results, _, _ = worker([.8] * 9 + [.1, .1], .128)
+def test_max_speech_queues_while_previous_asr_is_running(worker, tmp_path, monkeypatch):
+    output = tmp_path / "asr_audio"
+    monkeypatch.setattr("livetranslate.storage.asr_audio.ASR_AUDIO_DIR", output)
+    engine, lib, results, _, cfg = worker([.8] * 9 + [.1, .1], .128)
     engine.feed_audio(np.concatenate([frame(i) for i in range(4)]))
     assert lib.asr.started.wait(3)
     assert engine.vad_status == "SPEECH"
+    engine.update_runtime_settings(replace(cfg, save_asr_audio=True))
     engine.feed_audio(np.concatenate([frame(i) for i in range(4, 11)]))
     wait_until(lambda: engine.vad_status == "SILENCE")
     assert results.empty()
@@ -166,6 +173,142 @@ def test_max_speech_queues_while_previous_asr_is_running(worker):
     for segment, indices in zip(lib.asr.audio, [range(4), range(4, 8), range(8, 10)]):
         np.testing.assert_array_equal(segment, np.repeat(indices, N))
         assert results.get(timeout=1)[4] == len(indices) * 32
+    waves = sorted(output.glob("*.wav"))
+    assert len(waves) == 2
+    for wav, pcm in zip(waves, lib.asr.audio[1:], strict=True):
+        assert wav.read_bytes()[58:] == pcm.astype("<f4").tobytes()
+        assert len(wav.with_suffix(".log").read_text(encoding="utf-8").splitlines()) == 3
+
+
+def test_periodic_asr_keeps_pcm_prefix_when_native_text_drops_it(worker, caplog, tmp_path, monkeypatch):
+    import struct
+    from unittest.mock import call
+    from livetranslate.asr.diagnostics import ASRLogFormatter
+
+    export_dir = tmp_path / "asr_audio"
+    monkeypatch.setattr("livetranslate.storage.asr_audio.ASR_AUDIO_DIR", export_dir)
+
+    lib = Mock()
+    lib.asr_open.return_value = 1
+    lib.asr_rate.return_value = 16000
+    lib.asr_word_timestamps.return_value = 0
+    lib.asr_count.return_value = 2
+    output = {
+        1: (("配信にも映ってない...", "配信にも", "映ってない..."), ("",)),
+        2: (("配信にも映ってない。", "配信にも", "映ってない。"), ("",)),
+        # The DLL can skip the first sentence despite receiving the same prefix.
+        3: (("えっ何でそれ?", "えっ", "何で", "それ?"), ("",)),
+        4: (("配信にも映ってない。えっ何でそれ?", "配信にも", "映ってない。", "えっ何で", "それ?"), ("",)),
+        5: (("えっ何でそれ分かる?", "えっ", "何で", "分かる?"), ("",)),
+        6: (("えっ何でそれ分かる?最後の文章です。",), ("",)),
+        7: (("短い発話です。",), ("",)),
+    }
+    lib.asr_text.side_effect = lambda result, segment: output[result][segment][0].encode()
+    lib.asr_n_words.side_effect = lambda result, segment: len(output[result][segment]) - 1
+    lib.asr_word_text.side_effect = lambda result, segment, word: output[result][segment][word + 1].encode()
+    lib.asr_word_t1.return_value = 216
+
+    audio = []
+    started, release = threading.Event(), threading.Event()
+
+    def transcribe(_, pcm, count, language):
+        audio.append(np.ctypeslib.as_array(pcm, shape=(count,)).copy())
+        if len(audio) == 1:
+            started.set()
+            assert release.wait(5)
+        return len(audio)
+
+    lib.asr_transcribe_lang.side_effect = transcribe
+    model = ASRModel(lib, "cohere.gguf", "cohere_v2", "ja")
+    model.release = release
+    caplog.set_level("INFO", logger="LiveTranslate.ASR.CrispASR")
+    probabilities = [.8] * 226 + [.1, .1]
+    engine, _, results, _, _ = worker(probabilities, max_speech=7.168, periodic_asr=True,
+                                     asr=model, save_asr_audio=True, periodic_interval_ms=1024)
+    pcm = np.arange(len(probabilities) * N, dtype=np.float32)
+    try:
+        engine.feed_audio(pcm[:64*N])
+        assert started.wait(3)
+        # Non-frame-aligned capture chunks still preserve the request ends.
+        for start in range(64*N, len(pcm), 733):
+            engine.feed_audio(pcm[start:start+733])
+        wait_until(lambda: engine._session.segments.qsize() == 6)
+        assert results.empty()
+    finally:
+        release.set()
+    engine.finish()
+
+    cut = 216 * 160
+    expected_ranges = [
+        (0, 64*N), (0, 96*N), (0, 128*N), (0, 160*N),
+        (cut, 192*N), (cut, 224*N), (224*N, 228*N),
+    ]
+    for actual, (start, end) in zip(audio, expected_ranges, strict=True):
+        np.testing.assert_array_equal(actual, pcm[start:end])
+    assert [(result[1], result[5]) for result in list(results.queue)] == [
+        ("配信にも映ってない...", ""),
+        ("配信にも映ってない。", ""),
+        ("えっ何でそれ?", ""),
+        ("配信にも映ってない。えっ何でそれ?", "配信にも映ってない。"),
+        ("えっ何でそれ分かる?", ""),
+        ("えっ何でそれ分かる?最後の文章です。", "えっ何でそれ分かる?最後の文章です。"),
+        ("短い発話です。", "短い発話です。"),
+    ]
+    assert lib.asr_word_t1.call_args_list == [call(4, 0, 1)]
+    assert lib.asr_result_free.call_args_list == [call(i) for i in range(1, 8)]
+    assert lib.asr_word_timestamps.call_args_list == [call(1, 0), call(1, 1), call(1, 0)]
+
+    reports = [record for record in caplog.records if getattr(record, "show_on_main_console", False)]
+    assert all(record.vad_triggered_wall_time <= record.asr_completed_wall_time for record in reports)
+    records = [record.getMessage() for record in reports]
+    assert len(records) == 7
+    assert "periodic: 0–4096 ms" in records[2] and "PCM 65536 samples" in records[2]
+    assert "1 punctuation marks): keep start at 0 ms" in records[2]
+    assert "periodic: 0–5120 ms" in records[3]
+    assert "配信にも映ってない。えっ何でそれ?" in records[3] and "next start 2160 ms" in records[3]
+    assert "periodic: 2160–6144 ms" in records[4]
+    assert "endpoint (max speech): 2160–7168 ms" in records[5]
+    assert "endpoint (silence): 0–128 ms" in records[6] and "round start 7168 ms" in records[6]
+    waves = sorted(export_dir.glob("*.wav"))
+    assert len(waves) == len(list(export_dir.glob("*.log"))) == 7
+    formatter = ASRLogFormatter()
+    for wav, pcm, record in zip(waves, audio, reports, strict=True):
+        blob = wav.read_bytes()
+        assert blob[:4] == b"RIFF" and blob[8:12] == b"WAVE"
+        assert struct.unpack_from("<HHI", blob, 20) == (3, 1, 16000)
+        assert struct.unpack_from("<I", blob, 54)[0] == len(pcm) * 4
+        assert blob[58:] == pcm.astype("<f4").tobytes()
+        report = wav.with_suffix(".log").read_text(encoding="utf-8")
+        assert len(report.splitlines()) == 3
+        assert report == formatter.format(record) + "\n"
+
+
+def test_periodic_max_speech_ends_round_and_restarts_schedule():
+    detector = VADEndpointDetector(.6, .35, 1000, 8, periodic_asr=True)
+    requests = [
+        result for i in range(314)
+        if (result := detector.process(frame(i), .8)) is not None
+    ]
+    assert [(request.end // 16, request.final) for request in requests] == [
+        (2048, False), (4096, False), (6144, False), (8000, True), (2048, False),
+    ]
+    assert requests[0].speech is requests[-2].speech
+    assert requests[-1].speech is not requests[-2].speech
+    assert requests[-1].speech.frames[0][0] == 250
+
+
+def test_periodic_custom_interval_on_frame_grid_and_live_update():
+    detector = VADEndpointDetector(.6, .35, 1000, 8, periodic_asr=True, periodic_interval_ms=1024)
+    times = []
+    for i in range(220):
+        if i == 130:
+            detector.update_parameters(.6, .35, 1000, 8, 324, 2048)
+        elif i == 180:
+            detector.update_parameters(.6, .35, 1000, 8, 324, 1024)
+        request = detector.process(frame(i), .8)
+        if request is not None:
+            times.append(request.end // 16)
+    assert times == [2048, 3072, 4096, 5792, 6816]
 
 
 def test_live_settings_preserve_workers_buffer_and_language(worker):
@@ -369,13 +512,13 @@ def test_hot_settings_keep_model_and_source_change_restarts_session():
         "vad_min_silence_duration_ms": 100, "vad_min_speech_duration_ms": 320,
     }})
     assert app._asr is engine and app._asr_generation == 7
-    assert engine.settings.vad_parameters == (.7, .2, 100, 2.5, 320)
+    assert engine.settings.vad_parameters == (.7, .2, 100, 2.5, 320, 2048)
     app._start_crispasr_session.assert_not_called()
     app._on_crispasr_result(7, "new", 13, "en", 640)
     app._asr_queue.put(None)
     app._asr_loop()
     assert [c.args for c in app._process_segment_text.call_args_list] == [
-        ("old", "ja", 12, 320), ("new", "en", 13, 640)]
+        ("old", "ja", 12, 320, None), ("new", "en", 13, 640, None)]
     app._audio.source_revision = 2
     app._configure_crispasr({CRISPASR_SETTINGS: {"max_speech": 2.5}})
     app._start_crispasr_session.assert_called_once_with()

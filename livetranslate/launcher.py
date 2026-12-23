@@ -1,6 +1,6 @@
 """Start LiveTranslate and manage its optional llama-server Terminal tab."""
 
-from livetranslate.config.defaults import LOCAL_HOST
+from livetranslate.config.defaults import LOCAL_HOST, USER_DEFAULTS
 
 from livetranslate.config.defaults import HY_MT_OPTIONS, PLAMO_PROFILE, HYMT_PROFILE
 
@@ -29,7 +29,7 @@ def _load_bootstrap():
     """Only the outermost managed launcher reads the settings file."""
     exists = SETTINGS_FILE.exists()
     started = time.perf_counter()
-    saved = _load_saved_settings(SETTINGS_FILE) or {}
+    saved = (_load_saved_settings(SETTINGS_FILE) or {}) if exists else {}
     print(f"[Settings] Bootstrap disk load: {(time.perf_counter() - started)*1000:.2f} ms", flush=True)
     return {"saved": saved, "exists": exists}
 
@@ -303,6 +303,18 @@ def _launch(window, bootstrap=None, trace=None):
                 if result == 0 and not received.wait(30):
                     raise OSError("Terminal Launcher did not receive the settings bootstrap")
                 return result
+        # First-run navigation is a separate GUI process: no normalized runtime
+        # settings, native workers, gateways or diagnostic tabs until it succeeds.
+        if not bootstrap["exists"]:
+            result = subprocess.call(
+                _python_module_command("livetranslate.first_run"), cwd=APP_DIR)
+            if result != RESTART_EXIT_CODE:
+                return result
+            bootstrap = _load_bootstrap()
+            if not bootstrap["exists"] or not bootstrap["saved"]:
+                raise OSError("Initial setup did not save user settings")
+            trace = StartupTrace(time.perf_counter_ns())
+            trace.mark("Initial setup completed; starting configured application")
         # Only the actual supervisor needs runtime settings, diagnostics or gateways.
         # The outer Launcher returns above immediately after the Terminal handoff.
         from livetranslate.translation.local.config import LOCAL_BACKEND, HYMT_GATEWAY_PORT_ENV, server_command
@@ -312,7 +324,7 @@ def _launch(window, bootstrap=None, trace=None):
         from livetranslate.asr.diagnostics import PORT_ENV as ASR_PORT_ENV, TOKEN_ENV as ASR_TOKEN_ENV
         trace.mark("Supervisor runtime imports completed")
 
-        is_local = bootstrap["saved"].get("translation_backend") == LOCAL_BACKEND
+        is_local = bootstrap["saved"].get("translation_backend", USER_DEFAULTS["translation_backend"]) == LOCAL_BACKEND
         if is_local and not terminal:
             print("[LiveTranslate] Windows Terminal (wt.exe) is needed to open the llama.cpp tab.", flush=True)
 

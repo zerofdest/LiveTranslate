@@ -52,10 +52,13 @@ def test_openai_translation_request_response_and_errors(monkeypatch):
     assert args["response_format"]["type"] == "json_schema"
     assert t.last_usage == (12, 4)
     assert t.source_history_snapshot() == ("日本語",)
+    assert t.translate("途中です", "ja", remember=False) == "譯文"
+    assert "日本語" in create.call_args.kwargs["messages"][-1]["content"]
+    assert t.source_history_snapshot() == ("日本語",)
     create.side_effect = TimeoutError("test failure")
     with pytest.raises(TimeoutError):
         t.translate("failed", "ja")
-    assert create.call_count == 2
+    assert create.call_count == 3
     assert t.source_history_snapshot() == ("日本語",)
 
 
@@ -128,7 +131,7 @@ def plamo_session(tmp_path):
 
 def test_plamo_http_pfml_context_glossary_and_flusher(plamo_session):
     s = plamo_session
-    for number, item in enumerate(("old", "first", "second", "ぶいすぽ"), 1):
+    for number, item in enumerate(("old", "first", "second"), 1):
         s.history.record(number, item)
     assert s.translator.translate("ぶいすぽ", "ja") == "Translated"
     assert s.translator.last_usage == (42, 3)
@@ -147,7 +150,7 @@ def test_plamo_http_pfml_context_glossary_and_flusher(plamo_session):
     with urlopen(url.replace("$q", quote("日本 & +", safe="")), timeout=3) as result:
         assert json.load(result)["sentences"] == [{"trans": "Translated"}]
     raw = s.backend.requests[-1][1]["prompt"]
-    assert "日本 & +" in raw and "first" not in raw
+    assert "日本 & +" in raw and "Context {source_lang}\nfirst\nsecond" in raw
     assert s.history.snapshot() == before_flusher
     assert plamo.TAG + "glossary" not in raw
     # New context count changes the next request without rewriting history.
@@ -268,19 +271,18 @@ def test_shared_history_is_bounded_and_context_zero_preserves_recent_sources():
     for number, source in enumerate(sources, 1):
         store.record(number, source)
     assert store.snapshot() == tuple(sources[-21:])
-    assert store.get_context(sources[-1], 3) == "\n".join(sources[-4:-1])
+    assert store.get_context(3) == "\n".join(sources[-3:])
     store.record(51, "disabled")
-    assert store.get_context("disabled", 0) == ""
+    assert store.get_context(0) == ""
     store.record(52, "enabled")
     expected = [*sources[-19:], "disabled", "enabled"]
     assert store.snapshot() == tuple(expected)
-    assert store.get_context("enabled", 20) == "\n".join(expected[:-1])
-    assert store.get_context("disabled", 20) == ""
+    assert store.get_context(20) == "\n".join(expected[-20:])
     store.clear()
     store.record(53, "3")
     store.record(54, "next")
     assert store.snapshot() == ("3", "next")
-    assert store.get_context("next", 1) == "3"
+    assert store.get_context(1) == "next"
 
 
 def test_history_replay_distinct_identical_text_and_clear():
@@ -289,7 +291,7 @@ def test_history_replay_distinct_identical_text_and_clear():
     assert store.record(1, "one\ntwo") == "one two"
     assert store.snapshot() == ("one two",)
     store.record(2, "one two")
-    assert store.get_context("one two", 20) == "one two"
+    assert store.get_context(20) == "one two\none two"
     for segment_id, source in [(1, "one two"), (2, "conflict"), (True, "bad")]:
         with pytest.raises(ValueError):
             store.record(segment_id, source)
@@ -342,7 +344,6 @@ def test_hymt_gateway_reads_shared_context_glossary_and_extra_targets(monkeypatc
                           system_prompt="GUI prompt must never be sent")
         t.set_context_turns(2)
         current = "ブイスぽ ガ ブイスぽ"
-        t.record_source(current, 4)
         backend.responses.extend([completion("translated" + hymt.EOS, pt=12, ct=4)] * 2)
         assert t.translate(current, "ja") == "translated"
         raw = hymt.BOS + hymt.USER + (
@@ -359,7 +360,7 @@ def test_hymt_gateway_reads_shared_context_glossary_and_extra_targets(monkeypatc
         assert extra.translate(current, "ja") == "translated"
         assert backend.requests[-1][1]["prompt"] == raw.replace("繁體中文", "English")
         assert received[-1] == {"q": current, "sl": "ja", "tl": "en"}
-        assert store.snapshot() == ("too old", "unused", "previous", current)
+        assert store.snapshot() == ("too old", "unused", "previous")
         assert any(raw in call.args[0] for call in console.call_args_list)
 
         # Request-time in-memory reads: the gateway sees the latest store state.
@@ -370,9 +371,9 @@ def test_hymt_gateway_reads_shared_context_glossary_and_extra_targets(monkeypatc
         assert "[Background Information]\nfresh in memory" in backend.requests[-1][1]["prompt"]
         assert "unused" not in backend.requests[-1][1]["prompt"]
 
-        # A mismatched current source must not receive history.
+        # A request absent from history still gets the latest committed sources.
         t.translate("unrelated", "auto")
-        assert "[Background Information]" not in backend.requests[-1][1]["prompt"]
+        assert "[Background Information]\nfresh in memory" in backend.requests[-1][1]["prompt"]
         assert "Reference the following translations:" not in backend.requests[-1][1]["prompt"]
 
         # Hy-MT3 retains the full language range and the exact Chinese source label.
@@ -385,7 +386,6 @@ def test_hymt_gateway_reads_shared_context_glossary_and_extra_targets(monkeypatc
         assert "[Background Information]" not in backend.requests[-1][1]["prompt"]
         t.set_context_turns(2)
         service.update_settings(replace(config, revision=2, context_turns=2))
-        t.record_source("enabled", 8)
         t.translate("enabled", "ja")
         assert f"[Background Information]\n{current}\ndisabled" in backend.requests[-1][1]["prompt"]
 

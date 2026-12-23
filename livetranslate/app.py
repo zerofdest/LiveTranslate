@@ -22,7 +22,7 @@ from livetranslate.config.ipc import managed_request
 from livetranslate.config.normalize import startup_values
 from livetranslate.asr.local_settings import CRISPASR_SETTINGS
 from livetranslate.asr.crispasr import ASRSettings, CrispASREngine
-from livetranslate.asr.diagnostics import ASRConsole, ASRLogFilter, PORT_ENV as ASR_LOG_PORT
+from livetranslate.asr.diagnostics import ASRConsole, ASRLogFilter, ASRLogFormatter, PORT_ENV as ASR_LOG_PORT
 from livetranslate.translation.local.config import LOCAL_BACKEND
 from livetranslate.paths import SETTINGS_FILE, LOG_DIR, initialize_layout
 from livetranslate.launch_entry import LAUNCHED_ENV
@@ -38,7 +38,7 @@ def setup_logging(asr_console=None):
     console_handler = logging.StreamHandler(sys.stdout)
     console_handler.setLevel(logging.INFO)
 
-    fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    fmt = ASRLogFormatter()
     file_handler.setFormatter(fmt)
     console_handler.setFormatter(fmt)
 
@@ -89,6 +89,11 @@ def load_config():
 
 def main():
     managed = bool(os.environ.get(LAUNCHED_ENV))
+    if not managed and not SETTINGS_FILE.exists():
+        # Direct module launches must follow the same first-run gate.
+        from livetranslate.launcher import _launch
+        initialize_layout()
+        sys.exit(_launch(None))
     if not managed:
         use_local_trace(StartupTrace(ENTRY_NS))
     try:
@@ -137,6 +142,8 @@ def _run_app(managed, resources, publish_startup_trace):
         settings_exist = SETTINGS_FILE.exists()
         saved = _load_saved_settings() or {}
     mark("GUI bootstrap received")
+    if not settings_exist:
+        raise RuntimeError("Missing committed settings; initial setup must run first")
     effective = startup_values(saved)
     mark("GUI settings normalized")
 
@@ -144,7 +151,10 @@ def _run_app(managed, resources, publish_startup_trace):
     # The controller will adopt this session before feeding any PCM.
     preloaded = None
     try:
-        native_cfg = ASRSettings.from_settings(effective[CRISPASR_SETTINGS], effective.get("asr_language"))
+        native_cfg = ASRSettings.from_settings(
+            effective[CRISPASR_SETTINGS], effective.get("asr_language"),
+            save_asr_audio=effective.get("save_asr_audio") is True,
+        )
         preloaded = CrispASREngine(native_cfg, lambda *_: None, lambda *_: None)
         def close_preload():
             if preloaded.generation is not None:
@@ -166,7 +176,7 @@ def _run_app(managed, resources, publish_startup_trace):
     from livetranslate.gui import run_gui
     gui_step("GUI imports completed")
     sys.exit(run_gui(
-        config, saved, settings_exist, managed, preloaded, translation_readiness, publish_startup_trace,
+        config, saved, managed, preloaded, translation_readiness, publish_startup_trace,
     ))
 
 

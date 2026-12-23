@@ -3,6 +3,7 @@ import ctypes as C
 import logging
 import math
 import os
+import re
 from pathlib import Path
 import threading
 
@@ -30,6 +31,11 @@ def _native_log(level, message, _):
     log.log(severity, "%s", message.decode("utf-8", "replace").rstrip())
 FRAME_SAMPLES = 512
 SAMPLE_RATE = 16000
+_SENTENCE_END = re.compile(r"\.+|[。！？!?]")
+
+
+def sentence_end_count(text):
+    return len(_SENTENCE_END.findall(text))
 
 
 class VADContextParams(C.Structure):
@@ -72,32 +78,39 @@ class CrispASRLibrary:
         # Keep the directory registration alive: ggml can load GPU plugins lazily.
         self._dll_directory = os.add_dll_directory(str(self.directory))
         try:
-            dll = self.dll = C.CDLL(str(self.directory / "crispasr.dll"))
-            p, i, s, b = C.c_void_p, C.c_int, C.c_char_p, C.c_bool
-            self.vad_defaults = _bind(dll, "whisper_vad_default_context_params", VADContextParams)
-            self.vad_init = _bind(dll, "whisper_vad_init_from_file_with_params", p, s, VADContextParams)
-            self.vad_reset = _bind(dll, "whisper_vad_detect_speech", b, p, FLOAT_PTR, i)
-            self.vad_continue = _bind(dll, "whisper_vad_detect_speech_continue", b, p, FLOAT_PTR, i)
-            self.vad_count = _bind(dll, "whisper_vad_n_probs", i, p)
-            self.vad_probs = _bind(dll, "whisper_vad_probs", FLOAT_PTR, p)
-            self.vad_free = _bind(dll, "whisper_vad_free", None, p)
-            self.vad_enable_context = _bind(dll, "crispasr_silero_enable_context", b, p)
-            self.asr_open = _bind(dll, "crispasr_session_open_with_params", p, s, s, C.POINTER(OpenParams))
-            self.asr_transcribe = _bind(dll, "crispasr_session_transcribe", p, p, FLOAT_PTR, i)
-            self.asr_transcribe_lang = _bind(dll, "crispasr_session_transcribe_lang", p, p, FLOAT_PTR, i, s)
-            self.asr_count = _bind(dll, "crispasr_session_result_n_segments", i, p)
-            self.asr_text = _bind(dll, "crispasr_session_result_segment_text", s, p, i)
-            self.asr_result_free = _bind(dll, "crispasr_session_result_free", None, p)
-            self.asr_close = _bind(dll, "crispasr_session_close", None, p)
-            self.asr_rate = _bind(dll, "crispasr_session_input_sample_rate", i, p)
-            self.asr_word_timestamps = _bind(dll, "crispasr_session_set_word_timestamps", i, p, i)
-            # Disable unused internal polling buffers (otherwise they grow each turn).
-            self.asr_segment_callback = _bind(dll, "crispasr_session_set_segment_callback", None, p, SEGMENT_CB, p)
-            self.asr_token_callback = _bind(dll, "crispasr_session_set_token_callback", None, p, TOKEN_CB, p)
-            _bind(dll, "whisper_log_set", None, LOG_CB, p)(_native_log, None)
+            self.dll = C.CDLL(str(self.directory / "crispasr.dll"))
+            self._bind_api()
         except BaseException:
             self._dll_directory.close()
             raise
+
+    def _bind_api(self):
+        dll = self.dll
+        p, i, s, b = C.c_void_p, C.c_int, C.c_char_p, C.c_bool
+        self.vad_defaults = _bind(dll, "whisper_vad_default_context_params", VADContextParams)
+        self.vad_init = _bind(dll, "whisper_vad_init_from_file_with_params", p, s, VADContextParams)
+        self.vad_reset = _bind(dll, "whisper_vad_detect_speech", b, p, FLOAT_PTR, i)
+        self.vad_continue = _bind(dll, "whisper_vad_detect_speech_continue", b, p, FLOAT_PTR, i)
+        self.vad_count = _bind(dll, "whisper_vad_n_probs", i, p)
+        self.vad_probs = _bind(dll, "whisper_vad_probs", FLOAT_PTR, p)
+        self.vad_free = _bind(dll, "whisper_vad_free", None, p)
+        self.vad_enable_context = _bind(dll, "crispasr_silero_enable_context", b, p)
+        self.asr_open = _bind(dll, "crispasr_session_open_with_params", p, s, s, C.POINTER(OpenParams))
+        self.asr_transcribe = _bind(dll, "crispasr_session_transcribe", p, p, FLOAT_PTR, i)
+        self.asr_transcribe_lang = _bind(dll, "crispasr_session_transcribe_lang", p, p, FLOAT_PTR, i, s)
+        self.asr_count = _bind(dll, "crispasr_session_result_n_segments", i, p)
+        self.asr_text = _bind(dll, "crispasr_session_result_segment_text", s, p, i)
+        self.asr_n_words = _bind(dll, "crispasr_session_result_n_words", i, p, i)
+        self.asr_word_text = _bind(dll, "crispasr_session_result_word_text", s, p, i, i)
+        self.asr_word_t1 = _bind(dll, "crispasr_session_result_word_t1", C.c_int64, p, i, i)
+        self.asr_result_free = _bind(dll, "crispasr_session_result_free", None, p)
+        self.asr_close = _bind(dll, "crispasr_session_close", None, p)
+        self.asr_rate = _bind(dll, "crispasr_session_input_sample_rate", i, p)
+        self.asr_word_timestamps = _bind(dll, "crispasr_session_set_word_timestamps", i, p, i)
+        # Disable unused internal polling buffers (otherwise they grow each turn).
+        self.asr_segment_callback = _bind(dll, "crispasr_session_set_segment_callback", None, p, SEGMENT_CB, p)
+        self.asr_token_callback = _bind(dll, "crispasr_session_set_token_callback", None, p, TOKEN_CB, p)
+        _bind(dll, "whisper_log_set", None, LOG_CB, p)(_native_log, None)
 
     def open_vad(self, path):
         return SileroVAD(self, path)
@@ -176,16 +189,21 @@ class ASRModel:
                 raise RuntimeError("ASR backend must accept 16 kHz PCM")
             if lib.asr_word_timestamps(self.ctx, 0) != 0:
                 raise RuntimeError("Could not disable ASR word timestamps")
+            self._word_timestamps = False
             lib.asr_segment_callback(self.ctx, _IGNORE_SEGMENT, None)
             lib.asr_token_callback(self.ctx, _IGNORE_TOKEN, None)
         except BaseException:
             self.close()
             raise
 
-    def transcribe(self, audio):
+    def transcribe(self, audio, *, find_sentence_cut=False):
         audio = _pcm(audio)
         if not len(audio):
-            return ""
+            return ("", None) if find_sentence_cut else ""
+        if find_sentence_cut != self._word_timestamps:
+            if self.lib.asr_word_timestamps(self.ctx, int(find_sentence_cut)) != 0:
+                raise RuntimeError("Could not configure ASR word timestamps")
+            self._word_timestamps = find_sentence_cut
         args = (self.ctx, audio.ctypes.data_as(FLOAT_PTR), len(audio))
         # Auto means no language argument, exactly like omitting -l.
         result = (self.lib.asr_transcribe(*args) if self.language == "auto"
@@ -195,9 +213,47 @@ class ASRModel:
         try:
             parts = [(self.lib.asr_text(result, i) or b"").decode("utf-8", "replace").strip()
                      for i in range(self.lib.asr_count(result))]
-            return " ".join(part for part in parts if part)
+            text = " ".join(part for part in parts if part)
+            if find_sentence_cut:
+                cut = None
+                if sentence_end_count(text) >= 2:
+                    cut = self._sentence_cut(result, parts, len(audio))
+                return text, cut
+            return text
         finally:
             self.lib.asr_result_free(result)
+
+    def _sentence_cut(self, result, parts, sample_count):
+        # Work backwards by word, using the segment text for the exact prefix.
+        # If the transcript and word punctuation disagree, keep the full window.
+        found_last_word = False
+        for segment in reversed(range(len(parts))):
+            marks = list(_SENTENCE_END.finditer(parts[segment]))
+            if not marks:
+                continue
+            remaining = len(marks)
+            for word in reversed(range(self.lib.asr_n_words(result, segment))):
+                text = (self.lib.asr_word_text(result, segment, word) or b"").decode("utf-8", "replace")
+                punct = _SENTENCE_END.findall(text)
+                if not punct:
+                    continue
+                first = remaining - len(punct)
+                # A run of periods is one marker in either representation.
+                if first < 0 or [mark.group()[0] for mark in marks[first:remaining]] != [p[0] for p in punct]:
+                    return None
+                if found_last_word:
+                    # t1 is centiseconds from the start of *this* ASR input.
+                    cut = self.lib.asr_word_t1(result, segment, word) * (SAMPLE_RATE // 100)
+                    if 0 < cut < sample_count:
+                        end = marks[remaining - 1].end()
+                        prefix = (*parts[:segment], parts[segment][:end])
+                        return " ".join(part for part in prefix if part), cut
+                    return None
+                found_last_word = True
+                remaining = first
+            if remaining:
+                return None
+        return None
 
     def close(self):
         if self.ctx:

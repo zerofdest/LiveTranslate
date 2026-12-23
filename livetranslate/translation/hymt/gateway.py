@@ -61,7 +61,7 @@ class HymtService:
                     else None)
         prompt = build_prompt(
             text, instruction,
-            background_text=self.history_store.get_context(text, settings.context_turns),
+            background_text=self.history_store.get_context(settings.context_turns),
             glossary_index=glossary,
         )
         payload = {"model": self.model, "prompt": prompt, "max_tokens": self.max_tokens,

@@ -1,6 +1,10 @@
 """CrispASR release, runtime and local model settings."""
 
-from livetranslate.config.defaults import ASR_DEFAULT, VAD_DEFAULT, ASR_PARAMETER_DEFAULTS as DEFAULTS
+from livetranslate.config.defaults import (
+    ASR_DEFAULT, VAD_DEFAULT, ASR_PARAMETER_DEFAULTS as DEFAULTS, PERIODIC_ASR_KEY,
+    PERIODIC_ASR_DEFAULTS, PERIODIC_INTERVAL_STEP_MS,
+)
+from decimal import Decimal
 import re
 
 from livetranslate.translation.local.catalog import Asset
@@ -16,13 +20,13 @@ CRISPASR_PACKAGES = tuple(
           runtime_executable=CRISPASR_EXECUTABLE)
     for variant, size, sha256 in (
         ("cuda13.zip", "587 MB", "854fadd5bd1db27022a4de23519893ac563b4ef179e43e71e82334ef4612c097"), 
+        ("cuda.zip", "800 MB", "e5f728c0238c8b89b798954d4ed14461f3f56d1ce13228c45c421477a6a1bd30"),
+        ("cuda126.zip", "750 MB", "89e0c179d42467fdf776f97a6ef698ffd9e5d42fc3a505eb927837fb3cfc8384"),
         ("cuda13-non-cuda.zip", "204 MB", "12991a8b8508ceb0ed6491c82822530da5cda42f34815cf15624d91a69999a84"),   
+        ("cuda-non-cuda.zip", "247 MB", "1df6a43e89d90c411ab6dc236a5ece5cb50b29147c20c2178bf66e957462a28e"),
         ("cuda126-non-cuda.zip", "331 MB", "ea6869a60b342fd65510d3056319b3d31d25a89dcc021e651058f9236f6cf0c3"),
-        ("cuda126.zip", "750 MB", "89e0c179d42467fdf776f97a6ef698ffd9e5d42fc3a505eb927837fb3cfc8384"),    
         ("vulkan.zip", "36.4 MB", "2cc6efa693eb5bec9cc9bce2d46f4c9e88c6af8d851b571d1f2839358fccdb3d"),
         ("cpu.zip", "9.55 MB", "fb8627056e18729c10128e542eb64792ccf77083c2a4f66a14999b37f1d19cbb"),
-        ("cuda-non-cuda.zip", "247 MB", "1df6a43e89d90c411ab6dc236a5ece5cb50b29147c20c2178bf66e957462a28e"),
-        ("cuda.zip", "800 MB", "e5f728c0238c8b89b798954d4ed14461f3f56d1ce13228c45c421477a6a1bd30"),
         ("cpu-legacy.zip", "8.99 MB", "4b07de82322b5ab40d73e5376a59217867658bab17e11fe5c0eda07d5ca28f34"),
     )
     for filename in (f"crispasr-windows-x86_64-{variant}",)
@@ -47,11 +51,24 @@ VAD_MODELS = {
 # not under a model name.
 MAX_SPEECH_MIN_S = 0.032
 MAX_SPEECH_MAX_S = 3600.0
+PERIODIC_MAX_SPEECH_MIN_S = 2 * PERIODIC_INTERVAL_STEP_MS / 1000
+
+
+def periodic_interval_max_ms(max_speech):
+    """Largest whole VAD frame interval not exceeding half of Max speech."""
+    step = PERIODIC_INTERVAL_STEP_MS
+    return int(Decimal(str(max_speech)) * 500 // step) * step
 
 
 def shared_asr_parameters(settings):
     """Resolve the single global ASR parameter set, independent of asr_model."""
     return {key: settings.get(key, default) for key, default in DEFAULTS.items()}
+
+
+def periodic_asr_parameters(settings):
+    overrides = settings.get("periodic_asr_parameters")
+    overrides = overrides if isinstance(overrides, dict) else {}
+    return {key: overrides.get(key, default) for key, default in PERIODIC_ASR_DEFAULTS.items()}
 
 
 def parse_crispasr_version(output):

@@ -20,7 +20,7 @@ log = logging.getLogger("LiveTranslate.Settings")
 
 _RUNTIME_KEYS = {
     "asr_language", CRISPASR_SETTINGS, "audio_device", "mic_device", "timeout",
-    "auto_save_transcript", "style", "target_language",
+    "auto_save_transcript", "save_asr_audio", "style", "target_language",
 }
 
 
@@ -154,12 +154,14 @@ class SettingsService(QObject):
             # Reuse the inference configuration validator; no model is loaded.
             from livetranslate.asr.crispasr import ASRSettings
             ASRSettings.from_settings(proposed.get(CRISPASR_SETTINGS) or {}, proposed.get("asr_language"))
-        for key in ("overlay_w", "overlay_h", "timeout"):
+        for key in ("overlay_w", "overlay_h", "panel_h", "timeout"):
             if key in proposed and (type(proposed[key]) is not int or proposed[key] <= 0):
                 raise ValueError(f"Invalid {key}")
         local = proposed.get(LOCAL_BACKEND) or {}
         if "context_turns" in local and (type(local["context_turns"]) is not int or not 0 <= local["context_turns"] <= 20):
             raise ValueError("Invalid local context count")
+        if "save_asr_audio" in proposed and type(proposed["save_asr_audio"]) is not bool:
+            raise ValueError("Invalid save_asr_audio")
         subtitle = proposed.get("subtitle_mode") or {}
         for key in ("enabled", "click_through"):
             if key in subtitle and type(subtitle[key]) is not bool:
@@ -167,7 +169,7 @@ class SettingsService(QObject):
         for key in ("window_x", "window_y"):
             if subtitle.get(key) is not None and type(subtitle[key]) is not int:
                 raise ValueError(f"Invalid subtitle {key}")
-        for key in ("overlay_x", "overlay_y"):
+        for key in ("overlay_x", "overlay_y", "panel_x", "panel_y"):
             if proposed.get(key) is not None and type(proposed[key]) is not int:
                 raise ValueError(f"Invalid {key}")
 

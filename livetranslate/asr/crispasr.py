@@ -1,5 +1,5 @@
 """Local Silero endpoint detection and independent CrispASR inference."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import logging
 import math
 from pathlib import Path
@@ -9,9 +9,15 @@ import time
 
 from livetranslate.asr.local_settings import (
     ASR_DEFAULT, ASR_MODELS, VAD_DEFAULT, VAD_MODELS, DEFAULTS,
-    MAX_SPEECH_MIN_S, MAX_SPEECH_MAX_S, shared_asr_parameters,
+    MAX_SPEECH_MIN_S, MAX_SPEECH_MAX_S, PERIODIC_ASR_KEY, PERIODIC_MAX_SPEECH_MIN_S,
+    periodic_asr_parameters, periodic_interval_max_ms, shared_asr_parameters,
 )
-from livetranslate.asr.native import FRAME_SAMPLES, SAMPLE_RATE, get_library
+from livetranslate.config.defaults import (
+    PERIODIC_ASR_DEFAULTS, PERIODIC_INTERVAL_STEP_MS,
+)
+from livetranslate.asr.native import FRAME_SAMPLES, SAMPLE_RATE, get_library, sentence_end_count
+from livetranslate.asr.diagnostics import ASRLogFormatter
+from livetranslate.storage.asr_audio import save_asr_audio
 from livetranslate.i18n import source_language_selection
 from livetranslate.startup import mark
 from livetranslate.paths import CRISPASR_DIR, MODEL_DIR, resolve_user_path
@@ -23,6 +29,8 @@ BACKENDS = {"cohere-transcribe-2": "cohere_v2",
 # lifetimes across old/new capture sessions to avoid overlapping model loads.
 _ASR_SESSION_LOCK = threading.Lock()
 _STOP = object()
+_FIRST_PERIODIC_SAMPLES = 2048 * SAMPLE_RATE // 1000
+_DEFAULT_PERIODIC_INTERVAL_MS = PERIODIC_ASR_DEFAULTS["periodic_interval_ms"]
 
 
 @dataclass(frozen=True)
@@ -37,6 +45,9 @@ class ASRSettings:
     min_silence_ms: int
     max_speech: float = DEFAULTS["max_speech"]
     min_speech_ms: int = DEFAULTS["vad_min_speech_duration_ms"]
+    periodic_asr: bool = False
+    save_asr_audio: bool = False
+    periodic_interval_ms: int = _DEFAULT_PERIODIC_INTERVAL_MS
 
     @property
     def model_key(self):
@@ -44,15 +55,20 @@ class ASRSettings:
 
     @property
     def vad_parameters(self):
-        return self.threshold, self.neg_threshold, self.min_silence_ms, self.max_speech, self.min_speech_ms
+        return (self.threshold, self.neg_threshold, self.min_silence_ms, self.max_speech,
+                self.min_speech_ms, self.periodic_interval_ms)
 
     @classmethod
-    def from_settings(cls, settings, language):
+    def from_settings(cls, settings, language, *, save_asr_audio=False):
         asr_model = settings.get("asr_model") or ASR_DEFAULT
         vad_model = settings.get("vad_model") or VAD_DEFAULT
         if asr_model not in ASR_MODELS or vad_model not in VAD_MODELS:
             raise ValueError("Unsupported CrispASR model selection")
         p = shared_asr_parameters(settings)
+        periodic = settings.get(PERIODIC_ASR_KEY) is True
+        if periodic:
+            p.update(periodic_asr_parameters(settings))
+        interval = p.get("periodic_interval_ms", _DEFAULT_PERIODIC_INTERVAL_MS)
         threshold, neg = float(p["vad_threshold"]), float(p["neg_threshold"])
         silence = int(p["vad_min_silence_duration_ms"])
         speech = p["vad_min_speech_duration_ms"]
@@ -61,13 +77,20 @@ class ASRSettings:
         max_speech = float(p["max_speech"])
         if not MAX_SPEECH_MIN_S <= max_speech <= MAX_SPEECH_MAX_S:
             raise ValueError("Max speech must be between 0.032 and 3600 seconds")
+        if periodic:
+            if max_speech < PERIODIC_MAX_SPEECH_MIN_S:
+                raise ValueError("Periodic Max speech must be at least 0.064 seconds")
+            if (type(interval) is not int or interval % PERIODIC_INTERVAL_STEP_MS
+                    or not PERIODIC_INTERVAL_STEP_MS <= interval <= periodic_interval_max_ms(max_speech)):
+                raise ValueError("Periodic ASR interval must be a positive multiple of 32 ms, at most half of Max speech")
         if not (0 <= neg <= threshold <= 1) or not (0 <= silence <= 2**31 - 1):
             raise ValueError("VAD requires 0 <= neg_threshold <= threshold <= 1 and nonnegative silence duration")
         return cls(
             resolve_user_path(settings.get("crispasr_path") or CRISPASR_DIR).resolve(),
             resolve_user_path(settings.get("model_path") or MODEL_DIR).resolve() / ASR_MODELS[asr_model].filename,
             resolve_user_path(settings.get("vad_model_path") or MODEL_DIR).resolve() / VAD_MODELS[vad_model].filename,
-            BACKENDS[asr_model], source_language_selection(language, asr_model), threshold, neg, silence, max_speech, speech,
+            BACKENDS[asr_model], source_language_selection(language, asr_model), threshold, neg, silence,
+            max_speech, speech, periodic, save_asr_audio, interval,
         )
 
 
@@ -80,29 +103,84 @@ class VADReading:
     status: str
 
 
+@dataclass
+class _SpeechRound:
+    # The VAD worker appends frames. The ASR worker alone advances next_start.
+    frames: list
+    origin: int  # First PCM sample of this round on the capture clock.
+    next_start: int = 0
+
+
+@dataclass(frozen=True)
+class _PeriodicRequest:
+    speech: _SpeechRound
+    end: int  # Relative to the first sample in the round, including pre-roll.
+    reason: str
+    triggered_at: float = field(default_factory=time.perf_counter)
+    triggered_wall_time: float = field(default_factory=time.time)
+
+    @property
+    def final(self):
+        return self.reason != "periodic"
+
+
 class VADEndpointDetector:
     """Own audio on the 512-sample grid; emit confirmed or length-limited segments."""
 
     def __init__(self, threshold, neg_threshold, min_silence_ms, max_speech=DEFAULTS["max_speech"],
-                 min_speech_ms=DEFAULTS["vad_min_speech_duration_ms"]):
+                 min_speech_ms=DEFAULTS["vad_min_speech_duration_ms"],
+                 periodic_interval_ms=_DEFAULT_PERIODIC_INTERVAL_MS, *, periodic_asr=False):
         from numpy import concatenate
 
         self._concatenate = concatenate
-        self.update_parameters(threshold, neg_threshold, min_silence_ms, max_speech, min_speech_ms)
         self.current_sample = 0
         self.previous_frame = None
         self.start_sample = None
         self.pending_end_sample = None
         self.last_end_sample = 0
         self.frames = []
+        self.periodic_asr = periodic_asr
+        self._speech = None
+        self._next_periodic = _FIRST_PERIODIC_SAMPLES
+        self._last_periodic = None
+        self._periodic_interval_samples = None
+        self.update_parameters(threshold, neg_threshold, min_silence_ms, max_speech,
+                               min_speech_ms, periodic_interval_ms)
 
-    def update_parameters(self, threshold, neg_threshold, min_silence_ms, max_speech, min_speech_ms):
+    def _periodic_request(self, reason):
+        length = self.current_sample - self.start_sample
+        if self._speech is None:
+            self._speech = _SpeechRound(self.frames, self.start_sample)
+        return _PeriodicRequest(self._speech, length, reason)
+
+    def _clear_frames(self):
+        self.frames = []
+        self._speech = None
+        self._next_periodic = _FIRST_PERIODIC_SAMPLES
+        self._last_periodic = None
+
+    def update_parameters(self, threshold, neg_threshold, min_silence_ms, max_speech, min_speech_ms,
+                          periodic_interval_ms=None):
         """Apply on the VAD worker only, preserving all timing and PCM state."""
         self.threshold = threshold
         self.neg_threshold = neg_threshold
         self.min_silence_samples = math.ceil(min_silence_ms * SAMPLE_RATE / 1000)
         self.max_speech_samples = math.ceil(max_speech * SAMPLE_RATE)
         self.min_speech_samples = math.ceil(min_speech_ms * SAMPLE_RATE / 1000)
+        if periodic_interval_ms is not None:
+            if (type(periodic_interval_ms) is not int or periodic_interval_ms < PERIODIC_INTERVAL_STEP_MS
+                    or periodic_interval_ms % PERIODIC_INTERVAL_STEP_MS):
+                raise ValueError("Periodic ASR interval must be a positive multiple of 32 ms")
+            interval_samples = periodic_interval_ms // PERIODIC_INTERVAL_STEP_MS * FRAME_SAMPLES
+            if interval_samples != self._periodic_interval_samples:
+                self._periodic_interval_samples = interval_samples
+                if self._last_periodic is not None:
+                    # A shortened live interval may already be overdue.
+                    # Schedule it on the next frame, never replay old slots.
+                    self._next_periodic = max(
+                        self._last_periodic + interval_samples,
+                        self.current_sample - self.start_sample + FRAME_SAMPLES,
+                    )
 
     @property
     def in_speech(self):
@@ -137,19 +215,36 @@ class VADEndpointDetector:
                 # Measure the endpoint interval, not the later confirmation
                 # time. Discard short segments before they reach the ASR queue.
                 if length > 0 and length >= self.min_speech_samples:
-                    result = self._concatenate(self.frames[:length // FRAME_SAMPLES])
-                self.last_end_sample = max(self.last_end_sample, self.pending_end_sample)
+                    if self.periodic_asr:
+                        # The confirmation frame is the ASR trigger and PCM end.
+                        result = self._periodic_request("silence")
+                    else:
+                        result = self._concatenate(self.frames[:length // FRAME_SAMPLES])
+                end_sample = self.current_sample if self.periodic_asr else self.pending_end_sample
+                self.last_end_sample = max(self.last_end_sample, end_sample)
                 self.start_sample = self.pending_end_sample = None
-                self.frames = []
+                self._clear_frames()
         if self.in_speech and self.current_sample - self.start_sample >= self.max_speech_samples:
             # Apply the same minimum to forced segments, including when
             # Max speech was configured below the minimum speech duration.
             if self.current_sample - self.start_sample >= self.min_speech_samples:
-                result = self._concatenate(self.frames)
-            self.last_end_sample = self.start_sample = self.current_sample
-            self.frames = []
-            # Keep the VAD speech state and any pending silence candidate.
-            # New audio starts exactly at this boundary, without pre-roll.
+                result = (self._periodic_request("max speech") if self.periodic_asr
+                          else self._concatenate(self.frames))
+            self.last_end_sample = self.current_sample
+            if self.periodic_asr:
+                # Max speech ends this VAD round. The next threshold crossing
+                # starts a fresh periodic schedule at or after this boundary.
+                self.start_sample = self.pending_end_sample = None
+            else:
+                # Legacy forced cuts preserve speech state and pending silence.
+                self.start_sample = self.current_sample
+            self._clear_frames()
+        elif self.periodic_asr and self.in_speech:
+            elapsed = self.current_sample - self.start_sample
+            if elapsed == self._next_periodic:
+                result = self._periodic_request("periodic")
+                self._last_periodic = elapsed
+                self._next_periodic += self._periodic_interval_samples
         # The hysteresis band preserves the candidate; only >= threshold
         # cancels it. Confirmation is evaluated on a low-probability frame.
         self.previous_frame = frame
@@ -341,13 +436,30 @@ class _CaptureSession:
                     continue
                 if item is _STOP:
                     break
-                pcm, language = item
+                pcm, language, triggered_wall_time = item
+                with self.lock:
+                    save_audio = self.settings.save_asr_audio
                 # The language is a per-inference argument, not a model-load option.
                 model.language = language
-                start = time.perf_counter()
+                if isinstance(pcm, _PeriodicRequest):
+                    self._run_periodic_asr(model, pcm, language, save_audio)
+                    continue
+                started_at = time.perf_counter()
                 text = model.transcribe(pcm).strip()
-                elapsed = (time.perf_counter() - start) * 1000
-                if text and not self.cancelled.is_set():
+                elapsed = (time.perf_counter() - started_at) * 1000
+                if self.cancelled.is_set():
+                    continue
+                if save_audio:
+                    completed_at = time.time()
+                    message = (
+                        f"VAD ASR endpoint (legacy): 0–{len(pcm) * 1000 / SAMPLE_RATE:.0f} ms "
+                        f"(generation {self.generation}, PCM {len(pcm)} samples)\n"
+                        f"CrispASR [{language}] ({elapsed:.0f}ms): {' '.join(text.splitlines()) or '(empty)'}\n"
+                        f"VAD ASR decision ({sentence_end_count(text)} punctuation marks): "
+                        f"{'submit entire result to history' if text else 'empty result'}"
+                    )
+                    self._save_audio(pcm, "legacy", message, triggered_wall_time, completed_at)
+                if text:
                     self.engine.on_result(self.generation, text, elapsed, language,
                                           len(pcm) * 1000 / SAMPLE_RATE)
         except Exception as exc:
@@ -360,11 +472,83 @@ class _CaptureSession:
                 if acquired:
                     _ASR_SESSION_LOCK.release()
 
+    def _run_periodic_asr(self, model, request, language, save_audio):
+        import numpy as np
+
+        speech = request.speech
+        start_sample = speech.next_start
+        first_frame, offset = divmod(start_sample, FRAME_SAMPLES)
+        last_frame = request.end // FRAME_SAMPLES
+        pcm = np.concatenate(speech.frames[first_frame:last_frame])[offset:]
+        if len(pcm) != request.end - start_sample:
+            raise RuntimeError("Periodic ASR PCM does not match its requested sample range")
+
+        started_at = time.perf_counter()
+        if request.final:
+            text = model.transcribe(pcm)
+            cut = None
+        else:
+            text, cut = model.transcribe(pcm, find_sentence_cut=True)
+        elapsed = (time.perf_counter() - started_at) * 1000
+        completed_wall_time = time.time()
+        if self.cancelled.is_set():
+            return
+
+        text = text.strip()
+        marks = sentence_end_count(text)
+        history_text = ""
+        if request.final:
+            history_text = text
+            decision = "submit entire result to history" if text else "empty result"
+        elif cut is not None:
+            history_text, cut_samples = cut
+            speech.next_start = start_sample + cut_samples
+            next_ms = speech.next_start * 1000 / SAMPLE_RATE
+            decision = f"next start {next_ms:.0f} ms, submit history prefix: {history_text}"
+        else:
+            decision = f"keep start at {start_sample * 1000 / SAMPLE_RATE:.0f} ms"
+            if marks >= 2:
+                decision += " (no matching punctuated word with a usable t1)"
+
+        # Keep input, raw hypothesis and decision together even if the GUI or
+        # translation worker falls behind. The text can change on a larger input.
+        label = f"endpoint ({request.reason})" if request.final else "periodic"
+        start_ms = start_sample * 1000 / SAMPLE_RATE
+        end_ms = (start_sample + len(pcm)) * 1000 / SAMPLE_RATE
+        origin_ms = speech.origin * 1000 / SAMPLE_RATE
+        wait_ms = (started_at - request.triggered_at) * 1000
+        message = (
+            f"VAD ASR {label}: {start_ms:.0f}–{end_ms:.0f} ms "
+            f"(generation {self.generation}, round start {origin_ms:.0f} ms, "
+            f"PCM {len(pcm)} samples, wait {wait_ms:.0f} ms)\n"
+            f"CrispASR [{language}] ({elapsed:.0f}ms): {' '.join(text.splitlines()) or '(empty)'}\n"
+            f"VAD ASR decision ({marks} punctuation marks): {' '.join(decision.splitlines())}"
+        )
+        log.info(message, extra={
+            "show_on_main_console": True,
+            "vad_triggered_wall_time": request.triggered_wall_time,
+            "asr_completed_wall_time": completed_wall_time,
+        })
+        if save_audio:
+            name = f"r{origin_ms:.0f}_{start_ms:.0f}-{end_ms:.0f}_{request.reason.replace(' ', '_')}"
+            self._save_audio(pcm, name, message, request.triggered_wall_time, completed_wall_time)
+        if text:
+            self.engine.on_result(self.generation, text, elapsed, language,
+                                  len(pcm) * 1000 / SAMPLE_RATE, history_text)
+
+    def _save_audio(self, pcm, name, message, triggered_at, completed_at):
+        report = ASRLogFormatter().format_asr_report(message, triggered_at, completed_at)
+        try:
+            save_asr_audio(pcm, SAMPLE_RATE, f"g{self.generation}_{name}", triggered_at, report)
+        except OSError as exc:
+            logging.getLogger("LiveTranslate").warning("Unable to save ASR audio and log: %s", exc)
+
     def _put_segment(self, segment, language):
         # VAD must not block on ASR; a stalled ASR is an explicit error.
         try:
-            self.segments.put_nowait((segment, language))
-            log.info("VAD segment: %.0f ms", len(segment) * 1000 / SAMPLE_RATE)
+            self.segments.put_nowait((segment, language, time.time()))
+            if not isinstance(segment, _PeriodicRequest):
+                log.info("VAD segment: %.0f ms", len(segment) * 1000 / SAMPLE_RATE)
         except queue.Full:
             raise RuntimeError("Local ASR segment queue full; ASR inference cannot keep up")
 
@@ -388,7 +572,7 @@ class _CaptureSession:
             # Audio processing needs NumPy; model/DLL preload does not.
             import numpy as np
 
-            detector = VADEndpointDetector(*cfg.vad_parameters)
+            detector = VADEndpointDetector(*cfg.vad_parameters, periodic_asr=cfg.periodic_asr)
             applied_parameters = cfg.vad_parameters
             remainder = np.empty(0, dtype=np.float32)
             with self.lock:
@@ -416,7 +600,15 @@ class _CaptureSession:
                     # VAD state is only mutated on this worker, never by the GUI.
                     with self.lock:
                         live = self.settings
-                    if live.vad_parameters != applied_parameters:
+                    if live.periodic_asr != detector.periodic_asr:
+                        # Finish any open round with the parameters and mode
+                        # that scheduled its requests before changing modes.
+                        if not detector.in_speech or not detector.frames:
+                            detector.periodic_asr = live.periodic_asr
+                            detector.start_sample = detector.pending_end_sample = None
+                            detector.update_parameters(*live.vad_parameters)
+                            applied_parameters = live.vad_parameters
+                    elif live.vad_parameters != applied_parameters:
                         detector.update_parameters(*live.vad_parameters)
                         applied_parameters = live.vad_parameters
                     segment = detector.process(frame, probability)

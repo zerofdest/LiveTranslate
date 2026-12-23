@@ -7,13 +7,15 @@ from livetranslate.config.defaults import (
     USER_DEFAULTS, DEFAULT_UI_FONT_SIZE, OVERLAY_DEFAULTS, DEFAULT_SUBTITLE_WIN_SETTINGS,
 )
 from livetranslate.config.normalize import ui_font_family
+from livetranslate.asr.local_settings import CRISPASR_SETTINGS
+from livetranslate.subtitles.defaults import effective_subtitle_settings
 from livetranslate.paths import RESOURCE_DIR
 from livetranslate.startup import gui_step, mark
 
 from livetranslate.ui.message_box import SilentMessageBox
 from livetranslate.pipeline.controller import LiveTranslateApp
 
-from PyQt6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QDialog
+from PyQt6.QtWidgets import QApplication, QSystemTrayIcon, QMenu
 from PyQt6.QtGui import QAction, QActionGroup, QFont, QIcon
 from PyQt6.QtCore import QTimer, Qt, QTranslator, QLibraryInfo
 
@@ -26,7 +28,6 @@ from livetranslate.ui.settings.runtime_validation import RuntimeProbe
 from livetranslate.config.ipc import managed_request
 from livetranslate.config.service import SettingsService
 from livetranslate.ui.quick_selection import QuickSelectionControls
-from livetranslate.ui.dialogs import ModelEditDialog
 from livetranslate.launch_entry import RESTART_EXIT_CODE, restart_after_exit
 from livetranslate.i18n import t, set_lang, get_lang, UI_LANGUAGES
 
@@ -34,7 +35,7 @@ from livetranslate.i18n import t, set_lang, get_lang, UI_LANGUAGES
 log = logging.getLogger("LiveTranslate")
 
 
-def run_gui(config, saved, settings_exist, managed, preloaded, translation_readiness, publish_startup_trace):
+def run_gui(config, saved, managed, preloaded, translation_readiness, publish_startup_trace):
     _active_idx = (saved or {}).get("active_model", USER_DEFAULTS["active_model"])
     _models = (saved or {}).get("models", [])
     if isinstance(_models, list) and isinstance(_active_idx, int) and 0 <= _active_idx < len(_models) and isinstance(_models[_active_idx], dict):
@@ -109,28 +110,6 @@ def run_gui(config, saved, settings_exist, managed, preloaded, translation_readi
 
     if managed:
         service.persisted_changed.connect(queue_settings)
-    if not settings_exist:
-        SilentMessageBox.information(
-            None,
-            t("window_setup"),
-            t("setup_crispasr_api_hint"),
-        )
-
-        dlg = ModelEditDialog(None, {
-            "name": config["translation"]["model"],
-            "api_base": config["translation"]["api_base"],
-            "api_key": config["translation"]["api_key"],
-            "model": config["translation"]["model"],
-        })
-        dlg.setWindowTitle(t("setup_api_title"))
-        changes = {}
-        if dlg.exec() == QDialog.DialogCode.Accepted:
-            data = dlg.get_data()
-            if data.get("api_key"):
-                changes = {"models": [data], "active_model": USER_DEFAULTS["active_model"]}
-        if not service.commit_changes(changes, origin="setup", force_write=True):
-            SilentMessageBox.warning(None, t("window_setup"), t("settings_save_failed"))
-
     service.initialize_effective()
     gui_step("Effective settings initialized")
 
@@ -162,7 +141,7 @@ def run_gui(config, saved, settings_exist, managed, preloaded, translation_readi
     mark("Overlay initialized")
 
     # Subtitle window
-    subwin_cfg = service.get("subtitle_mode")
+    subwin_cfg = effective_subtitle_settings(service.select("subtitle_mode", CRISPASR_SETTINGS))
     subwin = SubtitleWindow(subwin_cfg)
     gui_step("Subtitle window initialized")
 
@@ -239,8 +218,8 @@ def run_gui(config, saved, settings_exist, managed, preloaded, translation_readi
     def _sync_subtitle_state(previous=None, current=None, origin="restore"):
         nonlocal _subwin_notified
         current = current if current is not None else service.select("subtitle_mode", "overlay_x", "overlay_y", "overlay_w", "overlay_h")
-        old = (previous or {}).get("subtitle_mode") or {}
-        sm = current.get("subtitle_mode") or {}
+        old = effective_subtitle_settings(previous or {})
+        sm = effective_subtitle_settings(current)
         ignored = {"window_x", "window_y", "enabled", "click_through"}
         blocked = subwin.blockSignals(True)
         try:
@@ -275,7 +254,7 @@ def run_gui(config, saved, settings_exist, managed, preloaded, translation_readi
     def _on_window_settings_commit(previous, current, origin):
         if origin in ("overlay_geometry", "subtitle_geometry"):
             return
-        if (origin == "startup" or previous.get("subtitle_mode") != current.get("subtitle_mode")
+        if (origin == "startup" or effective_subtitle_settings(previous) != effective_subtitle_settings(current)
                 or any(previous.get(k) != current.get(k) for k in ("overlay_x", "overlay_y", "overlay_w", "overlay_h"))):
             _sync_subtitle_state(previous, current, origin)
 

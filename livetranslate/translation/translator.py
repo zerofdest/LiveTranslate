@@ -245,7 +245,7 @@ class Translator:
         return self._shared_source_history
 
     def record_source(self, text, segment_id):
-        """Submit once per FIFO segment; wait for ACK before any inference."""
+        """Submit a committed FIFO segment and wait for its acknowledgement."""
         text = normalize_source(text)
         for attempt in range(2):
             try:
@@ -333,7 +333,7 @@ class Translator:
         msgs.append({"role": "user", "content": text})
         return msgs
 
-    def _append_history(self, text):
+    def remember_source(self, text):
         if not self.uses_shared_source_history and self._context_turns > 0 and text:
             self._history.append(text)
             max_keep = self._context_turns + 2
@@ -378,7 +378,7 @@ class Translator:
             }
         return kwargs
 
-    def translate(self, text: str, source_language: str = "en"):
+    def translate(self, text: str, source_language: str = "en", *, remember=True):
         """Return one complete translation for one ASR segment."""
         self._last_plamo_warnings = ()
         if self.uses_local_gateway:
@@ -400,8 +400,8 @@ class Translator:
             result = self._translate_sync(system_prompt, text, source_language)
         if self._check_repetition(result):
             raise RepetitionError(result)
-        if result and not self.uses_local_gateway:
-            self._append_history(text)
+        if remember and result and not self.uses_local_gateway:
+            self.remember_source(text)
         return result
 
     def _extract_json_translation(self, raw: str) -> str:

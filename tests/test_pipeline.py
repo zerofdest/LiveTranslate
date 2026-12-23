@@ -7,6 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from livetranslate.asr.diagnostics import ASRLogFormatter
 from livetranslate.pipeline import controller
 from livetranslate.storage.transcripts import TranscriptWriter
 from livetranslate.translation import history
@@ -124,9 +125,24 @@ def test_asr_filler_filter_precedes_history_translation_and_subtitles(pipeline):
     accepted = ("あい", "あ、い。", "OK", "うん、そうだね。", "ああ、そう。", "うん、うん", "1+1")
     for number, text in enumerate(accepted, 1):
         app._process_segment_text(text, "ja")
-        assert app._translation_queue.get_nowait() == (number, text, "ja")
+        assert app._translation_queue.get_nowait() == (number, text, "ja", None)
     assert app._overlay.add_message.call_count == len(accepted)
     assert app._transcript.write_original.call_count == len(accepted)
+
+
+def test_normal_asr_result_has_its_own_log_prefix(pipeline, caplog):
+    with caplog.at_level("INFO", logger="LiveTranslate"):
+        pipeline._process_segment_text("いきましょうか。", "ja", 57, 2432)
+
+    vad, result = caplog.records
+    formatter = ASRLogFormatter()
+    assert formatter.format(vad) == (
+        f"{formatter.formatTime(vad)} [INFO] LiveTranslate: VAD segment: 2432 ms"
+    )
+    assert formatter.format(result) == (
+        f"{formatter.formatTime(result)} [INFO] CrispASR [ja] (57ms): いきましょうか。"
+    )
+
 
 def test_stop_drains_final_asr_translation_and_clears_history(pipeline, tmp_path, monkeypatch):
     app = pipeline
@@ -157,6 +173,40 @@ def test_stop_drains_final_asr_translation_and_clears_history(pipeline, tmp_path
     app._translator.clear_shared_history.assert_called_once()
     assert app._asr_thread is None and app._translation_thread is None
     assert not app._accept_asr_results
+
+
+def test_periodic_previews_receive_history_without_recording_it(pipeline):
+    app = pipeline
+    store = history.SourceHistoryStore()
+    app._translator = Mock(uses_plamo_gateway=True, uses_shared_source_history=True,
+                           last_usage=(0, 0), last_plamo_warnings=())
+    app._translator.record_source.side_effect = lambda text, segment_id: store.record(segment_id, text)
+    seen = []
+
+    def translate(text, source):
+        seen.append((text, store.get_context(2)))
+        return text + " translated"
+
+    app._translator.translate.side_effect = translate
+    app._translator.with_target_language.return_value.translate.side_effect = translate
+    for text, history_text in (
+        ("前の文。", None), ("途中です", ""), ("固まった文。続きです？", "固まった文。"),
+        ("続きです？最後です。", "続きです？最後です。"),
+    ):
+        app._on_crispasr_result(1, text, 70, "ja", 3072, history_text)
+    app._asr_queue.put(None)
+    app._asr_loop()
+    app._translation_queue.put(None)
+    app._translation_loop()
+
+    assert seen == [
+        (text, context) for text, context in (
+            ("前の文。", ""), ("途中です", "前の文。"), ("固まった文。続きです？", "前の文。"),
+            ("続きです？最後です。", "前の文。\n固まった文。"),
+        ) for _ in range(3)
+    ]
+    assert store.snapshot() == ("前の文。", "固まった文。", "続きです？最後です。")
+    assert [call.args[1] for call in app._translator.record_source.call_args_list] == [1, 3, 4]
 
 
 def test_recognition_to_real_overlay_and_subtitle(pipeline, qt, tmp_path):

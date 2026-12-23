@@ -5,8 +5,12 @@ import math
 from livetranslate.config.defaults import (
     USER_DEFAULTS, DEFAULT_STYLE, DEFAULT_SUBTITLE_WIN_SETTINGS, STYLE_PRESETS,
     ASR_DEFAULT, VAD_DEFAULT, ASR_PARAMETER_DEFAULTS, SERVER_DEFAULTS, LOCAL_TRANSLATION_DEFAULTS,
+    PERIODIC_ASR_KEY, PERIODIC_ASR_DEFAULTS, PERIODIC_INTERVAL_STEP_MS,
 )
-from livetranslate.asr.local_settings import CRISPASR_SETTINGS, ASR_MODELS, VAD_MODELS, MAX_SPEECH_MIN_S, MAX_SPEECH_MAX_S
+from livetranslate.asr.local_settings import (
+    CRISPASR_SETTINGS, ASR_MODELS, VAD_MODELS, MAX_SPEECH_MIN_S, MAX_SPEECH_MAX_S,
+    PERIODIC_MAX_SPEECH_MIN_S, periodic_asr_parameters, periodic_interval_max_ms,
+)
 from livetranslate.translation.local.config import LOCAL_BACKEND, selected_model, sampling_key, sampling_options
 from livetranslate.translation.local.catalog import MODEL_ASSETS
 from livetranslate.paths import CRISPASR_DIR, MODEL_DIR, DEFAULT_LLAMA_DIR
@@ -34,6 +38,12 @@ def startup_values(saved):
     result = deepcopy(saved)
     for key, value in USER_DEFAULTS.items():
         result.setdefault(key, value)
+    # Optional Settings-window geometry: discard malformed saved values.
+    for key in ("panel_x", "panel_y", "panel_h"):
+        value = result.get(key)
+        if type(value) is not int or not -(2**31) <= value < 2**31 or (key == "panel_h" and value <= 0):
+            result.pop(key, None)
+    result["save_asr_audio"] = result["save_asr_audio"] is True
     result["ui_font_family"] = ui_font_family(result["ui_font_family"])
     result["timeout"] = _bounded(result["timeout"], USER_DEFAULTS["timeout"], 1, 60)
 
@@ -43,13 +53,26 @@ def startup_values(saved):
     asr["vad_model"] = asr.get("vad_model") if asr.get("vad_model") in VAD_MODELS else VAD_DEFAULT
     for key, default in (("crispasr_path", CRISPASR_DIR), ("model_path", MODEL_DIR), ("vad_model_path", MODEL_DIR)):
         asr[key] = _path(asr.get(key), default)
-    for key, (low, high, integer) in {
+    asr_ranges = {
         "max_speech": (MAX_SPEECH_MIN_S, MAX_SPEECH_MAX_S, False),
         "vad_threshold": (0, 1, False), "neg_threshold": (0, 1, False),
         "vad_min_silence_duration_ms": (0, 2**31-1, True),
         "vad_min_speech_duration_ms": (0, 2**31-1, True),
-    }.items():
+    }
+    for key, (low, high, integer) in asr_ranges.items():
         asr[key] = _bounded(asr.get(key), ASR_PARAMETER_DEFAULTS[key], low, high, integer=integer)
+    asr[PERIODIC_ASR_KEY] = asr.get(PERIODIC_ASR_KEY) is True
+    periodic = periodic_asr_parameters(asr)
+    periodic["max_speech"] = _bounded(
+        periodic["max_speech"], PERIODIC_ASR_DEFAULTS["max_speech"],
+        PERIODIC_MAX_SPEECH_MIN_S, MAX_SPEECH_MAX_S, integer=False)
+    key = "vad_min_silence_duration_ms"
+    periodic[key] = _bounded(periodic[key], PERIODIC_ASR_DEFAULTS[key], 0, 2**31-1)
+    step = PERIODIC_INTERVAL_STEP_MS
+    key = "periodic_interval_ms"
+    periodic[key] = _bounded(periodic[key], PERIODIC_ASR_DEFAULTS[key], step,
+                             periodic_interval_max_ms(periodic["max_speech"])) // step * step
+    asr["periodic_asr_parameters"] = periodic
     asr.pop("port", None)
     result[CRISPASR_SETTINGS] = asr
     result.pop("crispasr_url", None)

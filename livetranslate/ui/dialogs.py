@@ -53,15 +53,19 @@ class _ContentSizedScrollArea(QScrollArea):
         return hint
 
 
-def make_scroll_area(content: QWidget) -> QScrollArea:
+def make_scroll_area(content: QWidget, *, horizontal=False) -> QScrollArea:
     """Wrap content in a borderless vertical scroll area whose sizeHint
     tracks the content, so windows keep their natural size on large
-    screens but become scrollable instead of overflowing on small ones."""
+    screens but become scrollable instead of overflowing on small ones.
+    Enable horizontal scrolling for pages that may exceed the screen width."""
     area = _ContentSizedScrollArea()
     area.setWidget(content)
     area.setWidgetResizable(True)
     area.setFrameShape(QFrame.Shape.NoFrame)
-    area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    area.setHorizontalScrollBarPolicy(
+        Qt.ScrollBarPolicy.ScrollBarAsNeeded if horizontal
+        else Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+    )
     return area
 
 class ModelEditDialog(QDialog):

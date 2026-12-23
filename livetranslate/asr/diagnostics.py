@@ -7,6 +7,7 @@ import queue
 import socket
 import sys
 import threading
+import time
 
 from livetranslate.config.defaults import LOCAL_HOST
 
@@ -14,9 +15,35 @@ PORT_ENV = "LIVETRANSLATE_ASR_DIAGNOSTICS_PORT"
 TOKEN_ENV = "LIVETRANSLATE_ASR_DIAGNOSTICS_TOKEN"
 
 
+class ASRLogFormatter(logging.Formatter):
+    def __init__(self):
+        super().__init__("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+
+    def formatMessage(self, record):
+        if hasattr(record, "vad_triggered_wall_time"):
+            return self.format_asr_report(record.message, record.vad_triggered_wall_time,
+                                          record.asr_completed_wall_time, record.levelname)
+        if getattr(record, "asr_result", False):
+            return f"{record.asctime} [{record.levelname}] {record.message}"
+        return super().formatMessage(record)
+
+    def format_asr_report(self, message, triggered_at, completed_at, level="INFO"):
+        vad_line, _, result_and_decision = message.partition("\n")
+        vad_time = self._format_event_time(triggered_at)
+        asr_time = self._format_event_time(completed_at)
+        return (f"{vad_time} [{level}] {vad_line}\n"
+                f"{asr_time} [{level}] {result_and_decision}")
+
+    def _format_event_time(self, timestamp):
+        seconds, milliseconds = divmod(int(timestamp * 1000), 1000)
+        return self.default_msec_format % (
+            time.strftime(self.default_time_format, self.converter(seconds)), milliseconds
+        )
+
+
 class ASRLogFilter(logging.Filter):
     def filter(self, record):
-        return not record.name.startswith("LiveTranslate.ASR")
+        return getattr(record, "show_on_main_console", False) or not record.name.startswith("LiveTranslate.ASR")
 
 
 class ASRConsole(logging.Handler):
@@ -37,18 +64,18 @@ class ASRConsole(logging.Handler):
 
     def emit(self, record):
         if record.name.startswith("LiveTranslate.ASR"):
-            self.submit(self.format(record))
+            self.submit(self.format(record), fallback=not getattr(record, "show_on_main_console", False))
 
-    def submit(self, message):
+    def submit(self, message, *, fallback=True):
         try:
-            self.queue.put_nowait(message)
+            self.queue.put_nowait((message, fallback))
         except queue.Full:
             self.dropped += 1
 
     def _send(self):
         while not self.stopping.is_set() or not self.queue.empty():
             try:
-                message = self.queue.get(timeout=.1)
+                message, fallback = self.queue.get(timeout=.1)
             except queue.Empty:
                 continue
             if self.dropped:
@@ -61,6 +88,8 @@ class ASRConsole(logging.Handler):
                     if conn.recv(1) != b"1":
                         raise OSError("ASR console acknowledgement missing")
             except (OSError, UnicodeError):
+                if not fallback:
+                    continue
                 try:
                     print(message, file=self.fallback_stream, flush=True)
                 except (OSError, ValueError):

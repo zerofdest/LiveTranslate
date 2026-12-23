@@ -13,7 +13,8 @@ DEFAULT_UI_FONT_FAMILY = "Segoe UI"
 DEFAULT_UI_FONT_SIZE = 9
 
 # ASR filler-only segments discarded before subtitles, transcripts and translation.
-ASR_IGNORED_TEXTS = frozenset({"うん", "その", "えっ", "あの", "Okay", "Ha", "Ah", "Yeah", "Oh", "おい", "はい", "はっ", "はね"})
+ASR_IGNORED_TEXTS = frozenset({"あっ", "うん", "その", "えっ", "あの", "Okay", "Ha", 
+                               "Ah", "Yeah", "Oh", "おい", "はい", "はっ", "はね"})
 
 
 # Startup configuration (formerly resources/config.yaml).
@@ -48,9 +49,10 @@ USER_DEFAULTS = {
     "active_model": 0,
     "audio_device": STARTUP_CONFIG["audio"]["device"],  # system output
     "mic_device": None,  # disabled
-    "translation_backend": "openai_compatible",
+    "translation_backend": "llama_cpp_local",
     "timeout": API_TIMEOUT,
     "auto_save_transcript": True,
+    "save_asr_audio": False,
 }
 API_MODEL_DEFAULTS = {
     "name": "",
@@ -109,10 +111,18 @@ ASR_PARAMETER_DEFAULTS = {
     "max_speech": 5.0,  # seconds
     "vad_threshold": 0.5,
     "vad_min_silence_duration_ms": 250,
-    "vad_min_speech_duration_ms": 324,
+    "vad_min_speech_duration_ms": 320,
     "neg_threshold": 0.35,
 }
 
+
+PERIODIC_ASR_KEY = "periodic_asr"
+PERIODIC_INTERVAL_STEP_MS = 32
+PERIODIC_ASR_DEFAULTS = {
+    "periodic_interval_ms": 2048,
+    "max_speech": 8.0,
+    "vad_min_silence_duration_ms": 1000,
+}
 
 # Local translation server and sampling defaults.
 LOCAL_HOST = "127.0.0.1"
@@ -326,7 +336,7 @@ DEFAULT_SUBTITLE_WIN_SETTINGS = {'enabled': False,
  'bg_opacity': 76,
  'bg_image': '',
  'border_radius': 8,
- 'auto_hide_timeout': 5,
+ 'auto_hide_timeout': 0,
  'auto_hide_animation': 'fade',
  'auto_hide_duration': 300,
  'translation_length_threshold_1': 5,

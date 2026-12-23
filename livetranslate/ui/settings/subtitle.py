@@ -353,6 +353,11 @@ class SubtitleSettingsWidget(QWidget):
         self._click_through_check.setChecked(self._settings.get("click_through", DEFAULT_SUBTITLE_WIN_SETTINGS["click_through"]))
         self._refresh_lines_list()
 
+    def set_periodic_asr(self, enabled):
+        for label, spin in self._timing_controls:
+            label.setVisible(not enabled)
+            spin.setVisible(not enabled)
+
     def _load_display_timing_settings(self):
         # Temporarily remove cross-field constraints when loading or resetting.
         first = self._timing_spins["translation_length_threshold_1"]
@@ -481,6 +486,7 @@ class SubtitleSettingsWidget(QWidget):
         r += 1
 
         self._timing_spins = {}
+        self._timing_controls = []
         for key, low, high, step, suffix in (
             ("translation_length_threshold_1", 1, 9999, 1, ""),
             ("translation_length_threshold_2", 2, 10000, 1, ""),
@@ -488,12 +494,14 @@ class SubtitleSettingsWidget(QWidget):
             ("min_display_ms_medium", 0, 10000, 100, " ms"),
             ("min_display_ms_long", 0, 10000, 100, " ms"),
         ):
-            g.addWidget(QLabel(t("subwin_" + key)), r, 0)
+            label = QLabel(t("subwin_" + key))
+            g.addWidget(label, r, 0)
             spin = QSpinBox()
             spin.setRange(low, high)
             spin.setSingleStep(step)
             spin.setSuffix(suffix)
             self._timing_spins[key] = spin
+            self._timing_controls.append((label, spin))
             g.addWidget(spin, r, 1)
             r += 1
         self._load_display_timing_settings()
