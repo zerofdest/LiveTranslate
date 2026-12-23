@@ -16,8 +16,6 @@ from livetranslate.config.defaults import (
     PERIODIC_ASR_DEFAULTS, PERIODIC_INTERVAL_STEP_MS,
 )
 from livetranslate.asr.native import FRAME_SAMPLES, SAMPLE_RATE, get_library, sentence_end_count
-from livetranslate.asr.diagnostics import ASRLogFormatter
-from livetranslate.storage.asr_audio import save_asr_audio
 from livetranslate.i18n import source_language_selection
 from livetranslate.startup import mark
 from livetranslate.paths import CRISPASR_DIR, MODEL_DIR, resolve_user_path
@@ -46,7 +44,6 @@ class ASRSettings:
     max_speech: float = DEFAULTS["max_speech"]
     min_speech_ms: int = DEFAULTS["vad_min_speech_duration_ms"]
     periodic_asr: bool = False
-    save_asr_audio: bool = False
     periodic_interval_ms: int = _DEFAULT_PERIODIC_INTERVAL_MS
 
     @property
@@ -59,7 +56,7 @@ class ASRSettings:
                 self.min_speech_ms, self.periodic_interval_ms)
 
     @classmethod
-    def from_settings(cls, settings, language, *, save_asr_audio=False):
+    def from_settings(cls, settings, language):
         asr_model = settings.get("asr_model") or ASR_DEFAULT
         vad_model = settings.get("vad_model") or VAD_DEFAULT
         if asr_model not in ASR_MODELS or vad_model not in VAD_MODELS:
@@ -90,7 +87,7 @@ class ASRSettings:
             resolve_user_path(settings.get("model_path") or MODEL_DIR).resolve() / ASR_MODELS[asr_model].filename,
             resolve_user_path(settings.get("vad_model_path") or MODEL_DIR).resolve() / VAD_MODELS[vad_model].filename,
             BACKENDS[asr_model], source_language_selection(language, asr_model), threshold, neg, silence,
-            max_speech, speech, periodic, save_asr_audio, interval,
+            max_speech, speech, periodic, interval,
         )
 
 
@@ -436,29 +433,17 @@ class _CaptureSession:
                     continue
                 if item is _STOP:
                     break
-                pcm, language, triggered_wall_time = item
-                with self.lock:
-                    save_audio = self.settings.save_asr_audio
+                pcm, language = item
                 # The language is a per-inference argument, not a model-load option.
                 model.language = language
                 if isinstance(pcm, _PeriodicRequest):
-                    self._run_periodic_asr(model, pcm, language, save_audio)
+                    self._run_periodic_asr(model, pcm, language)
                     continue
                 started_at = time.perf_counter()
                 text = model.transcribe(pcm).strip()
                 elapsed = (time.perf_counter() - started_at) * 1000
                 if self.cancelled.is_set():
                     continue
-                if save_audio:
-                    completed_at = time.time()
-                    message = (
-                        f"VAD ASR endpoint (legacy): 0–{len(pcm) * 1000 / SAMPLE_RATE:.0f} ms "
-                        f"(generation {self.generation}, PCM {len(pcm)} samples)\n"
-                        f"CrispASR [{language}] ({elapsed:.0f}ms): {' '.join(text.splitlines()) or '(empty)'}\n"
-                        f"VAD ASR decision ({sentence_end_count(text)} punctuation marks): "
-                        f"{'submit entire result to history' if text else 'empty result'}"
-                    )
-                    self._save_audio(pcm, "legacy", message, triggered_wall_time, completed_at)
                 if text:
                     self.engine.on_result(self.generation, text, elapsed, language,
                                           len(pcm) * 1000 / SAMPLE_RATE)
@@ -472,7 +457,7 @@ class _CaptureSession:
                 if acquired:
                     _ASR_SESSION_LOCK.release()
 
-    def _run_periodic_asr(self, model, request, language, save_audio):
+    def _run_periodic_asr(self, model, request, language):
         import numpy as np
 
         speech = request.speech
@@ -529,24 +514,14 @@ class _CaptureSession:
             "vad_triggered_wall_time": request.triggered_wall_time,
             "asr_completed_wall_time": completed_wall_time,
         })
-        if save_audio:
-            name = f"r{origin_ms:.0f}_{start_ms:.0f}-{end_ms:.0f}_{request.reason.replace(' ', '_')}"
-            self._save_audio(pcm, name, message, request.triggered_wall_time, completed_wall_time)
         if text:
             self.engine.on_result(self.generation, text, elapsed, language,
                                   len(pcm) * 1000 / SAMPLE_RATE, history_text)
 
-    def _save_audio(self, pcm, name, message, triggered_at, completed_at):
-        report = ASRLogFormatter().format_asr_report(message, triggered_at, completed_at)
-        try:
-            save_asr_audio(pcm, SAMPLE_RATE, f"g{self.generation}_{name}", triggered_at, report)
-        except OSError as exc:
-            logging.getLogger("LiveTranslate").warning("Unable to save ASR audio and log: %s", exc)
-
     def _put_segment(self, segment, language):
         # VAD must not block on ASR; a stalled ASR is an explicit error.
         try:
-            self.segments.put_nowait((segment, language, time.time()))
+            self.segments.put_nowait((segment, language))
             if not isinstance(segment, _PeriodicRequest):
                 log.info("VAD segment: %.0f ms", len(segment) * 1000 / SAMPLE_RATE)
         except queue.Full:

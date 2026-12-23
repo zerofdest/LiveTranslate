@@ -11,6 +11,13 @@ from livetranslate.storage.atomic import atomic_text
 log = logging.getLogger("LiveTranslate.Settings")
 
 
+def _strip_retired_settings(settings):
+    """Discard obsolete persistence preferences without touching saved recordings."""
+    for key in ("auto_save_transcript", "save_asr_audio"):
+        settings.pop(key, None)
+    return settings
+
+
 def _load_saved_settings(path=None) -> dict | None:
     path = SETTINGS_FILE if path is None else path
     started = time.perf_counter()
@@ -20,7 +27,7 @@ def _load_saved_settings(path=None) -> dict | None:
             if not isinstance(data, dict):
                 raise ValueError("Settings must be a JSON object")
             log.info("Loaded saved settings from %s (%.2f ms)", path, (time.perf_counter() - started) * 1000)
-            return data
+            return _strip_retired_settings(data)
     except Exception as e:
         log.warning(f"Failed to load settings: {e}")
     return None
@@ -29,7 +36,7 @@ def _load_saved_settings(path=None) -> dict | None:
 def _save_settings(settings: dict, path=None) -> bool:
     path = SETTINGS_FILE if path is None else path
     try:
-        atomic_text(path, json.dumps(settings, indent=2, ensure_ascii=False))
+        atomic_text(path, json.dumps(_strip_retired_settings(dict(settings)), indent=2, ensure_ascii=False))
         log.info(f"Settings saved to {path}")
         return True
     except Exception as e:

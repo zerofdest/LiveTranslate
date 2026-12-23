@@ -1,7 +1,6 @@
-"""Recognized speech reaches translation, subtitle windows and transcript storage."""
+"""Recognized speech reaches translation and subtitle windows."""
 import queue
 import threading
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -9,7 +8,6 @@ import pytest
 
 from livetranslate.asr.diagnostics import ASRLogFormatter
 from livetranslate.pipeline import controller
-from livetranslate.storage.transcripts import TranscriptWriter
 from livetranslate.translation import history
 from livetranslate.ui.overlay import SubtitleOverlay
 from livetranslate.ui.subtitle_window import SubtitleWindow
@@ -36,7 +34,6 @@ def pipeline(monkeypatch):
     app._subwin.isVisible.return_value = True
     app._subwin.get_target_languages.return_value = {"en", "zh-TW", "ko"}
     app._target_language = "zh-TW"
-    app._transcript = Mock()
     for key in ("_asr_count", "_translate_count", "_total_prompt_tokens", "_total_completion_tokens",
                 "_input_price", "_output_price", "_msg_id"):
         setattr(app, key, 0)
@@ -73,8 +70,7 @@ def test_fifo_includes_extra_languages_same_language_and_errors(pipeline):
             return SimpleNamespace(translate=translate)
 
     app._translator = Translator()
-    app._transcript.write_translation.side_effect = lambda msg, text: completed.append(msg)
-    app._transcript.finalize_no_translation.side_effect = completed.append
+    app._overlay.update_translation.side_effect = lambda msg, text, elapsed: completed.append(msg)
     worker = threading.Thread(target=app._translation_loop, daemon=True)
     worker.start()
     try:
@@ -119,7 +115,6 @@ def test_asr_filler_filter_precedes_history_translation_and_subtitles(pipeline):
     assert app._asr_count == app._msg_id == 0
     app._overlay.add_message.assert_not_called()
     app._subwin.update_text.assert_not_called()
-    app._transcript.write_original.assert_not_called()
     app._translator.record_source.assert_not_called()
     app._translator.translate.assert_not_called()
 
@@ -128,7 +123,6 @@ def test_asr_filler_filter_precedes_history_translation_and_subtitles(pipeline):
         app._process_segment_text(text, "ja")
         assert app._translation_queue.get_nowait() == (number, text, "ja", None)
     assert app._overlay.add_message.call_count == len(accepted)
-    assert app._transcript.write_original.call_count == len(accepted)
 
 
 def test_normal_asr_result_has_its_own_log_prefix(pipeline, caplog):
@@ -145,12 +139,10 @@ def test_normal_asr_result_has_its_own_log_prefix(pipeline, caplog):
     )
 
 
-def test_stop_drains_final_asr_translation_and_clears_history(pipeline, tmp_path, monkeypatch):
+def test_stop_drains_final_asr_translation_and_clears_history(pipeline):
     app = pipeline
     store = history.SourceHistoryStore()
     app._subwin = None
-    app._transcript = TranscriptWriter(tmp_path / "transcripts")
-    app._transcript.set_enabled(True)
     app._translator = Mock(uses_plamo_gateway=True, uses_shared_source_history=True, last_usage=(0, 0), last_plamo_warnings=())
     app._translator.record_source.side_effect = lambda text, segment_id: store.record(segment_id, text)
     def clear():
@@ -166,9 +158,8 @@ def test_stop_drains_final_asr_translation_and_clears_history(pipeline, tmp_path
     for i in range(30):
         app._on_crispasr_result(1, f"segment{i}", 0, "ja", 640)
     app.stop()
-    lines = Path(app._transcript.session_paths()["all"]).read_text(encoding="utf-8").splitlines()
-    assert [line.strip() for line in lines if line.startswith("  ->")] == [
-        *(f"-> translated segment{i}" for i in range(30)), "-> translated final"]
+    assert [call.args[1] for call in app._overlay.update_translation.call_args_list] == [
+        *(f"translated segment{i}" for i in range(30)), "translated final"]
     assert app._translator.record_source.call_count == 31
     assert store.snapshot() == ()
     app._translator.clear_shared_history.assert_called_once()
@@ -211,12 +202,10 @@ def test_periodic_previews_receive_history_without_recording_it(pipeline):
     assert [call.args[1] for call in app._translator.record_source.call_args_list] == [1, 3, 4]
 
 
-def test_recognition_to_real_overlay_and_subtitle(pipeline, qt, tmp_path):
+def test_recognition_to_real_overlay_and_subtitle(pipeline, qt):
     app = pipeline
     overlay, subtitle = SubtitleOverlay(), SubtitleWindow()
     app._overlay, app._subwin = overlay, subtitle
-    app._transcript = TranscriptWriter(tmp_path / "transcripts")
-    app._transcript.set_enabled(True)
     app._target_language = "zh-hant"
     app._translator = Mock(uses_plamo_gateway=False, last_usage=(3, 2))
     app._translator.translate.return_value = "繁體譯文"
@@ -235,11 +224,7 @@ def test_recognition_to_real_overlay_and_subtitle(pipeline, qt, tmp_path):
         assert (message._original, message._translated) == ("日本語", "繁體譯文")
         assert subtitle._sentences == [("日本語", {"ja": "日本語", "zh-hant": "繁體譯文", "": "繁體譯文"})]
         app._translator.with_target_language.assert_not_called()
-        app._transcript.close()
-        text = Path(app._transcript.session_paths()["all"]).read_text(encoding="utf-8")
-        assert "日本語\n  -> 繁體譯文" in text
     finally:
-        app._transcript.close()
         overlay.close()
         subtitle.close()
         qt.processEvents()

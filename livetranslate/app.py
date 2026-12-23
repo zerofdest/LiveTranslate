@@ -152,7 +152,6 @@ def _run_app(managed, resources, publish_startup_trace):
     try:
         native_cfg = ASRSettings.from_settings(
             effective[CRISPASR_SETTINGS], effective.get("asr_language"),
-            save_asr_audio=effective.get("save_asr_audio") is True,
         )
         preloaded = CrispASREngine(native_cfg, lambda *_: None, lambda *_: None)
         def close_preload():

@@ -35,7 +35,6 @@ DURATIONS = (
     ("Runtime audio selection", "Runtime overlay style applied", "Runtime audio settings applied"),
     ("Runtime ASR configuration", "Runtime audio settings applied", "Runtime ASR configured"),
     ("Runtime translator settings", "Runtime ASR configured", "Runtime translator settings applied"),
-    ("Transcript preference", "Runtime translator settings applied", "Runtime transcript preference applied"),
     ("Pipeline start call", "Initial settings published", "Pipeline start returned"),
     ("Audio device setup", "Audio device initialization started", "Audio device initialized"),
     ("CrispASR DLL initialization", "CrispASR DLL initialization started", "CrispASR DLL loaded"),

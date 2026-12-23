@@ -1,11 +1,12 @@
-"""Startup diagnostics and transcript behavior with no Qt or native DLLs."""
+"""Startup diagnostics with no Qt or native DLLs."""
 import contextlib
+import json
+import tempfile
 import io
 import os
 import subprocess
 import sys
 from pathlib import Path
-import tempfile
 import threading
 import time
 import unittest
@@ -13,7 +14,6 @@ from unittest.mock import patch
 
 from livetranslate import startup
 from livetranslate.config.ipc import SettingsChannel
-from livetranslate.storage.transcripts import TranscriptWriter
 
 
 class StartupCriticalPathTests(unittest.TestCase):
@@ -71,6 +71,33 @@ assert not {"openai", "httpx"} & sys.modules.keys()
         self.assertIn("Pipeline start returned", output.getvalue())
         self.assertEqual(output.getvalue().count("Total startup duration"), 1)
 
+    def test_removed_recording_settings_and_directories(self):
+        from livetranslate import paths
+        from livetranslate.config.normalize import startup_values
+        from livetranslate.config.settings import _load_saved_settings, _save_settings
+
+        retired = {"auto_save_transcript": True, "save_asr_audio": True}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            path = root / "settings.json"
+            original = {**retired, "timeout": 9}
+            path.write_text(json.dumps(original), encoding="utf-8")
+            self.assertEqual(_load_saved_settings(path), {"timeout": 9})
+            effective = startup_values(original)
+            self.assertFalse(retired.keys() & effective.keys())
+            self.assertEqual(json.loads(path.read_text()), original)
+            self.assertTrue(_save_settings(original, path))
+            self.assertEqual(json.loads(path.read_text()), {"timeout": 9})
+            self.assertEqual(original, {**retired, "timeout": 9})
+
+            directories = {key: root / key.lower() for key in (
+                "DATA_DIR", "MODEL_DIR", "GLOSSARY_DIR", "ASSET_DIR", "LOG_DIR")}
+            with patch.multiple(paths, **directories):
+                paths.initialize_layout()
+            self.assertTrue(all(p.is_dir() for p in directories.values()))
+            self.assertFalse((directories["DATA_DIR"] / "asr_audio").exists())
+            self.assertFalse((directories["DATA_DIR"] / "transcripts").exists())
+
     def test_startup_failure_flushes_partial_gui_timeline(self):
         trace = startup.StartupTrace(time.perf_counter_ns())
         with contextlib.redirect_stdout(io.StringIO()), patch.dict(os.environ), patch.object(startup, "_local_trace", trace):
@@ -83,28 +110,6 @@ assert not {"openai", "httpx"} & sys.modules.keys()
         self.assertIn("GUI initialization started", trace.events)
         self.assertTrue(trace.failed.is_set())
         self.assertFalse(trace.ready.is_set())
-
-    def test_transcript_files_begin_with_first_data(self):
-        with tempfile.TemporaryDirectory() as temp:
-            folder = Path(temp) / "transcripts"
-            writer = TranscriptWriter(folder)
-            try:
-                writer.set_enabled(True)
-                writer.finalize_no_translation(0)
-                self.assertFalse(folder.exists())
-                writer.set_enabled(False)
-                writer.write_original(1, "12:00:00", "discarded")
-                self.assertFalse(folder.exists())
-                writer.set_enabled(True)
-                writer.write_original(2, "12:00:01", "original")
-                writer.write_translation(2, "translation")
-            finally:
-                writer.close()
-
-            paths = writer.session_paths()
-            self.assertEqual(set(paths), {"original", "translation", "all"})
-            self.assertIn("[12:00:01] original\n  -> translation", Path(paths["all"]).read_text(encoding="utf-8"))
-            self.assertNotIn("discarded", Path(paths["original"]).read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

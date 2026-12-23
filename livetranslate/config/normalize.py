@@ -2,6 +2,7 @@
 from copy import deepcopy
 import math
 
+from livetranslate.config.settings import _strip_retired_settings
 from livetranslate.config.defaults import (
     USER_DEFAULTS, DEFAULT_STYLE, DEFAULT_SUBTITLE_WIN_SETTINGS, STYLE_PRESETS,
     ASR_DEFAULT, VAD_DEFAULT, ASR_PARAMETER_DEFAULTS, SERVER_DEFAULTS, LOCAL_TRANSLATION_DEFAULTS,
@@ -35,7 +36,7 @@ def ui_font_family(value):
 
 def startup_values(saved):
     """Return the effective settings; never write defaults back implicitly."""
-    result = deepcopy(saved)
+    result = _strip_retired_settings(deepcopy(saved))
     for key, value in USER_DEFAULTS.items():
         result.setdefault(key, value)
     # Optional Settings-window geometry: discard malformed saved values.
@@ -43,7 +44,6 @@ def startup_values(saved):
         value = result.get(key)
         if type(value) is not int or not -(2**31) <= value < 2**31 or (key == "panel_h" and value <= 0):
             result.pop(key, None)
-    result["save_asr_audio"] = result["save_asr_audio"] is True
     result["ui_font_family"] = ui_font_family(result["ui_font_family"])
     result["timeout"] = _bounded(result["timeout"], USER_DEFAULTS["timeout"], 1, 60)
 

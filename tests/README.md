@@ -19,12 +19,12 @@ requests use a real local HTTP gateway and fake llama-server on ephemeral ports.
 | File | Critical behavior |
 |---|---|
 | `test_audio_asr.py` | Audio source isolation, VAD endpoints and segmentation, concurrent ASR, live settings, native result lifetimes and session reuse |
-| `test_pipeline.py` | FIFO translation, filler filtering, shutdown drain, transcript and real subtitle/Overlay output |
+| `test_pipeline.py` | FIFO translation, filler filtering, shutdown drain and real subtitle/Overlay output |
 | `test_translation.py` | OpenAI and both local gateways, Flusher, glossary/context snapshots, source history bounds/idempotency, request failure and readiness |
 | `test_glossary.py` | Unicode and longest non-overlapping matches, persistent index reuse and revision integrity |
 | `test_settings.py` | Validation, atomic commits/rollback, drafts, lazy UI/font loading, shared selectors, runtime validation and representative restart/quit paths |
 | `test_runtime.py` | Verified runtime installation, backend paths and port routing, authenticated bootstrap, recovery and llama readiness |
-| `test_startup_critical_path.py` | Lightweight imports, nonblocking startup diagnostics, failure reporting and lazy transcript file creation |
+| `test_startup_critical_path.py` | Lightweight imports, nonblocking startup diagnostics, failure reporting |
 | `test_overlay_layout_cache.py` | Cold/warm layout consistency, full/compact controls and invalidation on environment or file changes |
 | `test_monitor_bar.py` | Real glyph drawing/fallback, monitor and VAD values, text wrapping and visibility |
 | `test_asr_log_routing.py` | Separation of recognition output from native diagnostics |
@@ -76,7 +76,7 @@ Run on Windows with the actual native DLL (CPU-only and GPU-enabled releases), d
    verify primary/extra subtitles, context and a matched glossary term.
 4. Change the glossary and confirm; verify the updated term. Cancel a separate
    settings draft and verify that it does not become active.
-5. Stop while a segment is processing; confirm completed transcripts and a clean
+5. Stop while a segment is processing; confirm completed translations and a clean
    shutdown/relaunch. Confirm source_history.txt is never recreated; context is empty on the next launch.
 6. In Settings, switch the local translation model and Confirm; verify normal exit code 75 and automatic relaunch, then repeat by switching ASR and reselecting the existing translation model before Confirm. Reselecting only the existing translation model must not restart. Verify normal Quit also exits cleanly.
 7. Compare the two Overlay selector rows with the tray menus. Switch ASR and translation models from either UI, including local/API backend changes; verify committed selection, missing-model prompts/cancellation, language capability restrictions and full/compact mode. Hover long model names to see the full selection.
@@ -97,8 +97,7 @@ real DLL ABI compatibility, actual CPU/GPU inference or WASAPI device behavior.
   from the default.
 - Check the sorted T+ trace and duration summary on the main tab. Inspect
   GUI imports, Application font assignment, After translation client, Runtime
-  ASR configuration and Transcript preference when comparing cold and warm
-  launches. No transcript session files are created until there is data to save.
+  ASR configuration when comparing cold and warm launches.
   Loading
   llama.cpp must not count as ready until its private /health endpoint returns
   status=ok. A missing model or occupied port must produce a FAILED event and

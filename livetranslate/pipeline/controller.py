@@ -1,4 +1,4 @@
-"""Audio, ASR, serial translation and transcript orchestration."""
+"""Audio, ASR and serial translation orchestration."""
 
 from livetranslate.config.defaults import DEFAULT_SOURCE_LANGUAGE, API_MODEL_DEFAULTS, API_TIMEOUT, ASR_IGNORED_TEXTS
 
@@ -19,8 +19,6 @@ from livetranslate.audio.capture import AudioCapture
 from livetranslate.translation.history import normalize_source
 from livetranslate.translation.translator import Translator, RepetitionError, APITranslationError
 from livetranslate.translation.prompts import OPENAI_PROFILE, translation_prompts
-from livetranslate.storage.transcripts import TranscriptWriter
-from livetranslate.paths import TRANSCRIPT_DIR
 from livetranslate.ui.overlay import SubtitleOverlay
 from livetranslate.ui.subtitle_window import SubtitleWindow
 from livetranslate.ui.settings.panel import ControlPanel
@@ -69,7 +67,6 @@ class LiveTranslateApp:
         self._translation_lock = threading.Lock()
         self._translation_thread = None
 
-        self._transcript = TranscriptWriter(TRANSCRIPT_DIR)
 
         # Memory diagnostic state
         import psutil
@@ -123,7 +120,7 @@ class LiveTranslateApp:
             self._audio.set_mic_device(settings["mic_device"])
         gui_step("Runtime audio settings applied")
         if not previous or audio_changed or any(changed(key) for key in (
-                "asr_language", CRISPASR_SETTINGS, "save_asr_audio")):
+                "asr_language", CRISPASR_SETTINGS)):
             self._configure_crispasr(settings)
         gui_step("Runtime ASR configured")
         if changed("target_language"):
@@ -134,10 +131,7 @@ class LiveTranslateApp:
         if changed("timeout") and self._translator:
             self._translator.set_timeout(settings["timeout"])
         gui_step("Runtime translator settings applied")
-        if changed("auto_save_transcript"):
-            self._transcript.set_enabled(settings["auto_save_transcript"])
         self._runtime_settings = settings
-        gui_step("Runtime transcript preference applied")
 
     def _configure_crispasr(self, settings):
         asr_config = self._config["asr"]
@@ -146,13 +140,12 @@ class LiveTranslateApp:
                 raise ValueError("CrispASR requires audio.sample_rate to be 16000")
             local_settings = settings.get(CRISPASR_SETTINGS) or {}
             source_language = settings.get("asr_language", asr_config.get("language", DEFAULT_SOURCE_LANGUAGE))
-            save_asr_audio = settings.get("save_asr_audio") is True
-            config_key = (local_settings, source_language, save_asr_audio)
+            config_key = (local_settings, source_language)
             if self._asr is not None and self._asr_config_key == config_key:
                 native_settings = self._asr.settings
             else:
                 native_settings = ASRSettings.from_settings(
-                    local_settings, source_language, save_asr_audio=save_asr_audio,
+                    local_settings, source_language,
                 )
             with self._asr_lock:
                 previous = self._asr
@@ -328,10 +321,6 @@ class LiveTranslateApp:
             self._total_completion_tokens += ct
             cost = self._compute_cost()
             log.info(f"Translate ({tl_ms:.0f}ms): {translated}")
-            if translated:
-                self._transcript.write_translation(msg_id, translated)
-            else:
-                self._transcript.finalize_no_translation(msg_id)
             if self._overlay:
                 self._overlay.update_translation(msg_id, translated, tl_ms)
                 if diagnostics:
@@ -355,7 +344,6 @@ class LiveTranslateApp:
                 self._subwin.update_text(text, tl_dict)
         except RepetitionError:
             log.warning("Repetition loop detected, model may not support structured output well")
-            self._transcript.finalize_no_translation(msg_id)
             if self._overlay:
                 self._overlay.update_translation(
                     msg_id, f"[{t('error_repetition')}]", 0
@@ -368,7 +356,6 @@ class LiveTranslateApp:
                 log.warning(f"Translate error: {e}")
             else:
                 log.error(f"Translate error: {e}", exc_info=True)
-            self._transcript.finalize_no_translation(msg_id)
             if self._overlay:
                 self._overlay.update_translation(msg_id, f"[error: {e}]", 0)
 
@@ -435,7 +422,6 @@ class LiveTranslateApp:
 
         if source_lang == target_lang and not plamo:
             log.info(f"Same language ({source_lang}), no translation")
-            self._transcript.finalize_no_translation(msg_id)
             if self._overlay:
                 self._overlay.update_translation(msg_id, "", 0)
                 self._overlay.update_stats(self._asr_count, self._translate_count, self._total_prompt_tokens, self._total_completion_tokens, self._compute_cost())
@@ -456,7 +442,6 @@ class LiveTranslateApp:
                 self._translate_segment(*job)
             except Exception as e:
                 log.error(f"Translation job failed: {e}", exc_info=True)
-                self._transcript.finalize_no_translation(job[0])
                 if self._overlay:
                     self._overlay.update_translation(job[0], f"[error: {e}]", 0)
 
@@ -562,7 +547,6 @@ class LiveTranslateApp:
                 log.warning("Unable to clear managed source history: %s", error)
         if self._translator is not None:
             self._translator.close()
-        self._transcript.close()
         if self._mem_periodic_timer is not None:
             self._mem_periodic_timer.stop()
             self._mem_periodic_timer = None
@@ -595,9 +579,8 @@ class LiveTranslateApp:
 
         if self._overlay:
             self._overlay.add_message(msg_id, timestamp, original_text, source_lang, asr_ms)
-        self._transcript.write_original(msg_id, timestamp, original_text)
 
-        # Include same-language segments so transcript and subtitle completion
+        # Include same-language segments so subtitle completion
         # cannot overtake an earlier translation. Never wait for inference here.
         self._translation_queue.put_nowait((msg_id, original_text, source_lang, history_text))
 

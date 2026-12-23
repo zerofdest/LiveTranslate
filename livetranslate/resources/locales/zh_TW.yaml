@@ -32,7 +32,6 @@ window_control_panel: "LiveTranslate - 控制面板"
 tab_vad_asr: "VAD / ASR"
 tab_translation: "翻譯"
 tab_benchmark: "基準測試"
-tab_transcript: "轉錄稿"
 tab_style: "樣式"
 tab_subtitle: "字幕"
 
@@ -164,14 +163,7 @@ group_timeout: "翻譯 API 逾時"
 group_network: "網路設定"
 label_timeout: "翻譯 API 逾時"
 
-# Transcript tab
 mem_warning_msg: "LiveTranslate 的記憶體使用量已達 {rss} MB。"
-group_transcript: "轉錄記錄"
-label_auto_save_transcript: "自動儲存辨識結果至 transcripts/ 資料夾"
-auto_save_transcript_tooltip: "每次開始工作階段時建立原文、譯文和合併結果共 3 份檔案，並即時附加內容。檔案可記錄超過浮動視窗的 50 則上限。"
-label_save_asr_audio: "儲存 ASR 輸入音訊與日誌"
-save_asr_audio_tooltip: "每次辨識的輸入音訊與對應日誌會以 WAV 和 LOG 存到 data/asr_audio。"
-btn_open_transcripts: "開啟轉錄資料夾"
 # Dialogs
 window_setup: "LiveTranslate - 初始設定"
 setup_mode_hint: "請選擇 LiveTranslate 的初始設定方式。快速設定將自動下載 NVIDIA CUDA 或 Vulkan 執行環境與本機模型；Custom 將開啟設定介面。"

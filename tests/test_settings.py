@@ -254,7 +254,7 @@ def test_unopened_settings_use_latest_committed_values(qt, tmp_path, monkeypatch
         assert svc.get("active_model") == 1
 
         panel.show()
-        assert panel._tabs.count() == 7
+        assert panel._tabs.count() == 6
         assert panel._asr_lang.currentData() == "ja"
         assert panel._timeout_spin.value() == 47
         assert panel._subtitle_widget._click_through_check.isChecked()
@@ -337,7 +337,6 @@ def test_startup_constructs_only_committed_translator(qt, monkeypatch, local_mod
     factory = Mock(wraps=module.Translator)
     monkeypatch.setattr(controller, "Translator", factory)
     monkeypatch.setattr(controller, "AudioCapture", Mock())
-    monkeypatch.setattr(controller, "TranscriptWriter", Mock())
     monkeypatch.setattr(controller.LiveTranslateApp, "_configure_crispasr", Mock())
     app = controller.LiveTranslateApp(config)
     app.bind_settings(svc)
@@ -537,12 +536,9 @@ def test_periodic_asr_settings_preserve_both_modes_and_hide_timing_rows(transact
     local._max_speech.setValue(9)
     assert local._periodic_interval_ms.maximum() == 4480
     local._vad_min_silence_duration_ms.setValue(1100)
-    assert not panel._save_asr_audio_cb.isChecked()
-    panel._save_asr_audio_cb.setChecked(True)
     panel._confirm_settings()
 
     saved = startup_values(json.loads(path.read_text()))
-    assert saved["save_asr_audio"] is True
     settings = ASRSettings.from_settings(saved[CRISPASR_SETTINGS], "ja")
     assert settings.periodic_interval_ms == 1536
     assert settings.periodic_asr and (settings.max_speech, settings.min_silence_ms) == (9, 1100)
@@ -599,7 +595,6 @@ def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkey
     monkeypatch.setattr(capture, "list_input_devices", lambda: [])
     monkeypatch.setattr(capture, "list_output_devices", lambda: [])
     monkeypatch.setattr(controller, "AudioCapture", Mock())
-    monkeypatch.setattr(controller, "TranscriptWriter", Mock())
     monkeypatch.setattr(controller, "Translator", Mock())
     monkeypatch.setattr(controller.LiveTranslateApp, "_configure_crispasr", Mock())
     monkeypatch.setattr(controller.LiveTranslateApp, "start", Mock())
@@ -684,7 +679,7 @@ def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkey
         settings_action = menu_action("tray_show_panel")
         buttons["settings"].click()
         assert panel.isVisible() and settings_action.isChecked()
-        assert panel._tabs.count() == 7
+        assert panel._tabs.count() == 6
         assert panel._asr_lang.isEnabled() == (not haas)
         assert panel._asr_lang.currentData() == expected
         settings_action.trigger()
@@ -914,7 +909,6 @@ def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, chang
     monkeypatch.setattr(capture, "list_input_devices", lambda: [])
     monkeypatch.setattr(capture, "list_output_devices", lambda: [])
     monkeypatch.setattr(controller, "AudioCapture", Mock())
-    monkeypatch.setattr(controller, "TranscriptWriter", Mock())
     monkeypatch.setattr(controller, "Translator", Mock())
     monkeypatch.setattr(controller.LiveTranslateApp, "_configure_crispasr", Mock())
     monkeypatch.setattr(controller.LiveTranslateApp, "start", Mock())

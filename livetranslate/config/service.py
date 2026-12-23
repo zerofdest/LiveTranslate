@@ -20,7 +20,7 @@ log = logging.getLogger("LiveTranslate.Settings")
 
 _RUNTIME_KEYS = {
     "asr_language", CRISPASR_SETTINGS, "audio_device", "mic_device", "timeout",
-    "auto_save_transcript", "save_asr_audio", "style", "target_language",
+    "style", "target_language",
 }
 
 
@@ -71,6 +71,7 @@ class SettingsService(QObject):
         self._path = path
         self._glossary_path = glossary_path or GLOSSARY_INDEX_FILE
         self._settings = deepcopy(saved_settings if saved_settings is not None else (store._load_saved_settings(path) or {}))
+        store._strip_retired_settings(self._settings)
         self._persisted = deepcopy(self._settings)
         self._startup_ui_lang = get_lang()
         self._started = False
@@ -124,6 +125,7 @@ class SettingsService(QObject):
         return active_model_for(self._settings)
 
     def _normalize(self, proposed):
+        store._strip_retired_settings(proposed)
         if self._config is None:
             return
         models = proposed.get("models")
@@ -160,8 +162,6 @@ class SettingsService(QObject):
         local = proposed.get(LOCAL_BACKEND) or {}
         if "context_turns" in local and (type(local["context_turns"]) is not int or not 0 <= local["context_turns"] <= 20):
             raise ValueError("Invalid local context count")
-        if "save_asr_audio" in proposed and type(proposed["save_asr_audio"]) is not bool:
-            raise ValueError("Invalid save_asr_audio")
         subtitle = proposed.get("subtitle_mode") or {}
         for key in ("enabled", "click_through"):
             if key in subtitle and type(subtitle[key]) is not bool:

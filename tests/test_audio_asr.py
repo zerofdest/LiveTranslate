@@ -197,12 +197,12 @@ def worker(tmp_path, monkeypatch):
     active = []
 
     def start(probabilities, max_speech=5.0, min_speech_ms=0, *, periodic_asr=False,
-              asr=None, save_asr_audio=False, periodic_interval_ms=2048):
+              asr=None, periodic_interval_ms=2048):
         asr_path, vad_path = tmp_path / "speech.gguf", tmp_path / "vad.bin"
         asr_path.touch()
         vad_path.touch()
         cfg = ASRSettings(tmp_path, asr_path, vad_path, "cohere_v2", "ja", .6, .35, 32,
-                          max_speech, min_speech_ms, periodic_asr, save_asr_audio, periodic_interval_ms)
+                          max_speech, min_speech_ms, periodic_asr, periodic_interval_ms)
         lib = FakeLibrary(probabilities)
         if asr is not None:
             lib.asr = asr
@@ -252,14 +252,11 @@ def test_frames_and_workers_are_independent(worker):
         assert vad_ms == 96
 
 
-def test_max_speech_queues_while_previous_asr_is_running(worker, tmp_path, monkeypatch):
-    output = tmp_path / "asr_audio"
-    monkeypatch.setattr("livetranslate.storage.asr_audio.ASR_AUDIO_DIR", output)
+def test_max_speech_queues_while_previous_asr_is_running(worker):
     engine, lib, results, _, cfg = worker([.8] * 9 + [.1, .1], .128)
     engine.feed_audio(np.concatenate([frame(i) for i in range(4)]))
     assert lib.asr.started.wait(3)
     assert engine.vad_status == "SPEECH"
-    engine.update_runtime_settings(replace(cfg, save_asr_audio=True))
     engine.feed_audio(np.concatenate([frame(i) for i in range(4, 11)]))
     wait_until(lambda: engine.vad_status == "SILENCE")
     assert results.empty()
@@ -269,20 +266,10 @@ def test_max_speech_queues_while_previous_asr_is_running(worker, tmp_path, monke
     for segment, indices in zip(lib.asr.audio, [range(4), range(4, 8), range(8, 10)]):
         np.testing.assert_array_equal(segment, np.repeat(indices, N))
         assert results.get(timeout=1)[4] == len(indices) * 32
-    waves = sorted(output.glob("*.wav"))
-    assert len(waves) == 2
-    for wav, pcm in zip(waves, lib.asr.audio[1:], strict=True):
-        assert wav.read_bytes()[58:] == pcm.astype("<f4").tobytes()
-        assert len(wav.with_suffix(".log").read_text(encoding="utf-8").splitlines()) == 3
 
 
-def test_periodic_asr_keeps_pcm_prefix_when_native_text_drops_it(worker, caplog, tmp_path, monkeypatch):
-    import struct
+def test_periodic_asr_keeps_pcm_prefix_when_native_text_drops_it(worker, caplog):
     from unittest.mock import call
-    from livetranslate.asr.diagnostics import ASRLogFormatter
-
-    export_dir = tmp_path / "asr_audio"
-    monkeypatch.setattr("livetranslate.storage.asr_audio.ASR_AUDIO_DIR", export_dir)
 
     lib = Mock()
     lib.asr_open.return_value = 1
@@ -320,7 +307,7 @@ def test_periodic_asr_keeps_pcm_prefix_when_native_text_drops_it(worker, caplog,
     caplog.set_level("INFO", logger="LiveTranslate.ASR.CrispASR")
     probabilities = [.8] * 226 + [.1, .1]
     engine, _, results, _, _ = worker(probabilities, max_speech=7.168, periodic_asr=True,
-                                     asr=model, save_asr_audio=True, periodic_interval_ms=1024)
+                                     asr=model, periodic_interval_ms=1024)
     pcm = np.arange(len(probabilities) * N, dtype=np.float32)
     try:
         engine.feed_audio(pcm[:64*N])
@@ -365,18 +352,6 @@ def test_periodic_asr_keeps_pcm_prefix_when_native_text_drops_it(worker, caplog,
     assert "periodic: 2160–6144 ms" in records[4]
     assert "endpoint (max speech): 2160–7168 ms" in records[5]
     assert "endpoint (silence): 0–128 ms" in records[6] and "round start 7168 ms" in records[6]
-    waves = sorted(export_dir.glob("*.wav"))
-    assert len(waves) == len(list(export_dir.glob("*.log"))) == 7
-    formatter = ASRLogFormatter()
-    for wav, pcm, record in zip(waves, audio, reports, strict=True):
-        blob = wav.read_bytes()
-        assert blob[:4] == b"RIFF" and blob[8:12] == b"WAVE"
-        assert struct.unpack_from("<HHI", blob, 20) == (3, 1, 16000)
-        assert struct.unpack_from("<I", blob, 54)[0] == len(pcm) * 4
-        assert blob[58:] == pcm.astype("<f4").tobytes()
-        report = wav.with_suffix(".log").read_text(encoding="utf-8")
-        assert len(report.splitlines()) == 3
-        assert report == formatter.format(record) + "\n"
 
 
 def test_periodic_max_speech_ends_round_and_restarts_schedule():

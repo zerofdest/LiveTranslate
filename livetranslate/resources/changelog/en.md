@@ -1,5 +1,8 @@
 # Changelog
 
+## 2026-12-23
+- Removed automatic transcript persistence, ASR input WAV/log saving, and the Transcripts settings tab. Existing files and manual overlay export are unchanged.
+
 ## 2026-12-16
 - ASR remains commit-only. Removed incremental translation, the per-model output toggle, and partial subtitle UI; benchmark now ranks complete-response latency.
 

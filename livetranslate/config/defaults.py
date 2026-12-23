@@ -12,7 +12,7 @@ DEFAULT_UI_LANGUAGE = "en"
 DEFAULT_UI_FONT_FAMILY = "Segoe UI"
 DEFAULT_UI_FONT_SIZE = 9
 
-# ASR filler-only segments discarded before subtitles, transcripts and translation.
+# ASR filler-only segments discarded before subtitles and translation.
 ASR_IGNORED_TEXTS = frozenset({"あっ", "うん", "その", "えっ", "あの", "Okay", "Ha", 
                                "Ah", "Yeah", "Oh", "おい", "はい", "はっ", "はね"})
 
@@ -50,8 +50,6 @@ USER_DEFAULTS = {
     "mic_device": None,  # disabled
     "translation_backend": "llama_cpp_local",
     "timeout": API_TIMEOUT,
-    "auto_save_transcript": True,
-    "save_asr_audio": False,
 }
 API_MODEL_DEFAULTS = {
     "name": "",

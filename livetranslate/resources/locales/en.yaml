@@ -32,7 +32,6 @@ window_control_panel: "LiveTranslate - Control Panel"
 tab_vad_asr: "VAD / ASR"
 tab_translation: "Translation"
 tab_benchmark: "Benchmark"
-tab_transcript: "Transcripts"
 tab_style: "Style"
 tab_subtitle: "Subtitle"
 
@@ -164,14 +163,7 @@ group_timeout: "Translation API Timeout"
 group_network: "Network"
 label_timeout: "Translation API Timeout"
 
-# Transcript tab
 mem_warning_msg: "LiveTranslate memory usage reached {rss} MB."
-group_transcript: "Transcript persistence"
-label_auto_save_transcript: "Auto-save recognition output to transcripts/ folder"
-auto_save_transcript_tooltip: "Creates 3 files per session (original/translation/all), appended in real time. Not bounded by the 50-message overlay cap."
-label_save_asr_audio: "Save ASR input audio and logs"
-save_asr_audio_tooltip: "Saves each recognition input as a WAV with a matching log in data/asr_audio."
-btn_open_transcripts: "Open transcripts folder"
 # Dialogs
 window_setup: "LiveTranslate - Initial Setup"
 setup_mode_hint: "Choose how to configure LiveTranslate. Quick setup automatically downloads NVIDIA CUDA or Vulkan runtimes and local models. Custom opens Settings."

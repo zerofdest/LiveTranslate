@@ -1,7 +1,6 @@
 
 from livetranslate.config.defaults import USER_DEFAULTS, DEFAULT_SOURCE_LANGUAGE, API_MODEL_DEFAULTS
 import logging
-import os
 from copy import deepcopy
 
 from PyQt6.QtCore import QPoint, QSignalBlocker, QTimer, pyqtSignal
@@ -47,7 +46,6 @@ from livetranslate.translation.prompts import (OPENAI_PROFILE, PLAMO_PROFILE, HY
                         PROMPT_DEFAULTS, PROMPT_PRESETS)
 from livetranslate.ui.settings.translation_local import LocalTranslationSettings
 from livetranslate.config.service import SettingsService, active_model_for
-from livetranslate.paths import TRANSCRIPT_DIR
 
 log = logging.getLogger("LiveTranslate.Panel")
 
@@ -113,7 +111,6 @@ class ControlPanel(QWidget):
         tabs.addTab(make_scroll_area(self._create_style_tab(), horizontal=True), t("tab_style"))
         tabs.addTab(make_scroll_area(self._create_subtitle_tab(), horizontal=True), t("tab_subtitle"))
         tabs.addTab(self._create_benchmark_tab(), t("tab_benchmark"))
-        tabs.addTab(make_scroll_area(self._create_transcript_tab(), horizontal=True), t("tab_transcript"))
         tabs.addTab(self._create_changelog_tab(), t("tab_changelog"))
 
         return tabs
@@ -966,38 +963,6 @@ For plamo3, **only source with 3 history entries** is the recommended configurat
         layout.addWidget(browser)
         return widget
 
-    def _create_transcript_tab(self):
-        from PyQt6.QtWidgets import QCheckBox
-
-        widget = QWidget()
-        layout = QVBoxLayout(widget)
-        s = self._draft_settings
-
-        # Transcript auto-save group
-        ts_group = QGroupBox(t("group_transcript"))
-        ts_layout = QHBoxLayout(ts_group)
-        self._auto_save_transcript_cb = QCheckBox(t("label_auto_save_transcript"))
-        self._auto_save_transcript_cb.setToolTip(t("auto_save_transcript_tooltip"))
-        self._auto_save_transcript_cb.setChecked(s.get("auto_save_transcript", USER_DEFAULTS["auto_save_transcript"]))
-        ts_layout.addWidget(self._auto_save_transcript_cb, 1)
-        ts_open_btn = QPushButton(t("btn_open_transcripts"))
-        ts_open_btn.clicked.connect(self._open_transcripts_folder)
-        ts_layout.addWidget(ts_open_btn)
-        layout.addWidget(ts_group)
-
-        self._save_asr_audio_cb = QCheckBox(t("label_save_asr_audio"))
-        self._save_asr_audio_cb.setToolTip(t("save_asr_audio_tooltip"))
-        self._save_asr_audio_cb.setChecked(s.get("save_asr_audio", USER_DEFAULTS["save_asr_audio"]) is True)
-        layout.addWidget(self._save_asr_audio_cb)
-
-        layout.addStretch()
-        return widget
-
-    def _open_transcripts_folder(self):
-        ts_dir = TRANSCRIPT_DIR
-        ts_dir.mkdir(parents=True, exist_ok=True)
-        os.startfile(str(ts_dir))
-
     def _get_asr_lang_code(self) -> str:
         """Get the language code from the ASR language combo (stored as userData)."""
         return source_language_selection(self._asr_lang.currentData(), self._crispasr_local.selected_asr_model())
@@ -1290,11 +1255,6 @@ For plamo3, **only source with 3 history entries** is the recommended configurat
         else:
             self._draft_settings["mic_device"] = self._mic_device.currentText()
         self._draft_settings["timeout"] = self._timeout_spin.value()
-        if hasattr(self, "_auto_save_transcript_cb"):
-            self._draft_settings["auto_save_transcript"] = (
-                self._auto_save_transcript_cb.isChecked()
-            )
-            self._draft_settings["save_asr_audio"] = self._save_asr_audio_cb.isChecked()
         if hasattr(self, "_style_preset"):
             self._draft_settings["style"] = self._collect_style()
         self._draft_settings["translation_backend"] = self._translation_backend.currentData()
