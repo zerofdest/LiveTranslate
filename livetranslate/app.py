@@ -52,7 +52,6 @@ def setup_logging(asr_console=None):
     for noisy in (
         "httpcore",
         "httpx",
-        "openai",
     ):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 

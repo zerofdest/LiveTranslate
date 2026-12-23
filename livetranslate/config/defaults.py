@@ -40,7 +40,6 @@ STARTUP_CONFIG = {
 # Shared translation API defaults (seconds).
 API_TIMEOUT = 5
 API_CONNECT_TIMEOUT = 5.0
-API_MAX_RETRIES = 0
 
 
 # Settings stored in user_settings.json (missing keys use these values).

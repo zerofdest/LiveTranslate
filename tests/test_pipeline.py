@@ -20,6 +20,7 @@ def pipeline(monkeypatch):
     app._asr_queue = queue.Queue()
     app._translation_queue = queue.Queue()
     app._translation_lock = threading.Lock()
+    app._active_translator = None
     app._asr_lock = threading.RLock()
     app._asr_generation = 1
     app._accept_asr_results = True
@@ -171,6 +172,7 @@ def test_stop_drains_final_asr_translation_and_clears_history(pipeline, tmp_path
     assert app._translator.record_source.call_count == 31
     assert store.snapshot() == ()
     app._translator.clear_shared_history.assert_called_once()
+    app._translator.close.assert_called_once()
     assert app._asr_thread is None and app._translation_thread is None
     assert not app._accept_asr_results
 
@@ -241,3 +243,48 @@ def test_recognition_to_real_overlay_and_subtitle(pipeline, qt, tmp_path):
         overlay.close()
         subtitle.close()
         qt.processEvents()
+
+
+def test_model_switch_keeps_active_client_until_extra_languages_finish(pipeline):
+    from copy import deepcopy
+    from livetranslate.config.defaults import STARTUP_CONFIG
+
+    app = pipeline
+    app._config = deepcopy(STARTUP_CONFIG)
+    app._settings_service = None
+    old = Mock(last_usage=(0, 0))
+    old.translate.return_value = "primary"
+    old.with_target_language.return_value.translate.return_value = "extra"
+    app._translator = old
+    started, release = threading.Event(), threading.Event()
+
+    def translate(*_):
+        started.set()
+        assert release.wait(5)
+        old.close.assert_not_called()
+        return "primary"
+
+    old.translate.side_effect = translate
+    extra_close_counts = []
+    def extra_translate(*_):
+        extra_close_counts.append(old.close.call_count)
+        return "extra"
+    old.with_target_language.return_value.translate.side_effect = extra_translate
+
+    worker = threading.Thread(target=app._translate_segment, args=(1, "日本語", "ja"))
+    worker.start()
+    try:
+        assert started.wait(2)
+        app._on_model_changed({"name": "New", "model": "new",
+                               "api_base": "http://localhost/v1", "api_key": "none"})
+        old.close.assert_not_called()
+    finally:
+        release.set()
+        worker.join(5)
+    try:
+        assert not worker.is_alive()
+        assert extra_close_counts == [0, 0]
+        old.close.assert_called_once()
+        assert not app._translator._client.is_closed
+    finally:
+        app._translator.close()

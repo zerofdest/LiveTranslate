@@ -12,6 +12,7 @@ from urllib.request import urlopen
 from unittest.mock import Mock, patch
 
 import pytest
+import httpx
 
 from livetranslate.config.defaults import PLAMO_PROFILE, HYMT_PROFILE
 from livetranslate.config.snapshot import GatewaySettings
@@ -24,42 +25,91 @@ from livetranslate.translation.plamo import client, gateway, prompt as plamo
 
 
 def response(text, pt=12, ct=4):
-    return SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content=text), text=text)],
-        usage=SimpleNamespace(prompt_tokens=pt, completion_tokens=ct),
-    )
+    return {"choices": [{"message": {"content": text}}],
+            "usage": {"prompt_tokens": pt, "completion_tokens": ct}}
 
 
 def test_openai_translation_request_response_and_errors(monkeypatch):
-    api = Mock()
-    create = api.chat.completions.create
-    monkeypatch.setattr(tm, "make_openai_client", lambda *a, **k: api)
-    t = tm.Translator("https://api.deepseek.com/v1", "mock-key", "deepseek-v4-pro",
+    requests = []
+    replies = iter([
+        httpx.Response(200, json=response('{"t":"譯文"}')),
+        httpx.Response(200, json=response('{"t":"譯文"}')),
+        httpx.ReadTimeout("test failure"),
+        httpx.Response(429, json={"error": {"message": "rate limit"}}),
+        httpx.Response(200, text="<html>unexpected gateway</html>"),
+        httpx.Response(200, json={"choices": []}),
+        httpx.Response(200, json=response(None, ct=3)),
+        httpx.Response(200, json={"choices": [{"message": {"content": '{"t":"ok"}'}}]}),
+    ])
+
+    def handler(request):
+        requests.append(request)
+        reply = next(replies)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    # Exercise the actual HTTP client factory, path joining, headers and JSON protocol.
+    real_client = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kw: real_client(
+        **kw, transport=httpx.MockTransport(handler)))
+    monkeypatch.setenv("OPENAI_ORG_ID", "org-test")
+    monkeypatch.setenv("OPENAI_PROJECT_ID", "project-test")
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "X-Extra: value")
+    t = tm.Translator("https://api.deepseek.com/gateway/v1", "mock-key", "deepseek-v4-pro",
                       system_prompt="Translate {source_lang} into {target_lang}.",
                       target_language="zh-hant", json_response=True, thinking_style="auto",
+                      overrides={"seed": 1},
                       extra_body={"stream": True, "stream_options": {"include_usage": True}, "seed": 123})
-    t.set_context_turns(2)
-    create.return_value = response('{"t":"譯文"}')
-    assert t.translate("日本語", "ja") == "譯文"
-    create.assert_called_once()
-    args = create.call_args.kwargs
-    assert args["messages"] == [
-        {"role": "system", "content": 'Translate 日本語 into 繁體中文.\nRespond in JSON format: {"t": "translated text"}'},
-        {"role": "user", "content": "日本語"},
-    ]
-    assert args["stream"] is False
-    assert args["extra_body"] == {"thinking": {"type": "disabled"}, "seed": 123}
-    assert args["response_format"]["type"] == "json_schema"
-    assert t.last_usage == (12, 4)
-    assert t.source_history_snapshot() == ("日本語",)
-    assert t.translate("途中です", "ja", remember=False) == "譯文"
-    assert "日本語" in create.call_args.kwargs["messages"][-1]["content"]
-    assert t.source_history_snapshot() == ("日本語",)
-    create.side_effect = TimeoutError("test failure")
-    with pytest.raises(TimeoutError):
-        t.translate("failed", "ja")
-    assert create.call_count == 3
-    assert t.source_history_snapshot() == ("日本語",)
+    try:
+        t.set_context_turns(2)
+        assert t.translate("日本語", "ja") == "譯文"
+        req = requests[0]
+        assert str(req.url) == "https://api.deepseek.com/gateway/v1/chat/completions"
+        assert req.headers["Authorization"] == "Bearer mock-key"
+        assert req.headers["OpenAI-Organization"] == "org-test"
+        assert req.headers["OpenAI-Project"] == "project-test"
+        assert req.headers["X-Extra"] == "value"
+        args = json.loads(req.content)
+        assert args["messages"] == [
+            {"role": "system", "content": 'Translate 日本語 into 繁體中文.\nRespond in JSON format: {"t": "translated text"}'},
+            {"role": "user", "content": "日本語"},
+        ]
+        assert args["stream"] is False
+        assert args["thinking"] == {"type": "disabled"}
+        assert args["seed"] == 123
+        assert "extra_body" not in args and "stream_options" not in args
+        assert args["response_format"]["type"] == "json_schema"
+        assert t.last_usage == (12, 4)
+        assert t.source_history_snapshot() == ("日本語",)
+        client = t._client
+        t.set_timeout(19)
+        assert t._client is client
+        assert t.translate("途中です", "ja", remember=False) == "譯文"
+        assert requests[-1].extensions["timeout"]["read"] == 19
+        assert requests[-1].extensions["timeout"]["connect"] == 5
+        assert "日本語" in json.loads(requests[-1].content)["messages"][-1]["content"]
+        with pytest.raises(tm.APITranslationTimeout):
+            t.translate("failed", "ja")
+        with pytest.raises(tm.APITranslationStatusError, match="HTTP 429: rate limit") as error:
+            t.translate("failed", "ja")
+        assert error.value.status_code == 429
+        for _ in range(2):
+            with pytest.raises(tm.APITranslationResponseError):
+                t.translate("failed", "ja")
+        with pytest.raises(tm.ThinkingBudgetError):
+            t.translate("failed", "ja")
+        assert t.source_history_snapshot() == ("日本語",)
+        extra = t.with_target_language("en")
+        assert extra._client is client
+        assert extra.translate("日本語", "ja") == "ok"
+        assert extra.last_usage == (0, 0)
+        extra.close()
+        assert not client.is_closed
+        assert len(requests) == 8
+    finally:
+        t.close()
+    assert client.is_closed
 
 
 @contextmanager
@@ -319,7 +369,7 @@ def test_hymt_gateway_reads_shared_context_glossary_and_extra_targets(monkeypatc
         store.record(segment_id, text)
         return {"segment_id": segment_id}
     monkeypatch.setattr(tm, "managed_request", record)
-    monkeypatch.setattr(tm, "make_openai_client", Mock(side_effect=AssertionError("local client must not use SDK")))
+    monkeypatch.setattr(tm, "make_api_client", Mock(side_effect=AssertionError("local client must not construct HTTPX")))
     plamo_t = tm.Translator("http://localhost/translate", "", "plamo", prompt_profile=tm.PLAMO_PROFILE)
     plamo_t.set_context_turns(2)
     for number, text in enumerate(("too old", "unused", "previous"), 1):

@@ -333,7 +333,7 @@ def test_startup_constructs_only_committed_translator(qt, monkeypatch, local_mod
     svc = SettingsService(config, saved)
     svc.initialize_effective()
     client_factory = Mock()
-    monkeypatch.setattr(module, "make_openai_client", client_factory)
+    monkeypatch.setattr(module, "make_api_client", client_factory)
     factory = Mock(wraps=module.Translator)
     monkeypatch.setattr(controller, "Translator", factory)
     monkeypatch.setattr(controller, "AudioCapture", Mock())

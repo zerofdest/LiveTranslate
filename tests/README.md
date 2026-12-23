@@ -7,7 +7,7 @@ python -m pip install pytest
 python -m pytest -q
 ```
 
-The application dependencies are required (NumPy, PyYAML, httpx, OpenAI, psutil,
+The application dependencies are required (NumPy, PyYAML, httpx (with socks support for SOCKS proxies), psutil,
 PyQt6, and PyAudioWPatch on Windows). No GPU, model files, API keys, real
 audio device, or external server is required. Tests run real production code
 with deterministic substitutes only at external boundaries (native DLL,

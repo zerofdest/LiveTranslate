@@ -1,14 +1,15 @@
 from __future__ import annotations
 
-from livetranslate.config.defaults import STARTUP_CONFIG, DEFAULT_TARGET_LANGUAGE, DEFAULT_SOURCE_LANGUAGE, API_MODEL_DEFAULTS, API_TIMEOUT, API_CONNECT_TIMEOUT, API_MAX_RETRIES, DIRECT_TRANSLATOR_THINKING_STYLE
+from livetranslate.config.defaults import STARTUP_CONFIG, DEFAULT_TARGET_LANGUAGE, DEFAULT_SOURCE_LANGUAGE, API_MODEL_DEFAULTS, API_TIMEOUT, API_CONNECT_TIMEOUT, DIRECT_TRANSLATOR_THINKING_STYLE
 import json
 import logging
+import os
 import re
 
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from openai import OpenAI
+    import httpx
 
 from livetranslate.translation.plamo.client import request_google
 from livetranslate.translation.history import normalize_source
@@ -28,24 +29,115 @@ def _api_timeout(timeout):
     return httpx.Timeout(timeout, connect=API_CONNECT_TIMEOUT)
 
 
-def make_openai_client(
-    api_base: str, api_key: str, proxy: str = API_MODEL_DEFAULTS["proxy"], timeout=API_TIMEOUT, max_retries=API_MAX_RETRIES
-) -> OpenAI:
+def make_api_client(
+    api_base: str, api_key: str, proxy: str = API_MODEL_DEFAULTS["proxy"], timeout=API_TIMEOUT
+) -> httpx.Client:
+    """One reusable client; HTTPX transport does not retry by default."""
     import httpx
-    from openai import OpenAI
 
-    # openai 3.x rejects an empty key; keyless servers (Ollama, llama.cpp) accept any value
-    # SDK retries would multiply the timeout; a late subtitle is useless, the next sentence retries
-    kwargs = {"base_url": api_base, "api_key": api_key or STARTUP_CONFIG["translation"]["api_key"], "max_retries": max_retries}
-    if timeout is not None:
-        kwargs["timeout"] = _api_timeout(timeout)
-    if proxy == "system":
-        pass
-    elif proxy in ("none", "", None):
-        kwargs["http_client"] = httpx.Client(trust_env=False)
-    else:
-        kwargs["http_client"] = httpx.Client(proxy=proxy)
-    return OpenAI(**kwargs)
+    headers = httpx.Headers({
+        "Authorization": "Bearer " + (api_key or STARTUP_CONFIG["translation"]["api_key"]),
+        "Accept": "application/json",
+    })
+    for env, name in (("OPENAI_ORG_ID", "OpenAI-Organization"),
+                      ("OPENAI_PROJECT_ID", "OpenAI-Project")):
+        if (value := os.environ.get(env)):
+            headers[name] = value
+    for line in os.environ.get("OPENAI_CUSTOM_HEADERS", "").splitlines():
+        name, sep, value = line.partition(":")
+        if sep and name.strip():
+            headers[name.strip()] = value.strip()
+
+    kwargs = {
+        "base_url": api_base,
+        "headers": headers,
+        "timeout": _api_timeout(timeout),
+        "trust_env": proxy not in ("none", "", None),
+        "follow_redirects": proxy == "system",
+    }
+    if proxy not in ("system", "none", "", None):
+        kwargs["proxy"] = proxy
+    return httpx.Client(**kwargs)
+
+
+class APITranslationError(Exception):
+    """Expected failure of an OpenAI-compatible HTTP request or response."""
+
+
+class APITranslationTimeout(APITranslationError):
+    pass
+
+
+class APITranslationConnectionError(APITranslationError):
+    pass
+
+
+class APITranslationStatusError(APITranslationError):
+    def __init__(self, status_code, detail):
+        self.status_code = status_code
+        super().__init__(f"HTTP {status_code}: {detail}")
+
+
+class APITranslationResponseError(APITranslationError):
+    pass
+
+
+def request_chat_completion(client, payload, timeout):
+    """Send one complete JSON request, return (text, prompt tokens, completion tokens)."""
+    import httpx
+
+    try:
+        response = client.post("chat/completions", json=payload, timeout=_api_timeout(timeout))
+        response.raise_for_status()
+    except httpx.TimeoutException as exc:
+        raise APITranslationTimeout(f"Request timed out: {exc}") from exc
+    except httpx.HTTPStatusError as exc:
+        response = exc.response
+        detail = response.reason_phrase
+        try:
+            body = response.json()
+            error = body.get("error") if isinstance(body, dict) else None
+            if isinstance(error, dict):
+                error = error.get("message")
+            if isinstance(error, str) and error.strip():
+                detail = error.strip()
+            elif isinstance(body, dict) and isinstance(body.get("message"), str):
+                detail = body["message"]
+        except ValueError:
+            detail = response.text.strip() or detail
+        raise APITranslationStatusError(response.status_code, detail[:1200]) from exc
+    except httpx.RequestError as exc:
+        raise APITranslationConnectionError(f"Connection/request failed: {exc}") from exc
+
+    try:
+        data = response.json()
+        if not isinstance(data, dict):
+            raise ValueError("expected a JSON object")
+        choices = data.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            raise ValueError("missing or empty choices")
+        message = choices[0].get("message")
+        if not isinstance(message, dict):
+            raise ValueError("missing or invalid choices[0].message")
+        content = message.get("content")
+        if content is not None and not isinstance(content, str):
+            raise ValueError("invalid message.content")
+        usage = data.get("usage")
+        if usage is None:
+            usage = {}
+        if not isinstance(usage, dict):
+            raise ValueError("invalid usage")
+        counts = []
+        for key in ("prompt_tokens", "completion_tokens"):
+            value = usage.get(key)
+            if value is None:
+                value = 0
+            if type(value) is not int or value < 0:
+                raise ValueError(f"invalid usage.{key}")
+            counts.append(value)
+    except (ValueError, UnicodeError) as exc:
+        raise APITranslationResponseError(f"Invalid API response: {exc}") from exc
+    return (content or "").strip(), *counts
 
 
 def translation_extra_body(extra_body):
@@ -174,7 +266,8 @@ class Translator:
         shared_source_history=False,
     ):
         self._client = (None if prompt_profile in (PLAMO_PROFILE, HYMT_PROFILE) else
-                        make_openai_client(api_base, api_key, proxy, timeout=timeout))
+                        make_api_client(api_base, api_key, proxy, timeout=timeout))
+        self._owns_client = True
         self._timeout = timeout
         self._api_base = api_base or ""
         self._no_system_role = prompt_profile == OPENAI_PROFILE and no_system_role
@@ -225,11 +318,12 @@ class Translator:
         self._target_language = target_language
 
     def set_timeout(self, timeout: int):
-        if timeout == self._timeout:
-            return
         self._timeout = timeout
-        if self._client is not None:
-            self._client = self._client.copy(timeout=_api_timeout(timeout))
+
+    def close(self):
+        """Close the owning client after all primary/extra requests finish."""
+        if self._owns_client and self._client is not None:
+            self._client.close()
 
     def set_context_turns(self, n: int):
         self._context_turns = n
@@ -273,6 +367,7 @@ class Translator:
         """Create a new Translator with a different target language, sharing the same client."""
         t = Translator.__new__(Translator)
         t._client = self._client
+        t._owns_client = False
         t._timeout = self._timeout
         t._api_base = self._api_base
         t._no_system_role = self._no_system_role
@@ -360,8 +455,6 @@ class Translator:
         extra_body = thinking_disable_body(self._thinking_style)
         if self._extra_body:
             extra_body.update(self._extra_body)
-        if extra_body:
-            kwargs["extra_body"] = extra_body
         if self._json_response:
             kwargs["response_format"] = {
                 "type": "json_schema",
@@ -376,6 +469,7 @@ class Translator:
                     },
                 },
             }
+        kwargs.update(extra_body)
         return kwargs
 
     def translate(self, text: str, source_language: str = "en", *, remember=True):
@@ -409,6 +503,8 @@ class Translator:
         try:
             data = json.loads(raw)
             if isinstance(data, dict) and "t" in data:
+                if not isinstance(data["t"], str):
+                    raise APITranslationResponseError("Invalid JSON translation: t must be a string")
                 return data["t"]
         except (json.JSONDecodeError, TypeError):
             pass
@@ -440,13 +536,11 @@ class Translator:
 
     def _translate_sync(self, system_prompt, text, source_language=DEFAULT_SOURCE_LANGUAGE):
         kwargs = self._build_request_kwargs(system_prompt, text, source_language=source_language)
-        resp = self._client.chat.completions.create(**kwargs)
         self._last_prompt_tokens = 0
         self._last_completion_tokens = 0
-        if resp.usage:
-            self._last_prompt_tokens = resp.usage.prompt_tokens or 0
-            self._last_completion_tokens = resp.usage.completion_tokens or 0
-        result = (resp.choices[0].message.content or "").strip()
+        result, self._last_prompt_tokens, self._last_completion_tokens = request_chat_completion(
+            self._client, kwargs, self._timeout
+        )
         if self._json_response:
             result = self._extract_json_translation(result)
         self._warn_if_thinking_burned(result)

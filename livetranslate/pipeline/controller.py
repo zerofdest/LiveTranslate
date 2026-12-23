@@ -17,7 +17,7 @@ from livetranslate.ui.message_box import SilentMessageBox
 from livetranslate.asr.crispasr import ASRSettings, CrispASREngine, SAMPLE_RATE
 from livetranslate.audio.capture import AudioCapture
 from livetranslate.translation.history import normalize_source
-from livetranslate.translation.translator import Translator, RepetitionError
+from livetranslate.translation.translator import Translator, RepetitionError, APITranslationError
 from livetranslate.translation.prompts import OPENAI_PROFILE, translation_prompts
 from livetranslate.storage.transcripts import TranscriptWriter
 from livetranslate.paths import TRANSCRIPT_DIR
@@ -57,6 +57,7 @@ class LiveTranslateApp:
         # The initial SettingsService publication selects the committed model
         # before start(); do not construct an unused default API client.
         self._translator = None
+        self._active_translator = None
         self._overlay = None
         self._subwin = None
         self._panel = None
@@ -268,7 +269,11 @@ class LiveTranslateApp:
         translator.set_context_turns(context_turns)
         with self._translation_lock:
             self._target_language = selected
+            previous = self._translator
             self._translator = translator
+            close_previous = previous is not None and previous is not self._active_translator
+        if close_previous:
+            previous.close()
         mark("Translation client ready")
         self._input_price = model_config.get("input_price", API_MODEL_DEFAULTS["input_price"])
         self._output_price = model_config.get("output_price", API_MODEL_DEFAULTS["output_price"])
@@ -359,10 +364,7 @@ class LiveTranslateApp:
                     self._overlay.update_translation_diagnostics(msg_id, " ".join(
                         f"[error: {reason}]" for reason in translator.last_plamo_warnings))
         except Exception as e:
-            import openai
-            if isinstance(e, (openai.APIConnectionError, openai.APITimeoutError,
-                              openai.AuthenticationError, openai.APIStatusError,
-                              TimeoutError, ConnectionError)):
+            if isinstance(e, (APITranslationError, TimeoutError, ConnectionError)):
                 log.warning(f"Translate error: {e}")
             else:
                 log.error(f"Translate error: {e}", exc_info=True)
@@ -383,10 +385,7 @@ class LiveTranslateApp:
                 tl_dict[lang] = result
                 log.info(f"Extra translate [{lang}]: {result}")
             except Exception as e:
-                import openai
-                if isinstance(e, (openai.APIConnectionError, openai.APITimeoutError,
-                                  openai.AuthenticationError, openai.APIStatusError,
-                                  TimeoutError, ConnectionError)):
+                if isinstance(e, (APITranslationError, TimeoutError, ConnectionError)):
                     log.warning(f"Extra translate error: {e}")
                 else:
                     log.error(f"Extra translate error: {e}", exc_info=True)
@@ -401,25 +400,33 @@ class LiveTranslateApp:
         # Never hold this lock during IPC or inference.
         with self._translation_lock:
             translator = self._translator
+            self._active_translator = translator
             target_lang = self._target_language
             plamo = getattr(translator, "uses_plamo_gateway", False) is True
-        shared = getattr(translator, "uses_shared_source_history", False) is True
-        if shared:
-            text = normalize_source(text)
         try:
-            self._publish_translation(msg_id, text, source_lang, translator, target_lang,
-                                      plamo, remember=shared or history_text is None)
+            shared = getattr(translator, "uses_shared_source_history", False) is True
+            if shared:
+                text = normalize_source(text)
+            try:
+                self._publish_translation(msg_id, text, source_lang, translator, target_lang,
+                                          plamo, remember=shared or history_text is None)
+            finally:
+                # Primary and extra requests must see the same prior history.
+                # Append after both even if the translation failed or was skipped.
+                source = text if history_text is None else history_text
+                if shared and source:
+                    try:
+                        translator.record_source(source, msg_id)
+                    except (OSError, ValueError) as exc:
+                        log.warning("Unable to record source history for segment %s: %s", msg_id, exc)
+                elif history_text:
+                    translator.remember_source(history_text)
         finally:
-            # Primary and extra requests must see the same prior history.
-            # Append after both even if the translation failed or was skipped.
-            source = text if history_text is None else history_text
-            if shared and source:
-                try:
-                    translator.record_source(source, msg_id)
-                except (OSError, ValueError) as exc:
-                    log.warning("Unable to record source history for segment %s: %s", msg_id, exc)
-            elif history_text:
-                translator.remember_source(history_text)
+            with self._translation_lock:
+                self._active_translator = None
+                retired = translator is not self._translator
+            if retired:
+                translator.close()
 
     def _publish_translation(self, msg_id, text, source_lang, translator, target_lang, plamo, remember):
         extra_langs = set()
@@ -553,6 +560,8 @@ class LiveTranslateApp:
                 self._translator.clear_shared_history()
             except (OSError, ValueError) as error:
                 log.warning("Unable to clear managed source history: %s", error)
+        if self._translator is not None:
+            self._translator.close()
         self._transcript.close()
         if self._mem_periodic_timer is not None:
             self._mem_periodic_timer.stop()
