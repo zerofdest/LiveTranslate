@@ -612,7 +612,7 @@ class LiveTranslateApp:
                     self._start_crispasr_session()
                     continue
                 if item is None:
-                    continue  # Do not invent PCM or advance the VAD sample clock.
+                    continue  # Capture alone fills idle loopback gaps; never duplicate them here.
                 chunk, mic_rms = item
                 if len(chunk):
                     self._asr.feed_audio(chunk)

@@ -301,6 +301,10 @@ class AudioCapture:
     def _read_loop(self):
         """Synchronous read loop in a background thread."""
         last_device_check = time.monotonic()
+        # WASAPI loopback can stop delivering packets when nothing is playing.
+        # Give normal packet jitter one extra chunk before filling missing audio.
+        silence_deadline = last_device_check + 2 * self.chunk_duration
+        silence = np.zeros(round(self.sample_rate * self.chunk_duration), dtype=np.float32)
 
         while self._running:
             # Handle pending loopback restart request
@@ -309,6 +313,7 @@ class AudioCapture:
                 try:
                     self._restart_stream(advance_source_revision=False)
                     self.discard_pending_audio()
+                    silence_deadline = time.monotonic() + 2 * self.chunk_duration
                     log.info(f"Audio capture restarted on: {self._current_device_name}")
                 except Exception as e:
                     log.error(f"Restart after device change failed: {e}")
@@ -320,6 +325,7 @@ class AudioCapture:
                 self._mic_restart_event.clear()
                 self._close_mic_stream()
                 self._mic_buf = np.array([], dtype=np.float32)
+                silence_deadline = time.monotonic() + 2 * self.chunk_duration
                 if self._mic_device_name:
                     try:
                         self._open_mic_stream()
@@ -347,6 +353,7 @@ class AudioCapture:
                             )
                             log.info("Restarting audio capture for new device...")
                             self._restart_stream()
+                            silence_deadline = time.monotonic() + 2 * self.chunk_duration
                             log.info(
                                 f"Audio capture restarted on: {self._current_device_name}"
                             )
@@ -365,18 +372,46 @@ class AudioCapture:
                 native_chunk = int(self._native_rate * self.chunk_duration)
                 try:
                     data = None
+                    now = time.monotonic()
+                    fill_gap = False
                     with self._lock:
                         if not self._stream:
                             time.sleep(0.005)
+                            silence_deadline = time.monotonic() + 2 * self.chunk_duration
                             continue
-                        if self._stream.get_read_available() >= native_chunk:
+                        available = self._stream.get_read_available()
+                        if available >= native_chunk:
+                            # Prioritize real PCM, including buffered packets.
                             data = self._stream.read(
                                 native_chunk, exception_on_overflow=False
                             )
-                    if data is not None:
+                        elif now >= silence_deadline:
+                            # An open but idle loopback stream may supply no
+                            # packets at all. Preserve any short final packet
+                            # and fill only its missing tail with silence.
+                            fill_gap = True
+                            if available > 0:
+                                data = self._stream.read(
+                                    available, exception_on_overflow=False
+                                )
+                    if fill_gap:
+                        loopback_audio = silence.copy()
+                        if data:
+                            partial = self._resample_to_mono(
+                                data, self._native_channels, self._native_rate
+                            )
+                            count = min(len(partial), len(loopback_audio))
+                            loopback_audio[:count] = partial[:count]
+                        # Keep real-time cadence without a large catch-up burst
+                        # after a stalled thread or system suspend.
+                        silence_deadline = max(
+                            silence_deadline + self.chunk_duration, now
+                        )
+                    elif data is not None:
                         loopback_audio = self._resample_to_mono(
                             data, self._native_channels, self._native_rate
                         )
+                        silence_deadline = time.monotonic() + 2 * self.chunk_duration
                 except Exception as e:
                     if self._restart_event.is_set():
                         continue
@@ -384,6 +419,7 @@ class AudioCapture:
                     try:
                         time.sleep(0.5)
                         self._restart_stream()
+                        silence_deadline = time.monotonic() + 2 * self.chunk_duration
                         log.info("Stream restarted after read error")
                     except Exception as re:
                         log.error(f"Restart failed: {re}")

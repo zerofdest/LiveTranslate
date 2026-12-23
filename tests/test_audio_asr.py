@@ -45,6 +45,102 @@ def test_source_change_discards_queued_and_in_flight_audio(capture):
     assert capture.source_revision == 1
 
 
+
+def test_idle_loopback_keeps_periodic_vad_clock_running(capture):
+    """Real playback gaps must not compress several minutes into one VAD round."""
+    from types import SimpleNamespace
+
+    chunk = 0.032
+    resume_at = 17.048  # 15 s after a 2048 ms speech burst.
+    now = 0.0
+    first_frames = 64
+    # The loopback provides no packets (not even zeros) during the gap.
+    ready_times = [(i + 1) * chunk for i in range(first_frames)]
+    ready_times += [resume_at + (i + 1) * chunk for i in range(250)]
+    cursor = 0
+
+    def available():
+        return 1536 if cursor < len(ready_times) and now >= ready_times[cursor] else 0
+
+    def read(count, **kwargs):
+        nonlocal cursor
+        assert count == 1536 and available()
+        cursor += 1
+        return np.ones((count, 2), dtype=np.float32).tobytes()
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+        if now > resume_at + 8.2:
+            capture._running = False
+
+    capture._device_name = "Test loopback"
+    capture._stream.get_read_available.side_effect = available
+    capture._stream.read.side_effect = read
+    detector = VADEndpointDetector(.6, .35, 1000, 8, periodic_asr=True)
+    requests = []
+    actual_frames = 0
+
+    def consume(item):
+        nonlocal actual_frames
+        pcm, mic_rms = item
+        assert len(pcm) == N and mic_rms is None
+        voiced = bool(np.any(pcm))
+        actual_frames += voiced
+        if request := detector.process(pcm, .8 if voiced else .1):
+            requests.append((now, request))
+
+    capture.audio_queue = Mock()
+    capture.audio_queue.put_nowait.side_effect = consume
+    with patch.object(audio_capture, "time", SimpleNamespace(monotonic=lambda: now, sleep=sleep)):
+        capture._read_loop()
+
+    assert actual_frames == 314  # No real packet lost or replayed.
+    assert requests[0][1].reason == "periodic"
+    assert requests[0][1].end == 2048 * 16
+    first_end, first_request = requests[1]
+    assert first_request.reason == "silence"
+    assert 1.0 <= first_end - 2.048 < 1.15
+    assert first_request.end == (2048 + 33 * 32) * 16
+    second_round = requests[2][1].speech
+    assert second_round is not first_request.speech
+    assert second_round.origin / 16000 > 16.9
+    max_end, max_request = requests[-1]
+    assert max_request.reason == "max speech" and max_request.end == 8000 * 16
+    assert 7.9 <= max_end - resume_at < 8.15
+
+
+def test_idle_loopback_preserves_partial_packet_and_mixes_microphone(capture):
+    from types import SimpleNamespace
+
+    now = 0.0
+    capture._device_name = "Test loopback"
+    capture._stream.get_read_available.return_value = 768  # 16 ms at 48 kHz
+    capture._stream.read.return_value = np.ones((768, 2), dtype=np.float32).tobytes()
+    capture._mic_buf = np.full(N, .25, dtype=np.float32)
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+        if now > .1:
+            capture._running = False
+
+    def consume(item):
+        capture._running = False
+        pcm, rms = item
+        np.testing.assert_array_equal(pcm[:N // 2], np.full(N // 2, 1.25))
+        np.testing.assert_array_equal(pcm[N // 2:], np.full(N // 2, .25))
+        assert rms == .25
+
+    capture.audio_queue = Mock()
+    capture.audio_queue.put_nowait.side_effect = consume
+    with patch.object(audio_capture, "time", SimpleNamespace(monotonic=lambda: now, sleep=sleep)):
+        capture._read_loop()
+    capture.audio_queue.put_nowait.assert_called_once()
+    capture._stream.read.assert_called_once_with(768, exception_on_overflow=False)
+    assert .064 <= now < .075
+
+
 def frame(i):
     return np.full(N, i, dtype=np.float32)
 
