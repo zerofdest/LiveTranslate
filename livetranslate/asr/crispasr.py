@@ -102,10 +102,12 @@ class VADReading:
 
 @dataclass
 class _SpeechRound:
-    # The VAD worker appends frames. The ASR worker alone advances next_start.
+    # The VAD worker appends frames. The ASR worker alone advances next_start
+    # and drops committed whole frames from the front of the shared list.
     frames: list
     origin: int  # First PCM sample of this round on the capture clock.
-    next_start: int = 0
+    next_start: int = 0  # Published to VAD; relative to origin, not the buffer.
+    discarded_frames: int = 0
 
 
 @dataclass(frozen=True)
@@ -221,7 +223,14 @@ class VADEndpointDetector:
                 self.last_end_sample = max(self.last_end_sample, end_sample)
                 self.start_sample = self.pending_end_sample = None
                 self._clear_frames()
-        if self.in_speech and self.current_sample - self.start_sample >= self.max_speech_samples:
+        # A successful punctuation cut advances the start of the uncommitted
+        # ASR window. Reset only the Max speech clock to that sample; the VAD
+        # round, silence candidate and periodic schedule stay on their old clock.
+        # A result from a finished round cannot change this round's deadline.
+        max_start = self.start_sample
+        if self.periodic_asr and self._speech is not None:
+            max_start += self._speech.next_start
+        if self.in_speech and self.current_sample - max_start >= self.max_speech_samples:
             # Apply the same minimum to forced segments, including when
             # Max speech was configured below the minimum speech duration.
             if self.current_sample - self.start_sample >= self.min_speech_samples:
@@ -464,7 +473,8 @@ class _CaptureSession:
         start_sample = speech.next_start
         first_frame, offset = divmod(start_sample, FRAME_SAMPLES)
         last_frame = request.end // FRAME_SAMPLES
-        pcm = np.concatenate(speech.frames[first_frame:last_frame])[offset:]
+        pcm = np.concatenate(speech.frames[first_frame - speech.discarded_frames:
+                                           last_frame - speech.discarded_frames])[offset:]
         if len(pcm) != request.end - start_sample:
             raise RuntimeError("Periodic ASR PCM does not match its requested sample range")
 
@@ -487,8 +497,15 @@ class _CaptureSession:
             decision = "submit entire result to history" if text else "empty result"
         elif cut is not None:
             history_text, cut_samples = cut
-            speech.next_start = start_sample + cut_samples
-            next_ms = speech.next_start * 1000 / SAMPLE_RATE
+            next_start = start_sample + cut_samples
+            # A continuously speaking round can now outlive Max speech. Free
+            # committed whole frames, keeping the partial frame at the cut and
+            # every sample needed by queued requests. Only ASR removes frames.
+            discard = next_start // FRAME_SAMPLES
+            del speech.frames[:discard - speech.discarded_frames]
+            speech.discarded_frames = discard
+            speech.next_start = next_start
+            next_ms = next_start * 1000 / SAMPLE_RATE
             decision = f"next start {next_ms:.0f} ms, submit history prefix: {history_text}"
         else:
             decision = f"keep start at {start_sample * 1000 / SAMPLE_RATE:.0f} ms"

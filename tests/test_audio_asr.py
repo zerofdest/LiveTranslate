@@ -368,6 +368,54 @@ def test_periodic_max_speech_ends_round_and_restarts_schedule():
     assert requests[-1].speech.frames[0][0] == 250
 
 
+def test_periodic_punctuation_cuts_reset_only_max_speech_clock():
+    from livetranslate.asr.crispasr import _CaptureSession
+
+    detector = VADEndpointDetector(.6, .35, 1000, 8, periodic_asr=True,
+                                   periodic_interval_ms=1024)
+    session = _CaptureSession(Mock(), 7)
+    model = Mock()
+    pcm = np.arange(450 * N, dtype=np.float32)
+    requests = []
+    starts = []
+    cuts = {3072: 2160 * 16, 5120: 4320 * 16}
+
+    def transcribe(audio, *, find_sentence_cut=False):
+        end = requests[-1].end
+        start = starts[-1]
+        np.testing.assert_array_equal(audio, pcm[start:end])
+        if not find_sentence_cut:
+            return "最後です。"
+        if end // 16 in cuts:
+            return "前の文。次の文。", ("前の文。", cuts[end // 16] - start)
+        return "まだ続く。", None
+
+    model.transcribe.side_effect = transcribe
+    for i in range(450):
+        request = detector.process(pcm[i*N:(i+1)*N], .8)
+        if request is None:
+            continue
+        requests.append(request)
+        starts.append(request.speech.next_start)
+        session._run_periodic_asr(model, request, "ja")
+        if request.final:
+            break
+
+    # The original 8 s boundary is ignored. The latest cut (4.32 s)
+    # extends it to 12.32 s, without shifting the periodic schedule.
+    assert [(r.end // 16, r.reason) for r in requests] == [
+        (ms, "periodic") for ms in range(2048, 12320, 1024)
+    ] + [(12320, "max speech")]
+    assert starts[:5] == [0, 0, 2160 * 16, 2160 * 16, 4320 * 16]
+    assert starts[-1] == 4320 * 16
+    assert requests[-1].speech.origin == 0
+    assert not detector.in_speech
+    # Whole committed frames are released, but the partial cut frame remains.
+    speech = requests[-1].speech
+    assert speech.discarded_frames == (4320 * 16) // N
+    assert len(speech.frames) == requests[-1].end // N - speech.discarded_frames
+
+
 def test_periodic_custom_interval_on_frame_grid_and_live_update():
     detector = VADEndpointDetector(.6, .35, 1000, 8, periodic_asr=True, periodic_interval_ms=1024)
     times = []
