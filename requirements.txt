@@ -1,8 +1,7 @@
 # CrispASR client dependencies (no local ASR or VAD inference)
 numpy>=2.5.5
 PyYAML>=6.0.5
-httpx>=0.29.0
-openai>=2.54.0
+httpx[socks]>=0.29.0
 psutil>=7.2.2
 PyAudioWPatch>=0.2.12.9
 PyQt6>=6.12.2

@@ -164,11 +164,6 @@ group_timeout: "翻译 API 超时"
 group_network: "网络配置"
 label_timeout: "翻译 API 超时"
 
-# 基准测试标签页
-label_source: "源语言:"
-btn_test_all: "测试全部模型"
-testing: "测试中..."
-
 # 缓存标签页
 mem_warning_msg: "LiveTranslate 的内存使用量已达 {rss} MB。"
 group_transcript: "转录持久化"

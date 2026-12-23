@@ -164,11 +164,6 @@ group_timeout: "翻譯 API 逾時"
 group_network: "網路設定"
 label_timeout: "翻譯 API 逾時"
 
-# Benchmark tab
-label_source: "來源語言:"
-btn_test_all: "測試全部模型"
-testing: "測試中..."
-
 # Transcript tab
 mem_warning_msg: "LiveTranslate 的記憶體使用量已達 {rss} MB。"
 group_transcript: "轉錄記錄"

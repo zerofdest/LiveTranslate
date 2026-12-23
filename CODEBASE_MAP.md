@@ -41,7 +41,7 @@ All source paths below are relative to `livetranslate/`; test and startup paths 
 | Language codes, locale strings, translated labels | `i18n.py`, `resources/locales/` | `translation/plamo/prompt.py::normalize_language_code`, `ui/settings/panel.py` |
 | ASR input WAV and matching log | `asr/crispasr.py::_CaptureSession._save_audio`, `storage/asr_audio.py::save_asr_audio` | `ui/settings/panel.py::ControlPanel._create_transcript_tab`, `asr/diagnostics.py::ASRLogFormatter`, `paths.py::ASR_AUDIO_DIR` |
 | Transcripts, log files, export | `storage/transcripts.py::TranscriptWriter`, `ui/overlay.py::SubtitleOverlay.export_messages` | `storage/atomic.py::atomic_text`, `app.py::setup_logging`, `paths.py` |
-| Translation benchmark | `translation/benchmark.py::run_benchmark` | `ui/settings/panel.py::ControlPanel._run_benchmark`, `translation/translator.py` |
+| Translation benchmark reports (read-only Markdown) | `ui/settings/panel.py::ControlPanel._create_benchmark_tab` | GitHub `docs/benchmark` |
 
 ## Critical execution paths
 

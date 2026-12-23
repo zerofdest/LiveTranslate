@@ -164,11 +164,6 @@ group_timeout: "Translation API Timeout"
 group_network: "Network"
 label_timeout: "Translation API Timeout"
 
-# Benchmark tab
-label_source: "Source:"
-btn_test_all: "Test All Models"
-testing: "Testing..."
-
 # Transcript tab
 mem_warning_msg: "LiveTranslate memory usage reached {rss} MB."
 group_transcript: "Transcript persistence"

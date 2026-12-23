@@ -21,13 +21,13 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QSpinBox,
     QTabWidget,
+    QTextBrowser,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
 from livetranslate.ui.message_box import SilentMessageBox
-from livetranslate.translation.benchmark import run_benchmark
 from livetranslate.ui.dialogs import (
     ModelEditDialog,
     available_screen_height,
@@ -36,7 +36,7 @@ from livetranslate.ui.dialogs import (
 from livetranslate.asr.local_settings import ASR_MODELS, CRISPASR_SETTINGS
 from livetranslate.ui.settings.crispasr_local import CrispASRLocalSettings
 from livetranslate.i18n import (
-    t, SOURCE_LANGUAGES, TARGET_LANGUAGES, UI_LANGUAGES, get_lang,
+    t, SOURCE_LANGUAGES, UI_LANGUAGES, get_lang,
     source_language_selection, source_languages_for_model,
 )
 from livetranslate.ui.settings.subtitle import SubtitleSettingsWidget
@@ -44,7 +44,7 @@ from livetranslate.subtitles.defaults import DEFAULT_SUBTITLE_WIN_SETTINGS, _mer
 from livetranslate.translation.local.config import LOCAL_BACKEND
 from livetranslate.translation.local.catalog import MODEL_ASSETS, PLAMO_MODELS
 from livetranslate.translation.prompts import (OPENAI_PROFILE, PLAMO_PROFILE, HYMT_PROFILE,
-                        PROMPT_DEFAULTS, PROMPT_PRESETS, format_translation_prompt)
+                        PROMPT_DEFAULTS, PROMPT_PRESETS)
 from livetranslate.ui.settings.translation_local import LocalTranslationSettings
 from livetranslate.config.service import SettingsService, active_model_for
 from livetranslate.paths import TRANSCRIPT_DIR
@@ -55,7 +55,6 @@ log = logging.getLogger("LiveTranslate.Panel")
 class ControlPanel(QWidget):
     """Settings and monitoring panel."""
 
-    _bench_result = pyqtSignal(str)
     setup_confirmed = pyqtSignal()
 
     def __init__(self, config, saved_settings=None, *, settings_service=None, first_run=False):
@@ -89,7 +88,6 @@ class ControlPanel(QWidget):
         self._geometry_timer.timeout.connect(self._save_window_geometry)
         self.settings_service.committed.connect(self._on_service_commit)
         self.settings_service.glossary_warning.connect(self._show_glossary_warning)
-        self._bench_result.connect(self._on_bench_result)
 
     def _initialize_controls(self):
         self._draft_settings = self.settings_service.create_draft()
@@ -917,43 +915,50 @@ class ControlPanel(QWidget):
     # ── Benchmark Tab ──
 
     def _create_benchmark_tab(self):
-        widget = QWidget()
-        layout = QVBoxLayout(widget)
+        browser = QTextBrowser()
+        browser.setOpenExternalLinks(True)
+        browser.setMarkdown("""[https://github.com/zerofdest/LiveTranslate/tree/CrispASR/docs/benchmark](https://github.com/zerofdest/LiveTranslate/tree/CrispASR/docs/benchmark)
 
-        ctrl_row = QHBoxLayout()
-        ctrl_row.addWidget(QLabel(t("label_source")))
-        self._bench_lang = QComboBox()
-        self._bench_lang.addItems(["ja", "en", "zh", "ko", "fr", "de"])
-        self._bench_lang.setCurrentIndex(0)
-        ctrl_row.addWidget(self._bench_lang)
-        ctrl_row.addWidget(QLabel(t("target_label")))
-        self._bench_target = QComboBox()
-        self._bench_target.addItems([code for code, _ in TARGET_LANGUAGES])
-        ctrl_row.addWidget(self._bench_target)
-        ctrl_row.addStretch()
-        self._bench_btn = QPushButton(t("btn_test_all"))
-        self._bench_btn.clicked.connect(self._run_benchmark)
-        ctrl_row.addWidget(self._bench_btn)
-        layout.addLayout(ctrl_row)
+```text
+├── history_context
+├── hy_mt3_plamo_vs.en.md
+├── hy_mt3_plamo_vs.ja.md
+├── hy_mt3_plamo_vs.zh.md
+├── hy_mt3_plamo_vs.zh-TW.md
+├── plamo_history_strategies.en.md
+├── plamo_history_strategies.ja.md
+├── plamo_history_strategies.zh.md
+├── plamo_history_strategies.zh-TW.md
+├── plamo_history_values.en.md
+├── plamo_history_values.ja.md
+├── plamo_history_values.zh.md
+├── plamo_history_values.zh-TW.md
+└── README.md
+```
 
-        self._bench_output = QTextEdit()
-        self._bench_output.setReadOnly(True)
-        self._bench_output.setFont(QFont("Consolas", 9))
-        self._bench_output.setStyleSheet(
-            "background: #1e1e2e; color: #cdd6f4; border: 1px solid #444;"
-        )
-        layout.addWidget(self._bench_output)
+A total of three tests are included:
 
-        return widget
+- `hy_mt3_plamo_vs` compares the translation quality of hy_mt3 (1.8B) and plamo3 (2B).
+- `plamo_history_strategies` compares three history context formats for plamo3.
+- `plamo_history_values` compares translation quality using four different history context sizes: 0, 3, 6, and 8.
 
-    # ── Cache Tab ──
+Each test includes reports in four languages: zh, zh-TW, en, and ja.
+
+See the corresponding Markdown files for testing methodology and details.
+
+The results show that hy_mt3 (1.8B) produces significantly more anomalous outputs and translation errors.
+
+For plamo3, **only source with 3 history entries** is the recommended configuration.
+""")
+        return browser
+
+    # ── Changelog Tab ──
 
     def _create_changelog_tab(self):
         from livetranslate.ui.dialogs import _load_latest_changelog
         widget = QWidget()
         layout = QVBoxLayout(widget)
         _, html = _load_latest_changelog()
-        from PyQt6.QtWidgets import QTextBrowser
         browser = QTextBrowser()
         browser.setOpenExternalLinks(True)
         browser.setHtml(html)
@@ -1064,37 +1069,6 @@ class ControlPanel(QWidget):
         if 0 <= row < len(models):
             self._model_list.setCurrentRow(row)
             self._edit_model()
-
-    def _run_benchmark(self):
-        models = self._draft_settings.get("models", [])
-        if not models:
-            return
-
-        source_lang = self._bench_lang.currentText()
-        target_lang = self._bench_target.currentText()
-        timeout_s = self._draft_settings.get("timeout", USER_DEFAULTS["timeout"])
-
-        self._bench_btn.setEnabled(False)
-        self._bench_btn.setText(t("testing"))
-        self._bench_output.clear()
-
-        prompt = self._draft_settings["translation_prompts"][OPENAI_PROFILE]
-        try:
-            prompt = format_translation_prompt(prompt, source_lang, target_lang)
-        except (KeyError, IndexError, ValueError) as e:
-            log.warning(f"Bad benchmark prompt template, falling back to profile default: {e}")
-            prompt = format_translation_prompt(PROMPT_DEFAULTS[OPENAI_PROFILE], source_lang, target_lang)
-
-        run_benchmark(
-            models, source_lang, target_lang, timeout_s, prompt, self._bench_result.emit
-        )
-
-    def _on_bench_result(self, text: str):
-        if text == "__DONE__":
-            self._bench_btn.setEnabled(True)
-            self._bench_btn.setText(t("btn_test_all"))
-        else:
-            self._bench_output.append(text)
 
     # ── Shared logic ──
 
