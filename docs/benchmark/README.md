@@ -33,6 +33,7 @@ For plamo3, **only source with 3 history entries** is the recommended configurat
 <|plamo:tag|>dataset<|plamo:msg|>translation
 <|plamo:tag|>context<|plamo:msg|>
 {history}
+<|plamo:tag|>glossary<|plamo:index|><|plamo:item|>
 <|plamo:tag|>input<|plamo:key|>lang<|plamo:val|><|plamo:msg|>{text}
 <|plamo:tag|>output<|plamo:key|>lang<|plamo:val|><|plamo:msg|>
 ```
