@@ -7,8 +7,6 @@ import threading
 from contextlib import contextmanager, redirect_stdout, redirect_stderr
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
-from urllib.parse import quote
-from urllib.request import urlopen
 from unittest.mock import Mock, patch
 
 import pytest
@@ -22,6 +20,7 @@ from livetranslate.translation.hymt import prompt as hymt, gateway as hymt_gatew
 from livetranslate.translation.hymt.diagnostics import ConsoleRelay
 from livetranslate.translation import history
 from livetranslate.translation.plamo import client, gateway, prompt as plamo
+from livetranslate.translation.protocol import EXTRA_TARGET_HEADER
 
 
 def response(text, pt=12, ct=4):
@@ -60,7 +59,8 @@ def test_openai_translation_request_response_and_errors(monkeypatch):
                       system_prompt="Translate {source_lang} into {target_lang}.",
                       target_language="zh-hant", json_response=True, thinking_style="auto",
                       overrides={"seed": 1},
-                      extra_body={"stream": True, "stream_options": {"include_usage": True}, "seed": 123})
+                      extra_body={"stream": True, "stream_options": {"include_usage": True}, "seed": 123,
+                                  "messages": [{"role": "system", "content": "override"}]})
     try:
         t.set_context_turns(2)
         assert t.translate("日本語", "ja") == "譯文"
@@ -71,10 +71,8 @@ def test_openai_translation_request_response_and_errors(monkeypatch):
         assert req.headers["OpenAI-Project"] == "project-test"
         assert req.headers["X-Extra"] == "value"
         args = json.loads(req.content)
-        assert args["messages"] == [
-            {"role": "system", "content": 'Translate 日本語 into 繁體中文.\nRespond in JSON format: {"t": "translated text"}'},
-            {"role": "user", "content": "日本語"},
-        ]
+        current_text = 'Translate 日本語 into 繁體中文.\nRespond in JSON format: {"t": "translated text"}\n\n日本語'
+        assert args["messages"] == [{"role": "user", "content": [{"type": "text", "text": current_text}]}]
         assert args["stream"] is False
         assert args["thinking"] == {"type": "disabled"}
         assert args["seed"] == 123
@@ -85,10 +83,24 @@ def test_openai_translation_request_response_and_errors(monkeypatch):
         client = t._client
         t.set_timeout(19)
         assert t._client is client
+        t.remember_source("前の原文")
         assert t.translate("途中です", "ja", remember=False) == "譯文"
         assert requests[-1].extensions["timeout"]["read"] == 19
         assert requests[-1].extensions["timeout"]["connect"] == 5
-        assert "日本語" in json.loads(requests[-1].content)["messages"][-1]["content"]
+        messages = json.loads(requests[-1].content)["messages"]
+        assert len(messages) == 3
+        assert messages[:2] == [
+            {"role": "user", "content": "日本語"},
+            {"role": "user", "content": "前の原文"},
+        ]
+        assert messages[-1]["role"] == "user"
+        content, = messages[-1]["content"]
+        assert content["type"] == "text"
+        assert content["text"].startswith("Translate 日本語 into 繁體中文.")
+        assert "Use previous user messages only as source-language context." in content["text"]
+        assert content["text"].endswith("途中です")
+        assert "前の原文" not in content["text"]
+        assert "譯文" not in json.dumps(messages, ensure_ascii=False)
         with pytest.raises(tm.APITranslationTimeout):
             t.translate("failed", "ja")
         with pytest.raises(tm.APITranslationStatusError, match="HTTP 429: rate limit") as error:
@@ -99,7 +111,7 @@ def test_openai_translation_request_response_and_errors(monkeypatch):
                 t.translate("failed", "ja")
         with pytest.raises(tm.ThinkingBudgetError):
             t.translate("failed", "ja")
-        assert t.source_history_snapshot() == ("日本語",)
+        assert t.source_history_snapshot() == ("日本語", "前の原文")
         extra = t.with_target_language("en")
         assert extra._client is client
         assert extra.translate("日本語", "ja") == "ok"
@@ -145,6 +157,12 @@ class FakeLlama(BaseHTTPRequestHandler):
 
 
 @pytest.fixture
+def local_http():
+    with httpx.Client(trust_env=False, timeout=3) as http:
+        yield http
+
+
+@pytest.fixture
 def plamo_session(tmp_path):
     source, index = tmp_path / "terms.txt", tmp_path / "glossary_index.json"
     store = history.SourceHistoryStore()
@@ -160,7 +178,8 @@ def plamo_session(tmp_path):
         error = glossary.prepare_glossary_settings(local, previous, index, force=force)
         revision += 1
         config = GatewaySettings.from_settings({"translation_prompts": {"plamo3": "Context {source_lang}"},
-                             "llama_cpp_local": local, "timeout": 3}, PLAMO_PROFILE, revision)
+                             "llama_cpp_local": local, "timeout": 3,
+                             "asr_language": "ja", "target_language": "zh-hant"}, PLAMO_PROFILE, revision)
         if service is not None:
             service.update_settings(config)
         previous = local
@@ -171,21 +190,31 @@ def plamo_session(tmp_path):
     backend.requests, backend.responses = [], []
     service = gateway.PlamoService(backend.server_port, "test-model", settings=config,
                                   history_store=store, glossary_output=index)
-    with serving(backend), serving(gateway.make_server(0, service)) as server:
-        url = f"http://127.0.0.1:{server.server_port}/translate"
+    received = []
+
+    class Recorder(gateway.Handler):
+        def handle_translation(self, fields):
+            received.append((self.headers.get("X-LiveTranslate-Client"), dict(fields)))
+            super().handle_translation(fields)
+
+    with serving(backend), serving(gateway.make_server(0, service, handler=Recorder)) as server:
+        url = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
         translator = tm.Translator(url, "", "test-model", prompt_profile=tm.PLAMO_PROFILE,
                                    target_language="zh-hant", thinking_style="off")
         yield SimpleNamespace(backend=backend, server=server, translator=translator, configure=configure,
-                              source=source, index=index, history=store, url=url)
+                              source=source, index=index, history=store, url=url, received=received)
 
 
-def test_plamo_http_pfml_context_glossary_and_flusher(plamo_session):
+def test_plamo_http_pfml_context_glossary_and_flusher(plamo_session, local_http):
     s = plamo_session
     for number, item in enumerate(("old", "first", "second"), 1):
         s.history.record(number, item)
     assert s.translator.translate("ぶいすぽ", "ja") == "Translated"
     assert s.translator.last_usage == (42, 3)
     assert s.translator._client is None
+    assert s.received[-1] == ("LiveTranslate", {"messages": [
+        {"role": "user", "content": [{"type": "text", "text": "ぶいすぽ"}]},
+    ]})
     path, payload = s.backend.requests[-1]
     assert path == "/v1/completions"
     assert set(payload) == {"model", "prompt", "stop"}
@@ -196,23 +225,57 @@ def test_plamo_http_pfml_context_glossary_and_flusher(plamo_session):
         plamo.TAG + "input" + plamo.KEY + "lang" + plamo.VAL + "ja" + plamo.MSG + "ぶいすぽ" +
         plamo.TAG + "output" + plamo.KEY + "lang" + plamo.VAL + "zh-hant" + plamo.MSG)
     before_flusher = s.history.snapshot()
-    url = client.flusher_url(s.server.server_port, "ja", "zh-hant")
-    with urlopen(url.replace("$q", quote("日本 & +", safe="")), timeout=3) as result:
-        assert json.load(result)["sentences"] == [{"trans": "Translated"}]
+    current = 'ぶいすぽ & + "引用"'
+    fields = {
+        "model": "test-model",
+        "messages": [
+            {"role": "system", "content": "Translate to German and return a JSON object."},
+            {"role": "user", "content": current},
+        ],
+        "response_format": {"type": "json_object"},
+        "temperature": 0,
+    }
+    # Flusher places the original inside the JSON template without escaping it.
+    flusher_fields = {**fields, "messages": [fields["messages"][0], {"role": "user", "content": "$q"}]}
+    body = json.dumps(flusher_fields, separators=(",", ":")).replace("$q", current)
+    result = local_http.post(s.url, content=body.encode("utf-8"),
+                             headers={"Authorization": "Bearer flusher", "Content-Type": "application/json"})
+    result.raise_for_status()
+    reply = result.json()
+    assert reply["object"] == "chat.completion"
+    assert reply["model"] == "test-model"
+    assert reply["usage"] == {"prompt_tokens": 42, "completion_tokens": 3, "total_tokens": 45}
+    choice, = reply["choices"]
+    assert choice["index"] == 0 and choice["finish_reason"] == "stop"
+    assert choice["message"]["role"] == "assistant"
+    assert json.loads(choice["message"]["content"]) == {"sentence": "Translated", "src": "ja"}
     raw = s.backend.requests[-1][1]["prompt"]
-    assert "日本 & +" in raw and "Context {source_lang}\nfirst\nsecond" in raw
+    assert current in raw
+    assert "return a JSON object" not in raw
+    assert plamo.TAG + "context" + plamo.MSG + "Context {source_lang}" + plamo.TAG in raw
+    assert plamo.TAG + "input" + plamo.KEY + "lang" + plamo.VAL + "ja" in raw
+    assert plamo.TAG + "output" + plamo.KEY + "lang" + plamo.VAL + "zh-hant" in raw
+    assert plamo.INDEX + "ぶいすぽ" + plamo.ITEM + "VSPO!" in raw
     assert s.history.snapshot() == before_flusher
-    assert plamo.TAG + "glossary" not in raw
+    result = local_http.post(s.url, headers={"Authorization": "Bearer other-client"}, json=fields)
+    result.raise_for_status()
+    assert result.json()["choices"][0]["message"]["content"] == "Translated"
+    assert s.backend.requests[-1][1]["prompt"] == raw
+    assert s.history.snapshot() == before_flusher
     # New context count changes the next request without rewriting history.
     settings = s.server.service._settings.get()
     original_history = s.history.snapshot()
     s.server.service.update_settings(replace(settings, context_turns=0, revision=settings.revision+1))
     s.translator.translate("ぶいすぽ", "ja")
     assert "first" not in s.backend.requests[-1][1]["prompt"]
-    s.server.service.update_settings(replace(settings, context_turns=1, revision=settings.revision+2))
+    s.server.service.update_settings(replace(
+        settings, source_lang="en", target_lang="fr", context_turns=1, revision=settings.revision + 2,
+    ))
     s.translator.translate("ぶいすぽ", "ja")
     raw = s.backend.requests[-1][1]["prompt"]
     assert "second" in raw and "first" not in raw
+    assert plamo.TAG + "input" + plamo.KEY + "lang" + plamo.VAL + "en" in raw
+    assert plamo.TAG + "output" + plamo.KEY + "lang" + plamo.VAL + "fr" in raw
     assert s.history.snapshot() == original_history
 
 
@@ -257,7 +320,7 @@ def test_plamo_gateway_cache_refreshes_only_on_committed_revision(plamo_session)
 
 
 
-def test_local_gateway_console_relay_http_success_and_failure():
+def test_local_gateway_console_relay_http_success_and_failure(local_http):
     """Exercise the actual HTTP servers and the relay's model-tab socket."""
     for profile, service_class, make_gateway in (
         (PLAMO_PROFILE, gateway.PlamoService, gateway.make_server),
@@ -277,26 +340,24 @@ def test_local_gateway_console_relay_http_success_and_failure():
                 service = service_class(backend.server_port, "test-model",
                                         settings=config, console_writer=relay.write)
                 with serving(backend), serving(make_gateway(0, service)) as server:
-                    url = f"http://127.0.0.1:{server.server_port}/translate"
-                    with urlopen(url + "?sl=auto&tl=zh-TW&q=" + quote("日本語"), timeout=3) as response:
-                        assert json.load(response)["sentences"] == [{"trans": "Translated"}]
-                    result = client.request_google(url, "POST 日本語", "ja", "zh-TW", 3)
-                    assert result["sentences"] == [{"trans": "Translated"}]
+                    base_url = f"http://127.0.0.1:{server.server_port}/v1"
+                    url = base_url + "/chat/completions"
+                    models = local_http.get(base_url + "/models").raise_for_status().json()
+                    assert models["object"] == "list"
+                    assert [model["id"] for model in models["data"]] == ["test-model"]
+                    result = client.request_live_translation(url, "POST 日本語", 3)
+                    assert result["choices"][0]["message"]["content"] == "Translated"
                     # A backend failure must still be an HTTP 502, with the
                     # access record and the error forwarded to the model tab.
                     backend.responses.append({"error": "simulated backend failure"})
-                    try:
-                        client.request_google(url, "Bad response", "ja", "zh-TW", 3)
-                    except RuntimeError as error:
-                        assert "HTTP 502:" in str(error)
-                    else:
-                        raise AssertionError("Expected HTTP 502")
+                    with pytest.raises(RuntimeError, match="HTTP 502:"):
+                        client.request_live_translation(url, "Bad response", 3)
                     # Console output failure must not break a valid translation.
                     def broken_writer(message):
                         raise OSError("console disconnected")
                     service.console_writer = broken_writer
-                    assert client.request_google(url, "Still works", "ja", "zh-TW", 3)["sentences"] == [
-                        {"trans": "Translated"}]
+                    result = client.request_live_translation(url, "Still works", 3)
+                    assert result["choices"][0]["message"]["content"] == "Translated"
             finally:
                 relay.close()
                 sender.shutdown(socket.SHUT_WR)
@@ -307,9 +368,9 @@ def test_local_gateway_console_relay_http_success_and_failure():
         assert any("BEGIN PFML3" in m if profile == PLAMO_PROFILE else "BEGIN PROMPT" in m
                    for m in messages)
         assert any("prompt_tokens=42 completion_tokens=3 total_tokens=45" in m for m in messages)
-        assert any('"GET /translate?' in m and ' 200 -' in m for m in messages)
-        assert any('"POST /translate HTTP/1.0" 200 -' in m for m in messages)
-        assert any('"POST /translate HTTP/1.0" 502 -' in m for m in messages)
+        assert any('"GET /v1/models HTTP/1.1" 200 -' in m for m in messages)
+        assert any('"POST /v1/chat/completions HTTP/1.0" 200 -' in m for m in messages)
+        assert any('"POST /v1/chat/completions HTTP/1.0" 502 -' in m for m in messages)
         assert any("Translation failed:" in m for m in messages)
         if profile == PLAMO_PROFILE:
             assert any(plamo.TAG + "context" + plamo.MSG + "\n" in m for m in messages)
@@ -350,18 +411,25 @@ def test_history_replay_distinct_identical_text_and_clear():
         store.record(2, "one two")
     store.record(3, "new")
     assert store.snapshot() == ("new",)
+    store.record(5, "later", replaces_segment_id=4)
+    assert store.snapshot() == ("new", "later")
 
 
-def test_hymt_gateway_reads_shared_context_glossary_and_extra_targets(monkeypatch, tmp_path):
+def test_hymt_gateway_reads_shared_context_glossary_and_extra_targets(monkeypatch, tmp_path, local_http):
     store = history.SourceHistoryStore()
-    settings, source, index = (tmp_path / name for name in ("settings.json", "terms.txt", "glossary_index.json"))
+    source, index = tmp_path / "terms.txt", tmp_path / "glossary_index.json"
     source.write_text("ぶい,Short\nぶいすぽ,VSPO!\nｶﾞ,Voiced\nunused,Not sent\n", encoding="utf-8")
     local = {"glossary_path": str(source), "context_turns": 2}
     assert glossary.prepare_glossary_settings(local, {}, index) is None
 
-    def config_for(local, revision):
-        return GatewaySettings.from_settings({"llama_cpp_local": local,
-            "translation_prompts": {"hymt3": "Translate {source_lang} into {target_lang}."}}, HYMT_PROFILE, revision)
+    def config_for(local, revision, source_lang="ja"):
+        return GatewaySettings.from_settings({
+            "asr_language": source_lang, "target_language": "zh-hant",
+            "subtitle_mode": {"lines": [{"type": "translation", "lang": lang, "enabled": True}
+                                        for lang in ("en", "pt")]},
+            "llama_cpp_local": local,
+            "translation_prompts": {"hymt3": "Translate {source_lang} into {target_lang}."},
+        }, HYMT_PROFILE, revision)
 
     config = config_for(local, 0)
     def record(action, *, segment_id, text):
@@ -370,7 +438,7 @@ def test_hymt_gateway_reads_shared_context_glossary_and_extra_targets(monkeypatc
         return {"segment_id": segment_id}
     monkeypatch.setattr(tm, "managed_request", record)
     monkeypatch.setattr(tm, "make_api_client", Mock(side_effect=AssertionError("local client must not construct HTTPX")))
-    plamo_t = tm.Translator("http://localhost/translate", "", "plamo", prompt_profile=tm.PLAMO_PROFILE)
+    plamo_t = tm.Translator("http://localhost/v1/chat/completions", "", "plamo", prompt_profile=tm.PLAMO_PROFILE)
     plamo_t.set_context_turns(2)
     for number, text in enumerate(("too old", "unused", "previous"), 1):
         plamo_t.record_source(text, number)
@@ -385,12 +453,13 @@ def test_hymt_gateway_reads_shared_context_glossary_and_extra_targets(monkeypatc
 
     class Recorder(hymt_gateway.HymtHandler):
         def handle_translation(self, fields):
-            received.append(dict(fields))
+            received.append((self.path, self.headers.get("X-LiveTranslate-Client"),
+                             self.headers.get(EXTRA_TARGET_HEADER), dict(fields)))
             super().handle_translation(fields)
 
     with serving(backend), serving(gateway.make_server(0, service, handler=Recorder)) as server:
-        t = tm.Translator(f"http://127.0.0.1:{server.server_port}/translate", "", "test-hymt",
-                          prompt_profile=tm.HYMT_PROFILE, target_language="zh-hant",
+        url = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
+        t = tm.Translator(url, "", "test-hymt", prompt_profile=tm.HYMT_PROFILE, target_language="zh-hant",
                           system_prompt="GUI prompt must never be sent")
         t.set_context_turns(2)
         current = "ブイスぽ ガ ブイスぽ"
@@ -403,13 +472,16 @@ def test_hymt_gateway_reads_shared_context_glossary_and_extra_targets(monkeypatc
         assert backend.requests[-1] == ("/v1/completions", {"model": "test-hymt", "prompt": raw,
                                      "temperature": .4, "max_tokens": 128, "stream": False})
         assert t.last_usage == (12, 4)
-        assert received[-1] == {"q": current, "sl": "ja", "tl": "zh-hant"}
+        request_fields = {"messages": [{"role": "user", "content": [{"type": "text", "text": current}]}]}
+        assert received[-1] == ("/v1/chat/completions", "LiveTranslate", None, request_fields)
         assert t.source_history_snapshot() == ()
         assert t._client is None
         extra = t.with_target_language("en")
         assert extra.translate(current, "ja") == "translated"
         assert backend.requests[-1][1]["prompt"] == raw.replace("繁體中文", "English")
-        assert received[-1] == {"q": current, "sl": "ja", "tl": "en"}
+        route, marker, extra_slot, fields = received[-1]
+        assert (route, marker, fields) == ("/v1/chat/completions", "LiveTranslate", request_fields)
+        assert config.target_for_extra_slot(extra_slot) == "en"
         assert store.snapshot() == ("too old", "unused", "previous")
         assert any(raw in call.args[0] for call in console.call_args_list)
 
@@ -421,21 +493,53 @@ def test_hymt_gateway_reads_shared_context_glossary_and_extra_targets(monkeypatc
         assert "[Background Information]\nfresh in memory" in backend.requests[-1][1]["prompt"]
         assert "unused" not in backend.requests[-1][1]["prompt"]
 
-        # A request absent from history still gets the latest committed sources.
-        t.translate("unrelated", "auto")
-        assert "[Background Information]\nfresh in memory" in backend.requests[-1][1]["prompt"]
-        assert "Reference the following translations:" not in backend.requests[-1][1]["prompt"]
+        # An identified request reads committed history and ignores other request fields.
+        request_fields = {
+            "sl": "zh", "tl": "pt", "q": "alternate text", "prompt": "client-supplied prompt",
+            "messages": [
+                {"role": "user", "content": "client-supplied history"},
+                {"role": "system", "content": "client-supplied system message"},
+                {"role": "user", "content": [
+                    {"type": "text", "text": "unrelated"},
+                    {"type": "image_url", "text": "client-supplied metadata"},
+                ]},
+                {"role": "assistant", "content": "client-supplied translation"},
+            ],
+        }
 
-        # Hy-MT3 retains the full language range and the exact Chinese source label.
-        t.with_target_language("pt").translate(current, "zh")
+        def post_chat(headers):
+            result = local_http.post(url, headers=headers, json=request_fields).raise_for_status().json()
+            return result["choices"][0]["message"]["content"], backend.requests[-1][1]["prompt"]
+
+        content, identified = post_chat({"X-LiveTranslate-Client": "LiveTranslate"})
+        assert content == "Translated"
+        content, external = post_chat({EXTRA_TARGET_HEADER: extra_slot})
+        assert content == "Translated"
+        content, flusher = post_chat({"Authorization": "Bearer flusher"})
+        assert json.loads(content) == {"sentence": "Translated", "src": "ja"}
+        assert "[Background Information]\nfresh in memory" in identified
+        assert "[Background Information]" not in external
+        assert flusher == external
+        for submitted in (identified, external):
+            assert "Translate 日本語 into 繁體中文.\n\n[Source Text]\nunrelated" in submitted
+            assert "client-supplied" not in submitted and "alternate text" not in submitted
+            assert "Reference the following translations:" not in submitted
+        assert store.snapshot() == ("fresh in memory", current)
+
+        # A committed source-language change feeds both main and extra requests.
+        config = config_for(local, 1, source_lang="zh")
+        service.update_settings(config)
+        assert t.translate(current, "ja") == "Translated"
+        assert "Translate 中文 into 繁體中文." in backend.requests[-1][1]["prompt"]
+        t.with_target_language("pt").translate(current, "ja")
         assert "Translate 中文 into Português." in backend.requests[-1][1]["prompt"]
         t.set_context_turns(0)
-        service.update_settings(replace(config, revision=1, context_turns=0))
+        service.update_settings(replace(config, revision=2, context_turns=0))
         t.record_source("disabled", 7)
         t.translate("disabled", "ja")
         assert "[Background Information]" not in backend.requests[-1][1]["prompt"]
         t.set_context_turns(2)
-        service.update_settings(replace(config, revision=2, context_turns=2))
+        service.update_settings(replace(config, revision=3, context_turns=2))
         t.translate("enabled", "ja")
         assert f"[Background Information]\n{current}\ndisabled" in backend.requests[-1][1]["prompt"]
 
@@ -445,7 +549,7 @@ def test_hymt_gateway_reads_shared_context_glossary_and_extra_targets(monkeypatc
         assert "VSPO!" in backend.requests[-1][1]["prompt"]
         updated = dict(local)
         assert glossary.prepare_glossary_settings(updated, local, index, force=True) is None
-        service.update_settings(config_for(updated, 3))
+        service.update_settings(config_for(updated, 4, source_lang="zh"))
         t.translate(current, "ja")
         assert "New VSPO" in backend.requests[-1][1]["prompt"]
         assert "VSPO!" not in backend.requests[-1][1]["prompt"]
@@ -471,35 +575,64 @@ def test_plamo_inflight_retry_keeps_original_settings(monkeypatch, tmp_path):
             return completion("")
         return completion()
     monkeypatch.setattr(gateway, "_request", raw_request)
-    assert service.translate("text", "ja", "en")[0] == "Translated"
+    assert service.translate("text")[0] == "Translated"
     assert observed[0] == observed[1]
     assert observed[0][1] == 5
-    service.translate("text", "ja", "en")
+    service.translate("text")
     assert "new context" in observed[2][0] and observed[2][1] == 20
 
 
-def test_gateway_returns_503_before_managed_backend_ready():
-    from urllib.error import HTTPError
-    from urllib.request import urlopen
-    from unittest.mock import Mock
-    from livetranslate.translation.plamo.gateway import make_server
-    service = Mock()
-    service.translate.return_value = ("Translated", {}, [])
+def test_gateway_returns_503_before_managed_backend_ready(local_http):
+    service = Mock(model="test-model")
+    service.translate.return_value = ("Translated", {"prompt_tokens": 0, "completion_tokens": 0}, [], "en", "stop")
     state = {"translation_ready": False, "translation_failed": False}
-    with serving(make_server(0, service)) as server:
+    with serving(gateway.make_server(0, service)) as server:
         server.startup_status = lambda: dict(state)
-        url = f"http://127.0.0.1:{server.server_port}/translate?q=hello&sl=en&tl=ja"
-        try:
-            urlopen(url, timeout=2)
-        except HTTPError as exc:
-            assert exc.code == 503
-        else:
-            raise AssertionError("Loading backend must not receive inference")
+        url = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
+        fields = {"messages": [{"role": "user", "content": "hello"}]}
+        result = local_http.post(url, json=fields)
+        assert result.status_code == 503
+        assert result.json()["error"]["message"] == "Local model is still loading"
         service.translate.assert_not_called()
         state["translation_ready"] = True
-        with urlopen(url, timeout=2) as response:
-            assert response.status == 200
+        result = local_http.post(url, json=fields)
+        assert result.status_code == 200
         service.translate.assert_called_once()
+
+
+def test_gateway_serves_chat_completion_sse_and_browser_preflight(plamo_session, local_http):
+    s = plamo_session
+    preflight = local_http.options(s.url, headers={
+        "Origin": "https://example.test",
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "authorization,content-type",
+    })
+    assert preflight.status_code == 200
+    assert preflight.headers["access-control-allow-origin"] == "*"
+    allowed = preflight.headers["access-control-allow-headers"].lower()
+    assert "authorization" in allowed and "content-type" in allowed
+    assert "x-livetranslate-client" not in allowed
+    old_url = f"http://127.0.0.1:{s.server.server_port}/translate"
+    assert local_http.get(old_url, params={"q": "old API"}).status_code == 404
+    assert local_http.post(old_url, json={"q": "old API"}).status_code == 404
+    invalid = local_http.post(s.url, json={"q": "missing messages"})
+    assert invalid.status_code == 400 and invalid.json()["error"]["param"] == "messages"
+    assert s.backend.requests == []
+
+    s.backend.responses.append(completion("Streaming text", reason="length"))
+    fields = {"model": "test-model", "messages": [{"role": "user", "content": "原文"}],
+              "stream": True, "stream_options": {"include_usage": True}}
+    with local_http.stream("POST", s.url, json=fields) as result:
+        result.raise_for_status()
+        assert result.headers["content-type"].startswith("text/event-stream")
+        events = [line.removeprefix("data: ") for line in result.iter_lines() if line.startswith("data: ")]
+    assert events.pop() == "[DONE]"
+    content, finish, usage = map(json.loads, events)
+    assert content["object"] == finish["object"] == usage["object"] == "chat.completion.chunk"
+    assert content["id"] == finish["id"] == usage["id"]
+    assert content["choices"][0]["delta"] == {"role": "assistant", "content": "Streaming text"}
+    assert finish["choices"][0]["finish_reason"] == "length"
+    assert usage["choices"] == [] and usage["usage"]["total_tokens"] == 45
 
 
 def test_asr_native_fd_capture_and_python_console_separation():

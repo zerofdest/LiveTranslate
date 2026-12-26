@@ -14,7 +14,8 @@ DEFAULT_UI_FONT_SIZE = 9
 
 # ASR filler-only segments discarded before subtitles and translation.
 ASR_IGNORED_TEXTS = frozenset({"あっ", "うん", "その", "えっ", "あの", "Okay", "Ha", 
-                               "Ah", "Yeah", "Oh", "おい", "はい", "はっ", "はね"})
+                               "Ah", "Yeah", "Oh", "おい", "はい", "はっ", "はね", 
+                               "ねっ"})
 
 
 # Startup configuration (formerly resources/config.yaml).
@@ -57,7 +58,6 @@ API_MODEL_DEFAULTS = {
     "api_key": "",
     "model": "",
     "proxy": "none",
-    "no_system_role": False,
     "thinking_style": "auto",
     "json_response": False,
     "context_turns": STARTUP_CONFIG["translation"]["context_turns"],
@@ -117,7 +117,7 @@ PERIODIC_ASR_KEY = "periodic_asr"
 PERIODIC_INTERVAL_STEP_MS = 32
 PERIODIC_ASR_DEFAULTS = {
     "periodic_interval_ms": 2048,
-    "max_speech": 8.0,
+    "max_speech": 10.0,
     "vad_min_silence_duration_ms": 1000,
 }
 
@@ -314,7 +314,7 @@ STYLE_PRESETS = {
 SUBTITLE_LINE_DEFAULTS = {'type': 'original',
  'enabled': True,
  'font_family': 'Microsoft YaHei',
- 'font_size': 24,
+ 'font_size': 21,
  'color': '#FFFFFF',
  'opacity': 255,
  'outline_enabled': True,
@@ -327,7 +327,7 @@ SUBTITLE_LINE_DEFAULTS = {'type': 'original',
  'animation_duration': 300}
 DEFAULT_SUBTITLE_WIN_SETTINGS = {'enabled': False,
  'sentences': 1,
- 'window_width': 1000,
+ 'window_width': 1200,
  'line_spacing': 8,
  'bg_color': '#000000',
  'bg_opacity': 76,
@@ -345,7 +345,7 @@ DEFAULT_SUBTITLE_WIN_SETTINGS = {'enabled': False,
  'window_x': None,
  'window_y': None,
  "lines": [dict(SUBTITLE_LINE_DEFAULTS),
-           {**SUBTITLE_LINE_DEFAULTS, "type": "primary_translation", "font_size": 28, "color": "#FFD700"}]}
+           {**SUBTITLE_LINE_DEFAULTS, "type": "primary_translation", "font_size": 25, "color": "#FFD700"}]}
 EXTRA_SUBTITLE_LINE_DEFAULTS = {**SUBTITLE_LINE_DEFAULTS, "type": "translation", "lang": "en"}
 
 

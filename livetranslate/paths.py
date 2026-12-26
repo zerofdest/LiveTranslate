@@ -20,6 +20,8 @@ CHANGELOG_DIR = RESOURCE_DIR / "changelog"
 LOG_DIR = DATA_DIR / "logs"
 ASSET_DIR = DATA_DIR / "assets"
 GLOSSARY_DIR = DATA_DIR / "glossary"
+PLAMO_GLOSSARY_FILE = DATA_DIR / "glossary.json"
+HYMT_GLOSSARY_FILE = DATA_DIR / "Hy-MT3_glossary.txt"
 GLOSSARY_INDEX_FILE = DATA_DIR / "glossary_index.json"
 SETTINGS_FILE = DATA_DIR / "user_settings.json"
 

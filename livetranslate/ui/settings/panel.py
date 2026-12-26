@@ -69,7 +69,6 @@ class ControlPanel(QWidget):
         self._confirmation_pending = False
         self._reload_draft = False
         self._reset_positions_pending = False
-        self._glossary_update_pending = False
         if not self.settings_service.initialized:
             self.settings_service.initialize_effective()
         # Keep a lightweight QWidget for shared actions and dialog parenting.
@@ -120,7 +119,6 @@ class ControlPanel(QWidget):
             return
         self._confirmation_pending = False
         self._reset_positions_pending = False
-        self._glossary_update_pending = False
         self._crispasr_local.cancel_confirmation()
         self._local_translation.cancel_confirmation()
         self._subtitle_widget._debounce_timer.stop()
@@ -477,15 +475,12 @@ class ControlPanel(QWidget):
         self._local_translation.confirmation_checked.connect(self._local_confirmation_checked)
         self._local_translation.confirmation_problem.connect(
             lambda light: self._show_confirmation_problem(1, light))
-        self._local_translation.glossary_update_requested.connect(self._update_glossary)
         # Keep the glossary accessible without switching translation backends.
         glossary_section = self._local_translation._glossary_section
         self._local_translation.layout().removeWidget(glossary_section)
         layout.addWidget(glossary_section)
         layout.addWidget(self._local_translation)
-        self._asr_lang.currentIndexChanged.connect(self._update_flusher_languages)
         self._crispasr_local.asr_model_changed.connect(self._on_asr_model_changed)
-        self._update_flusher_languages()
 
         self._prompt_group = QGroupBox()
         prompt_layout = QVBoxLayout(self._prompt_group)
@@ -857,12 +852,6 @@ class ControlPanel(QWidget):
     def _on_subtitle_settings_changed(self, s):
         self._draft_settings["subtitle_mode"] = deepcopy(s)
 
-    def _update_flusher_languages(self):
-        self._local_translation.set_flusher_languages(
-            self._get_asr_lang_code(),
-            self._draft_settings["target_language"],
-        )
-
     def update_subtitle_target_language(self, lang):
         # Explicit Overlay/tray actions are already committed and may update
         # their matching draft field without publishing other pending changes.
@@ -870,7 +859,6 @@ class ControlPanel(QWidget):
         self._draft_baseline["target_language"] = lang
         if not self._reload_draft:
             self._subtitle_widget.set_target_language(lang)
-            self._update_flusher_languages()
 
     def _apply_asr_language_selection(self, code=None):
         model = self._crispasr_local.selected_asr_model()
@@ -883,14 +871,12 @@ class ControlPanel(QWidget):
 
     def _on_asr_model_changed(self, _model):
         self._apply_asr_language_selection()
-        self._update_flusher_languages()
 
     def sync_external_asr_language(self, code):
         self._draft_settings["asr_language"] = code
         self._draft_baseline["asr_language"] = code
         if not self._reload_draft:
             self._apply_asr_language_selection(code)
-            self._update_flusher_languages()
 
     def sync_external_subtitle_click_through(self, checked):
         self._draft_settings.setdefault("subtitle_mode", {})["click_through"] = checked
@@ -1070,8 +1056,7 @@ For plamo3, **only source with 3 history entries** is the recommended configurat
         # Never silently Confirm an unrelated, unsaved Settings draft.
         if self.isVisible() and not self._reload_draft:
             self._collect_draft_settings()
-            if (self._draft_settings != self._draft_baseline
-                    or self._reset_positions_pending or self._glossary_update_pending):
+            if self._draft_settings != self._draft_baseline or self._reset_positions_pending:
                 buttons = SilentMessageBox.StandardButton
                 answer = SilentMessageBox.question(
                     self, self.windowTitle(), t("tray_discard_draft"),
@@ -1133,11 +1118,6 @@ For plamo3, **only source with 3 history entries** is the recommended configurat
         if ready and self._translation_backend.currentData() == LOCAL_BACKEND:
             self._commit_confirmed_settings()
 
-    def _update_glossary(self, path):
-        """Stage a forced glossary refresh, including when the path is unchanged."""
-        self._glossary_update_pending = True
-        SilentMessageBox.information(self, "Glossary update", "Glossary will be updated on Confirm.")
-
     def _commit_confirmed_settings(self):
         # Preserve geometry before Confirm can request a managed restart.
         self._save_window_geometry()
@@ -1147,14 +1127,13 @@ For plamo3, **only source with 3 history entries** is the recommended configurat
         result = self.settings_service.commit_changes(
             self._draft_settings, baseline=None if self._first_run else self._draft_baseline,
             origin="setup" if self._first_run else "panel",
-            prepare_glossary=True, force_glossary=self._glossary_update_pending,
+            force_glossary=True,
             extra_changes=extra, force_write=self._first_run,
         )
         if not result:
             SilentMessageBox.warning(self, self.windowTitle(), t("settings_save_failed"))
             return
         self._draft_baseline = deepcopy(self._draft_settings)
-        self._glossary_update_pending = False
         self._reset_positions_pending = False
         if self._first_run:
             self.setup_confirmed.emit()

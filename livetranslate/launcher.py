@@ -65,7 +65,7 @@ class SettingsCoordinator:
                 store.clear()
                 return {}
             segment_id = message["segment_id"]
-            store.record(segment_id, message["text"])
+            store.record(segment_id, message["text"], replaces_segment_id=message.get("replaces_segment_id"))
             return {"segment_id": segment_id}
         if action != "commit":
             raise ValueError("Unknown settings action")
@@ -179,7 +179,7 @@ def _is_plamo_command(command):
 
 
 def _prepare_plamo_gateway(command, settings, console_writer=None):
-    """Keep the UI port for /translate; move llama-server to loopback only."""
+    """Keep the UI port for the Chat Completions gateway."""
     from livetranslate.translation.plamo.gateway import PlamoService, make_server
 
     command = command.copy()
@@ -317,7 +317,9 @@ def _launch(window, bootstrap=None, trace=None):
             trace.mark("Initial setup completed; starting configured application")
         # Only the actual supervisor needs runtime settings, diagnostics or gateways.
         # The outer Launcher returns above immediately after the Terminal handoff.
-        from livetranslate.translation.local.config import LOCAL_BACKEND, HYMT_GATEWAY_PORT_ENV, server_command
+        from livetranslate.translation.local.config import (
+            LOCAL_BACKEND, HYMT_GATEWAY_PORT_ENV, gateway_url, server_command,
+        )
         from livetranslate.config.normalize import startup_values
         from livetranslate.startup import REQUIRED
         from livetranslate.translation.hymt.diagnostics import ConsoleRelay, ENV_PORT as LLAMA_LOG_PORT, ENV_TOKEN as LLAMA_LOG_TOKEN
@@ -375,7 +377,7 @@ def _launch(window, bootstrap=None, trace=None):
                     gateway_settings = GatewaySettings.from_settings(effective, profile)
                     command, gateway = _prepare_plamo_gateway(command, gateway_settings, writer)
                     gateway.service._console(
-                        f"[PLaMo] Gateway: http://{LOCAL_HOST}:{gateway.server_port}/translate; "
+                        f"[PLaMo] Gateway: {gateway_url(gateway.server_port)}; "
                         f"backend: {LOCAL_HOST}:{gateway.service.backend_port}"
                     )
                 else:
@@ -383,6 +385,10 @@ def _launch(window, bootstrap=None, trace=None):
                     gateway_settings = GatewaySettings.from_settings(effective, profile)
                     gateway = _prepare_hymt_gateway(command, gateway_settings, writer)
                     env[HYMT_GATEWAY_PORT_ENV] = str(gateway.server_port)
+                    gateway.service._console(
+                        f"[Hy-MT3] Gateway: {gateway_url(gateway.server_port)}; "
+                        f"backend: {LOCAL_HOST}:{gateway.service.backend_port}"
+                    )
                 gateway.startup_status = trace.status
                 worker = threading.Thread(target=gateway.serve_forever, daemon=True)
                 worker.start()

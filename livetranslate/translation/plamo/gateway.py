@@ -1,4 +1,4 @@
-"""Local Google-compatible PLaMo gateway and service."""
+"""OpenAI-compatible local translation gateway and PLaMo service."""
 
 from livetranslate.config.defaults import LOCAL_HOST
 
@@ -6,10 +6,12 @@ from livetranslate.config.snapshot import GatewaySettings, GatewaySettingsSlot
 
 import json
 import threading
+import time
 import traceback
-import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import count
+from urllib.parse import urlsplit
+from uuid import uuid4
 
 from livetranslate.paths import GLOSSARY_INDEX_FILE
 from livetranslate.translation.plamo.prompt import (
@@ -19,56 +21,55 @@ from livetranslate.translation.glossary import EMPTY_INDEX, get_glossary_index
 from livetranslate.translation.history import SourceHistoryStore
 from livetranslate.translation.plamo.client import _request
 from livetranslate.translation.hymt.diagnostics import write_console
-
-FIELD_ALIASES = {
-    "text": ("q", "contents"),
-    "source_lang": ("sl", "source"),
-    "target_lang": ("tl", "target"),
-}
-
-def get_request_field(fields, name):
-    """Prefer exact aliases, then allow source/target substrings in keys."""
-    aliases = FIELD_ALIASES[name]
-    ordered = [(key.casefold(), value) for key, value in fields.items()
-               if isinstance(key, str)]
-    for alias in aliases:
-        for key, value in ordered:
-            if key == alias:
-                return value
-
-    if name in ("source_lang", "target_lang"):
-        fragment = aliases[-1]
-        for key, value in ordered:
-            # Do not let source_history (or a similarly named field) become
-            # the source language simply because its key contains "source".
-            if "history" not in key and fragment in key:
-                return value
-
-    return None
+from livetranslate.translation.protocol import (
+    CHAT_COMPLETIONS_PATH, EXTRA_TARGET_HEADER, FLUSHER_API_KEY,
+    LIVE_TRANSLATE_CLIENT, LIVE_TRANSLATE_HEADER, MODELS_PATH,
+)
 
 
-def extract_request_fields(fields):
-    """Read only the text and source/target language fields."""
-    text = get_request_field(fields, "text")
-    # Google-style JSON contents may wrap a single text in an array.
-    if isinstance(text, list):
-        if len(text) != 1:
-            raise ValueError("Exactly one text is required")
-        text = text[0]
-    if not isinstance(text, str) or not text or len(text) > 5000:
-        raise ValueError("q or contents must contain 1-5000 characters")
+class UnknownExtraTarget(ValueError):
+    """The requested subtitle slot has no configured target language."""
 
-    source_lang = normalize_language_code(get_request_field(fields, "source_lang"))
-    raw_target = get_request_field(fields, "target_lang")
-    target_lang = normalize_language_code(raw_target)
+
+def request_target(settings, extra_slot):
+    if extra_slot is None:
+        return settings.target_lang
+    target_lang = settings.target_for_extra_slot(extra_slot)
     if target_lang is None:
-        raise ValueError(f"Missing or unsupported target language: {raw_target!r}")
+        raise UnknownExtraTarget("Extra subtitle target is not configured")
+    return target_lang
 
-    return text, source_lang, target_lang
+
+def extract_message_text(messages):
+    """Read the current user message without forwarding previous turns."""
+    if not isinstance(messages, list):
+        return None
+    content = next((message.get("content") for message in reversed(messages)
+                    if isinstance(message, dict) and message.get("role") == "user"), None)
+    if isinstance(content, list):
+        return next((part.get("text") for part in reversed(content)
+                     if isinstance(part, dict) and part.get("type") == "text"), None)
+    return content
+
+
+def decode_chat_request(body, *, flusher):
+    try:
+        return json.loads(body)
+    except json.JSONDecodeError:
+        # Flusher substitutes chat text directly into its compact JSON template.
+        # Re-quote that field when characters such as quotes broke the JSON.
+        if flusher:
+            user_content = '{"role":"user","content":'
+            prefix, opening, remainder = body.partition(user_content + '"')
+            source, closing, suffix = remainder.rpartition('"}],')
+            if opening and closing:
+                return json.loads(prefix + user_content + json.dumps(source) + "}]," + suffix)
+        raise
 
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
+    max_source_chars = 5000
 
     def log_message(self, format, *args):
         # The HTTP server lives in the supervisor, but its access/error log
@@ -83,44 +84,92 @@ class Handler(BaseHTTPRequestHandler):
             f"{self.address_string()} - - [{self.log_date_time_string()}] {message}"
         )
 
-    def send_json(self, status, payload):
-        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    def send_body(self, status, content_type, data):
         self.close_connection = True
         self.send_response(status)
         self.send_header("Connection", "close")
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
-        for name, value in self.json_headers:
+        for name, value in self.response_headers:
             self.send_header(name, value)
         self.end_headers()
         self.wfile.write(data)
 
-    json_headers = (
+    response_headers = (
         ("Cache-Control", "no-store"),
         ("Access-Control-Allow-Origin", "*"),
         ("Access-Control-Allow-Methods", "GET, POST, OPTIONS"),
-        ("Access-Control-Allow-Headers", "Content-Type"),
+        ("Access-Control-Allow-Headers",
+         "Authorization, Content-Type, OpenAI-Organization, OpenAI-Project, OpenAI-Beta, "
+         "X-Stainless-Lang, X-Stainless-Package-Version, X-Stainless-OS, X-Stainless-Arch, "
+         "X-Stainless-Runtime, X-Stainless-Runtime-Version, X-Stainless-Retry-Count, "
+         "X-Stainless-Timeout, X-Stainless-Helper-Method"),
     )
 
+    def send_json(self, status, payload):
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_body(status, "application/json; charset=utf-8", data)
+
+    def send_api_error(self, status, message, *, param=None):
+        self.send_json(status, {"error": {
+            "message": message,
+            "type": "invalid_request_error" if status < 500 else "server_error",
+            "param": param,
+            "code": None,
+        }})
+
     def do_OPTIONS(self) -> None:
-        if urllib.parse.urlsplit(self.path).path != "/translate":
-            self.send_json(404, {"error": "Not found"})
+        if urlsplit(self.path).path not in (CHAT_COMPLETIONS_PATH, MODELS_PATH):
+            self.send_api_error(404, "Not found")
             return
         self.send_json(200, {})
 
-    @staticmethod
-    def query_fields(query):
-        # Preserve the existing first-value behavior for repeated URL parameters.
-        return {key: values[0] for key, values in
-                urllib.parse.parse_qs(query, keep_blank_values=True).items()}
+    def is_flusher_request(self):
+        credentials = self.headers.get("Authorization", "").split()
+        return (len(credentials) == 2 and credentials[0].lower() == "bearer"
+                and credentials[1] == FLUSHER_API_KEY)
 
-    extract_fields = staticmethod(extract_request_fields)
+    def send_completion(self, content, usage, finish_reason, warnings, *, stream, include_usage):
+        metadata = {
+            "id": f"chatcmpl-{uuid4().hex}",
+            "created": int(time.time()),
+            "model": self.server.service.model,
+        }
+        message = {"role": "assistant", "content": content}
+        usage = {**usage, "total_tokens": usage["prompt_tokens"] + usage["completion_tokens"]}
+        if not stream:
+            payload = {
+                **metadata, "object": "chat.completion",
+                "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
+                "usage": usage,
+            }
+            if warnings:
+                payload["warnings"] = warnings
+            self.send_json(200, payload)
+            return
+
+        # The native backends complete a whole translation, including any retry,
+        # before the gateway emits its Chat Completions SSE events.
+        chunk = {**metadata, "object": "chat.completion.chunk"}
+        if include_usage:
+            chunk["usage"] = None
+        events = [
+            {**chunk, "choices": [{"index": 0, "delta": message, "finish_reason": None}]},
+            {**chunk, "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}]},
+        ]
+        if include_usage:
+            events.append({**chunk, "choices": [], "usage": usage})
+        data = "".join(f"data: {json.dumps(event, ensure_ascii=False)}\n\n" for event in events)
+        self.send_body(200, "text/event-stream; charset=utf-8", (data + "data: [DONE]\n\n").encode("utf-8"))
 
     def handle_translation(self, fields):
-        try:
-            text, source_lang, target_lang = self.extract_fields(fields)
-        except ValueError as exc:
-            self.send_json(400, {"error": str(exc)})
+        text = extract_message_text(fields.get("messages"))
+        if not isinstance(text, str) or not text:
+            self.send_api_error(400, "Current source text is required", param="messages")
+            return
+        if self.max_source_chars is not None and len(text) > self.max_source_chars:
+            self.send_api_error(400, f"Current source text exceeds {self.max_source_chars} characters",
+                                param="messages")
             return
 
         # Managed gateways may listen while the native backend is loading.
@@ -130,56 +179,63 @@ class Handler(BaseHTTPRequestHandler):
         if status is not None:
             state = status()
             if state["translation_failed"] or not state["translation_ready"]:
-                self.send_json(503, {"error": "Local model startup failed" if state["translation_failed"]
-                                     else "Local model is still loading"})
+                self.send_api_error(503, "Local model startup failed" if state["translation_failed"]
+                                    else "Local model is still loading")
                 return
+
+        flusher = self.is_flusher_request()
+        live_request = not flusher and self.headers.get(LIVE_TRANSLATE_HEADER) == LIVE_TRANSLATE_CLIENT
+        extra_slot = self.headers.get(EXTRA_TARGET_HEADER) if live_request else None
         try:
-            translated, usage, warnings = self.server.service.translate(text, source_lang, target_lang)
+            translated, usage, warnings, source_lang, finish_reason = self.server.service.translate(
+                text, include_history=live_request, extra_slot=extra_slot)
+        except UnknownExtraTarget as exc:
+            self.send_api_error(404, str(exc))
+            return
         except Exception as exc:
             self.log_message("Translation failed: %s", exc)
-            self.send_json(502, {"error": str(exc)})
+            self.send_api_error(502, str(exc))
             return
 
-        # "auto" denotes an unspecified source, not a detected language.
-        payload = {"sentences": [{"trans": translated}],
-                   "src": source_lang or "auto", "usage": usage}
-        if warnings:
-            payload["warnings"] = warnings
-        self.send_json(200, payload)
+        if flusher:
+            src = source_lang.split("-", 1)[0] if source_lang not in (None, "auto") else "und"
+            translated = json.dumps({"sentence": translated, "src": src}, ensure_ascii=False)
+        stream_options = fields.get("stream_options")
+        self.send_completion(
+            translated, usage, finish_reason, warnings if live_request else (),
+            stream=not flusher and fields.get("stream") is True,
+            include_usage=isinstance(stream_options, dict) and stream_options.get("include_usage") is True,
+        )
 
     def do_GET(self) -> None:
-        parts = urllib.parse.urlsplit(self.path)
-        if parts.path != "/translate":
-            self.send_json(404, {"error": "Not found"})
+        if urlsplit(self.path).path != MODELS_PATH:
+            self.send_api_error(404, "Not found")
             return
-        self.handle_translation(self.query_fields(parts.query))
+        self.send_json(200, {"object": "list", "data": [{
+            "id": self.server.service.model,
+            "object": "model",
+            "created": self.server.created,
+            "owned_by": "livetranslate",
+        }]})
 
     def do_POST(self) -> None:
-        parts = urllib.parse.urlsplit(self.path)
-        if parts.path != "/translate":
-            self.send_json(404, {"error": "Not found"})
+        if urlsplit(self.path).path != CHAT_COMPLETIONS_PATH:
+            self.send_api_error(404, "Not found")
+            return
+        if self.headers.get_content_type() != "application/json":
+            self.send_api_error(415, "Content-Type must be application/json")
             return
 
-        fields = self.query_fields(parts.query)
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 <= size <= 1_000_000:
-                raise ValueError("Invalid or oversized request body")
-            if size:
-                body = self.rfile.read(size).decode("utf-8")
-                content_type = self.headers.get_content_type()
-                if content_type == "application/json":
-                    body_fields = json.loads(body)
-                    if not isinstance(body_fields, dict):
-                        raise ValueError("JSON request must be an object")
-                elif content_type == "application/x-www-form-urlencoded":
-                    body_fields = self.query_fields(body)
-                else:
-                    self.send_json(415, {"error": "Unsupported request content type"})
-                    return
-                fields.update(body_fields)
+            if not 0 < size <= 1_000_000:
+                raise ValueError("Missing, invalid or oversized request body")
+            body = self.rfile.read(size).decode("utf-8")
+            fields = decode_chat_request(body, flusher=self.is_flusher_request())
+            if not isinstance(fields, dict):
+                raise ValueError("JSON request must be an object")
         except (ValueError, UnicodeError) as exc:
-            self.send_json(400, {"error": str(exc)})
+            self.send_api_error(400, str(exc))
             return
 
         self.handle_translation(fields)
@@ -217,14 +273,16 @@ class PlamoService:
             return EMPTY_INDEX
         return get_glossary_index(self.glossary_output, settings.glossary_revision)
 
-    def translate(self, text, source_lang, target_lang):
+    def translate(self, text, *, include_history=False, extra_slot=None):
         # Capture once: retries and prompt construction use one committed revision.
         settings = self._settings.get()
+        source_lang = normalize_language_code(settings.source_lang)
+        target_lang = request_target(settings, extra_slot)
         glossary = self._prepared_glossary(settings).match(sanitize(text))
+        history = self.history_store.get_context(settings.context_turns) if include_history else ""
         pfml = build_pfml3_prompt(
             text, target_lang, source_lang=source_lang, prompt=settings.prompt,
-            source_history=self.history_store.get_context(settings.context_turns),
-            glossary=glossary,
+            source_history=history, glossary=glossary,
         )
         timeout = settings.timeout
         usage = {"prompt_tokens": 0, "completion_tokens": 0}
@@ -280,7 +338,7 @@ class PlamoService:
             warning = "PLaMo: empty translation after retry"
             warnings.append(warning)
             self._console(f"{request_label} WARNING: {warning}")
-        return translated or text, usage, warnings
+        return translated or text, usage, warnings, source_lang, finish_reason
 
 
 class GatewayHTTPServer(ThreadingHTTPServer):
@@ -294,4 +352,5 @@ def make_server(port, service, *, handler=Handler):
     httpd = GatewayHTTPServer((LOCAL_HOST, port), handler)
     httpd.daemon_threads = True
     httpd.service = service
+    httpd.created = int(time.time())
     return httpd

@@ -11,7 +11,9 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     import httpx
 
-from livetranslate.translation.plamo.client import request_google
+from livetranslate.translation.plamo.client import request_live_translation
+from livetranslate.translation.local.config import EXTRA_TARGET_SLOTS
+from livetranslate.translation.protocol import text_user_message
 from livetranslate.translation.history import normalize_source
 from livetranslate.config.ipc import managed_request
 
@@ -111,6 +113,14 @@ def request_chat_completion(client, payload, timeout):
 
     try:
         data = response.json()
+    except (ValueError, UnicodeError) as exc:
+        raise APITranslationResponseError(f"Invalid API response: {exc}") from exc
+    return parse_chat_completion(data)
+
+
+def parse_chat_completion(data):
+    """Extract the text and usage shared by local and remote completions."""
+    try:
         if not isinstance(data, dict):
             raise ValueError("expected a JSON object")
         choices = data.get("choices")
@@ -141,8 +151,9 @@ def request_chat_completion(client, payload, timeout):
 
 
 def translation_extra_body(extra_body):
-    """Prevent advanced API options from overriding complete-response mode."""
-    return {k: v for k, v in dict(extra_body or {}).items() if k not in ("stream", "stream_options")}
+    """Reserve messages and complete-response mode for the translator."""
+    return {k: v for k, v in dict(extra_body or {}).items()
+            if k not in ("messages", "stream", "stream_options")}
 
 
 class RepetitionError(Exception):
@@ -256,7 +267,6 @@ class Translator:
         temperature=STARTUP_CONFIG["translation"]["temperature"],
         system_prompt=None,
         proxy=API_MODEL_DEFAULTS["proxy"],
-        no_system_role=API_MODEL_DEFAULTS["no_system_role"],
         json_response=API_MODEL_DEFAULTS["json_response"],
         timeout=API_TIMEOUT,
         overrides=None,
@@ -270,7 +280,7 @@ class Translator:
         self._owns_client = True
         self._timeout = timeout
         self._api_base = api_base or ""
-        self._no_system_role = prompt_profile == OPENAI_PROFILE and no_system_role
+        self._extra_target_slot = None
         self._thinking_style = resolve_thinking_style(
             thinking_style, api_base, model
         )
@@ -338,12 +348,15 @@ class Translator:
     def uses_shared_source_history(self):
         return self._shared_source_history
 
-    def record_source(self, text, segment_id):
-        """Submit a committed FIFO segment and wait for its acknowledgement."""
+    def record_source(self, text, segment_id, *, replaces_segment_id=None):
+        """Submit a FIFO history update and wait for its acknowledgement."""
         text = normalize_source(text)
+        fields = {"segment_id": segment_id, "text": text}
+        if replaces_segment_id is not None:
+            fields["replaces_segment_id"] = replaces_segment_id
         for attempt in range(2):
             try:
-                reply = managed_request("history_record", segment_id=segment_id, text=text)
+                reply = managed_request("history_record", **fields)
                 if reply.get("segment_id") != segment_id:
                     raise OSError("Invalid source history acknowledgement")
                 return text
@@ -370,7 +383,11 @@ class Translator:
         t._owns_client = False
         t._timeout = self._timeout
         t._api_base = self._api_base
-        t._no_system_role = self._no_system_role
+        t._extra_target_slot = None
+        if self.uses_local_gateway:
+            t._extra_target_slot = EXTRA_TARGET_SLOTS.get(target_language)
+            if t._extra_target_slot is None:
+                raise ValueError(f"Invalid subtitle target language: {target_language}")
         t._thinking_style = self._thinking_style
         t._json_response = self._json_response
         t._model = self._model
@@ -405,39 +422,38 @@ class Translator:
 
     def source_history_snapshot(self):
         """Return the recent in-memory sources for an API model."""
-        return tuple(self._history[-self._context_turns:]) if self._context_turns > 0 else ()
-
-    def _recent_source_context(self):
-        return "\n".join(self.source_history_snapshot())
+        if self._context_turns <= 0:
+            return ()
+        return tuple(text for _, text in self._history[-self._context_turns:])
 
     def _build_messages(self, system_prompt, text):
-        if self._prompt_profile == OPENAI_PROFILE:
-            context = self._recent_source_context()
-            if context:
-                text = (
-                    "Previous ASR text (reference only; do not translate):\n"
-                    f"{context}\n\n"
-                    "Current ASR text (translate only this):\n"
-                    f"{text}"
-                )
-            if self._no_system_role:
-                content = f"{system_prompt}\n{text}" if system_prompt else text
-                return [{"role": "user", "content": content}]
+        history = [{"role": "user", "content": source}
+                   for source in self.source_history_snapshot()]
+        if history:
+            text = (
+                "Use previous user messages only as source-language context.\n"
+                "Translate only the following source text:\n"
+                f"{text}"
+            )
+        if system_prompt:
+            text = f"{system_prompt}\n\n{text}"
+        return [*history, text_user_message(text)]
 
-        msgs = [{"role": "system", "content": system_prompt}] if system_prompt else []
-        msgs.append({"role": "user", "content": text})
-        return msgs
-
-    def remember_source(self, text):
-        if not self.uses_shared_source_history and self._context_turns > 0 and text:
-            self._history.append(text)
-            max_keep = self._context_turns + 2
-            if len(self._history) > max_keep:
-                self._history = self._history[-self._context_turns:]
+    def remember_source(self, text, *, segment_id=None, replaces_segment_id=None):
+        if self.uses_shared_source_history or self._context_turns <= 0 or not text:
+            return
+        record = (segment_id, text)
+        if replaces_segment_id is not None and self._history and self._history[-1][0] == replaces_segment_id:
+            self._history[-1] = record
+            return
+        self._history.append(record)
+        max_keep = self._context_turns + 2
+        if len(self._history) > max_keep:
+            self._history = self._history[-self._context_turns:]
 
     def _build_request_kwargs(self, system_prompt, text, source_language=DEFAULT_SOURCE_LANGUAGE):
         if self.uses_local_gateway:
-            raise RuntimeError("Local models use the translation gateway, not chat completions")
+            raise RuntimeError("Local translation requests are built by the gateway client")
         kwargs = dict(
             model=self._model,
             max_tokens=self._max_tokens,
@@ -477,16 +493,13 @@ class Translator:
         self._last_plamo_warnings = ()
         if self.uses_local_gateway:
             if not self._api_base:
-                raise RuntimeError("Start LiveTranslate through its launcher to use the Hy-MT3 gateway")
-            response = request_google(self._api_base, text, source_language,
-                                      self._target_language, self._timeout)
+                raise RuntimeError("Start LiveTranslate through its launcher to use the local translation gateway")
+            response = request_live_translation(
+                self._api_base, text, self._timeout, extra_slot=self._extra_target_slot)
+            result, self._last_prompt_tokens, self._last_completion_tokens = parse_chat_completion(response)
             warnings = response.get("warnings", [])
             if isinstance(warnings, list):
                 self._last_plamo_warnings = tuple(w for w in warnings if isinstance(w, str) and w)
-            usage = response.get("usage") or {}
-            self._last_prompt_tokens = usage.get("prompt_tokens") or 0
-            self._last_completion_tokens = usage.get("completion_tokens") or 0
-            result = "".join(sentence["trans"] for sentence in response["sentences"]).strip()
             if not self.uses_plamo_gateway:
                 self._warn_if_thinking_burned(result)
         else:

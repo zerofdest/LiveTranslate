@@ -103,8 +103,6 @@ class ModelEditDialog(QDialog):
         self._proxy_url.setPlaceholderText("http://127.0.0.1:7890")
         self._proxy_url.setEnabled(False)
 
-        self._no_system_role = QCheckBox(t("no_system_role"))
-        self._no_system_role.setToolTip(t("no_system_role_hint"))
         self._thinking_style = QComboBox()
         for style_key in ("auto", "deepseek", "qwen", "vllm", "openai", "off"):
             self._thinking_style.addItem(t(f"thinking_style_{style_key}"), style_key)
@@ -144,7 +142,6 @@ class ModelEditDialog(QDialog):
         layout.addRow(t("label_context_turns"), self._context_turns)
         layout.addRow(t("label_thinking"), self._thinking_style)
         layout.addRow("", self._json_response)
-        layout.addRow("", self._no_system_role)
 
         content_layout.addWidget(basic_group)
 
@@ -232,7 +229,6 @@ class ModelEditDialog(QDialog):
                 self._proxy_url.setText(proxy)
             else:
                 self._proxy_mode.setCurrentIndex(0)
-            self._no_system_role.setChecked(model_data.get("no_system_role", API_MODEL_DEFAULTS["no_system_role"]))
             style = model_data.get("thinking_style", API_MODEL_DEFAULTS["thinking_style"])
             style_idx = self._thinking_style.findData(style)
             if style_idx >= 0:
@@ -251,6 +247,8 @@ class ModelEditDialog(QDialog):
                     else:
                         widget.setValue(float(overrides[key]))
             extra_body = model_data.get("extra_body")
+            if isinstance(extra_body, dict):
+                extra_body = {key: value for key, value in extra_body.items() if key != "messages"}
             if extra_body:
                 try:
                     self._adv_extra_body.setPlainText(
@@ -294,15 +292,15 @@ class ModelEditDialog(QDialog):
             return False, f"{e}"
         if not isinstance(data, dict):
             return False, "extra_body must be a JSON object"
-        if "stream" in data or "stream_options" in data:
-            return False, "Streaming options are not supported"
+        if any(key in data for key in ("messages", "stream", "stream_options")):
+            return False, "Extra body options cannot set messages or streaming options"
         return True, data
 
     def _on_accept(self):
-        ok, _ = self._parse_extra_body()
+        ok, error = self._parse_extra_body()
         if not ok:
             SilentMessageBox.warning(
-                self, t("error_title"), t("extra_body_invalid")
+                self, t("error_title"), f"{t('extra_body_invalid')}\n{error}"
             )
             return
         self.accept()
@@ -322,8 +320,6 @@ class ModelEditDialog(QDialog):
             "model": self._model.text().strip(),
             "proxy": proxy,
         }
-        if self._no_system_role.isChecked():
-            result["no_system_role"] = True
         thinking_style = self._thinking_style.currentData()
         if thinking_style != "auto":
             result["thinking_style"] = thinking_style

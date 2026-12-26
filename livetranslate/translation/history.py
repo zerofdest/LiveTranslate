@@ -18,21 +18,29 @@ class SourceHistoryStore:
         self._records = deque(maxlen=MAX_SOURCE_RECORDS)
         self._lock = Lock()
         self._last_id = 0
-        self._last_text = None
+        self._last_update = None
 
-    def record(self, segment_id, text):
+    def record(self, segment_id, text, *, replaces_segment_id=None):
+        """Record a segment or replace the trailing record named by a silence endpoint."""
         if type(segment_id) is not int or segment_id <= 0 or not isinstance(text, str):
             raise ValueError("Invalid history record")
+        if replaces_segment_id is not None and (
+                type(replaces_segment_id) is not int or not 0 < replaces_segment_id < segment_id):
+            raise ValueError("Invalid history replacement ID")
         text = normalize_source(text)
+        update = (text, replaces_segment_id)
         with self._lock:
-            if segment_id == self._last_id and text == self._last_text:
-                # An ACK may have been lost. Never append the same segment twice.
+            if segment_id == self._last_id and update == self._last_update:
+                # An ACK may have been lost. Replaying the request makes no change.
                 return text
             if segment_id <= self._last_id:
                 raise ValueError("Stale or conflicting history segment")
-            self._records.append(text)
+            if self._records and replaces_segment_id == self._last_id:
+                self._records[-1] = text
+            else:
+                self._records.append(text)
             self._last_id = segment_id
-            self._last_text = text
+            self._last_update = update
         return text
 
     def snapshot(self):
@@ -54,4 +62,4 @@ class SourceHistoryStore:
             self._records.clear()
             # IDs continue increasing when the GUI stops and starts capture.
             # Do not allow a delayed replay to repopulate cleared history.
-            self._last_text = None
+            self._last_update = None

@@ -80,7 +80,7 @@ def test_local_backends_launch_and_route_requests_from_any_working_directory(tmp
         assert active["shared_source_history"] is True and active["context_turns"] == 7
         assert active["prompt_profile"] == ("plamo3" if is_plamo else "hymt3")
         assert active["overrides"] == {"temperature": expected, "max_tokens": 512}
-        assert active["api_base"] == f"http://127.0.0.1:{8765 if is_plamo else 8766}/translate"
+        assert active["api_base"] == f"http://127.0.0.1:{8765 if is_plamo else 8766}/v1/chat/completions"
         assert ("--jinja" in command) == is_plamo
         if not is_plamo:
             assert command[command.index("--override-kv") + 1] == "tokenizer.ggml.add_bos_token=bool:false"
@@ -96,7 +96,7 @@ def test_local_backends_launch_and_route_requests_from_any_working_directory(tmp
         assert hymt_gateway.service.temperature == .5
         assert hymt_gateway.service.max_tokens == 512
         monkeypatch.setenv(HYMT_GATEWAY_PORT_ENV, str(hymt_gateway.server_port))
-        assert local_model_config(settings)["api_base"] == f"http://127.0.0.1:{hymt_gateway.server_port}/translate"
+        assert local_model_config(settings)["api_base"] == f"http://127.0.0.1:{hymt_gateway.server_port}/v1/chat/completions"
     finally:
         hymt_gateway.server_close()
 
@@ -147,12 +147,13 @@ def test_launcher_recovers_missing_glossary_index(tmp_path, monkeypatch):
 def test_hymt_gateway_lifecycle_is_managed_across_restart(monkeypatch, tmp_path):
     from livetranslate import launcher
     from livetranslate.config.ipc import request, PORT_ENV, TOKEN_ENV
+    from livetranslate.asr.local_settings import CRISPASR_SETTINGS
     from livetranslate.translation.local.catalog import HYMT_18B_MODELS
     from livetranslate.translation.local.config import LOCAL_BACKEND, HYMT_GATEWAY_PORT_ENV
     import json
 
-    saved = {"translation_backend": LOCAL_BACKEND, LOCAL_BACKEND: {
-        "model": HYMT_18B_MODELS[0], "port": 8765, "context_turns": 2}}
+    saved = {"translation_backend": LOCAL_BACKEND, "asr_language": "ja", "target_language": "zh-hant",
+             LOCAL_BACKEND: {"model": HYMT_18B_MODELS[0], "port": 8765, "context_turns": 2}}
     path = tmp_path / "settings.json"
     path.write_text(json.dumps(saved))
     monkeypatch.setattr(launcher, "SETTINGS_FILE", path)
@@ -186,10 +187,12 @@ def test_hymt_gateway_lifecycle_is_managed_across_restart(monkeypatch, tmp_path)
         assert store.snapshot() == ()
         if len(boots) == 1:
             assert not legacy.exists()
+            config = gateway.service._settings.get()
+            assert (config.source_lang, config.target_lang) == ("ja", "zh-hant")
             from livetranslate.translation.translator import Translator, HYMT_PROFILE
             monkeypatch.setenv(PORT_ENV, env[PORT_ENV])
             monkeypatch.setenv(TOKEN_ENV, env[TOKEN_ENV])
-            translator = Translator("http://localhost/translate", "", "test", prompt_profile=HYMT_PROFILE)
+            translator = Translator("http://localhost/v1/chat/completions", "", "test", prompt_profile=HYMT_PROFILE)
             assert translator.record_source("one", 1) == "one"
             # Simulate losing the acknowledgement after the real IPC server records.
             from livetranslate.translation import translator as translator_module
@@ -206,29 +209,40 @@ def test_hymt_gateway_lifecycle_is_managed_across_restart(monkeypatch, tmp_path)
             assert tries == [{"segment_id": 2, "text": "two"}] * 2
             assert call("history_record", segment_id=2, text="two")["segment_id"] == 2
             assert store.get_context(2) == "one\ntwo"
+            tries.clear()
+            with patch.object(translator_module, "managed_request", lose_first_ack):
+                assert translator.record_source("two finalized", 3, replaces_segment_id=2) == "two finalized"
+            assert tries == [{"segment_id": 3, "text": "two finalized", "replaces_segment_id": 2}] * 2
             with pytest.raises(OSError):
-                request(env[PORT_ENV], "wrong-token", "history_record", segment_id=3, text="bad")
-            assert store.snapshot() == ("one", "two")
+                request(env[PORT_ENV], "wrong-token", "history_record", segment_id=4, text="bad")
+            assert store.snapshot() == ("one", "two finalized")
             translator.clear_shared_history()
             assert store.snapshot() == ()
-            translator.record_source("three", 3)
+            translator.record_source("three", 4, replaces_segment_id=3)
             assert store.snapshot() == ("three",)
 
             # Prove restart and runtime updates don't reread the file.
             path.unlink()
-            hot = {**saved, "timeout": 7, LOCAL_BACKEND: {**saved[LOCAL_BACKEND], "context_turns": 0}}
+            hot = {**saved, "timeout": 7, "asr_language": "en", "target_language": "ja",
+                   LOCAL_BACKEND: {**saved[LOCAL_BACKEND], "context_turns": 0}}
             assert call("commit", saved=hot, restart=False, revision=1)["revision"] == 1
-            assert gateway.service._settings.get().context_turns == 0
-            assert gateway.service._settings.get().timeout == 7
+            config = gateway.service._settings.get()
+            assert config.context_turns == 0
+            assert config.timeout == 7
+            assert (config.source_lang, config.target_lang) == ("en", "ja")
             # Repeated ACK after a lost reply is idempotent.
             assert call("commit", saved=hot, restart=False, revision=1)["revision"] == 1
-            next_saved = {**hot, LOCAL_BACKEND: {**hot[LOCAL_BACKEND], "port": 8766, "context_turns": 5}}
+            next_saved = {**hot, "target_language": "zh-hans",
+                          CRISPASR_SETTINGS: {"asr_model": "haas-ja-v1.0"},
+                          LOCAL_BACKEND: {**hot[LOCAL_BACKEND], "port": 8766, "context_turns": 5}}
             call("commit", saved=next_saved, restart=True, revision=2)
-            assert gateway.service._settings.get().context_turns == 0
+            assert gateway.service._settings.get() is config
             app.wait.return_value = launcher.RESTART_EXIT_CODE
         else:
             assert boot["saved"][LOCAL_BACKEND]["port"] == 8766
-            assert gateway.service._settings.get().context_turns == 5
+            config = gateway.service._settings.get()
+            assert config.context_turns == 5
+            assert (config.source_lang, config.target_lang) == ("ja", "zh-hans")
             app.wait.return_value = 0
         return app
 

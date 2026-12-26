@@ -7,15 +7,19 @@ from livetranslate.config.defaults import API_MODEL_DEFAULTS, DIRECT_TRANSLATOR_
 from livetranslate.config.defaults import LOCAL_TRANSLATION_DEFAULTS, USER_DEFAULTS
 
 from livetranslate.config.defaults import LOCAL_HOST, HY_MT_OPTIONS, PLAMO_OPTIONS, SERVER_DEFAULTS
+from livetranslate.config.languages import TARGET_LANGUAGES
 
 
 from livetranslate.translation.local.catalog import MODEL_ASSETS, PLAMO_MODEL, PLAMO_MODELS, HYMT_18B_MODELS, HYMT_7B_MODELS
+from livetranslate.translation.protocol import CHAT_COMPLETIONS_PATH
 
 
 from livetranslate.paths import DEFAULT_LLAMA_DIR, MODEL_DIR as DEFAULT_MODEL_DIR, resolve_user_path
 LOCAL_BACKEND = "llama_cpp_local"
 LLAMA_SERVER_EXECUTABLE = "llama-server.exe"
 HYMT_GATEWAY_PORT_ENV = "LIVETRANSLATE_HYMT_GATEWAY_PORT"
+# Slots stay consistent when subtitle lines are added, removed or reordered.
+EXTRA_TARGET_SLOTS = {code: str(slot) for slot, (code, _) in enumerate(TARGET_LANGUAGES, 1)}
 
 
 def selected_model(settings):
@@ -42,6 +46,10 @@ def sampling_options(model, overrides):
     return {**defaults, **(options.get(sampling_key(model)) or {})}
 
 
+def gateway_url(port):
+    return f"http://{LOCAL_HOST}:{port}{CHAT_COMPLETIONS_PATH}" if port else ""
+
+
 def local_model_config(settings):
     """Build the client configuration for the committed local server settings."""
     local = settings.get(LOCAL_BACKEND) or {}
@@ -51,12 +59,11 @@ def local_model_config(settings):
     # Hy-MT3 retains its configured raw llama-server port. The managed launcher
     # supplies the separate translation-only gateway port to the GUI process.
     gateway_port = port if model in PLAMO_MODELS else os.environ.get(HYMT_GATEWAY_PORT_ENV)
-    api_base = f"http://{LOCAL_HOST}:{gateway_port}/translate" if gateway_port else ""
     # llama-server's n_predict may be negative (unlimited or context-bound).
     n_predict = local.get("n_predict", SERVER_DEFAULTS["n_predict"])
     return {
         "name": model, "model": model,
-        "api_base": api_base,
+        "api_base": gateway_url(gateway_port),
         "api_key": "", "proxy": API_MODEL_DEFAULTS["proxy"],
         "prompt_profile": "plamo3" if model in PLAMO_MODELS else "hymt3",
         "thinking_style": DIRECT_TRANSLATOR_THINKING_STYLE,

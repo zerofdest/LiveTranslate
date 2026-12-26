@@ -416,6 +416,42 @@ def test_periodic_punctuation_cuts_reset_only_max_speech_clock():
     assert len(speech.frames) == requests[-1].end // N - speech.discarded_frames
 
 
+def test_periodic_silence_reuses_the_previous_asr_start_after_two_splits():
+    from livetranslate.asr.crispasr import _CaptureSession
+
+    detector = VADEndpointDetector(.6, .35, 32, 8, periodic_asr=True,
+                                   periodic_interval_ms=1024)
+    engine = Mock()
+    session = _CaptureSession(engine, 7)
+    model = Mock()
+    pcm = np.arange(102 * N, dtype=np.float32)
+    first_cut, second_cut = 1350 * 16, 2600 * 16
+    full_result = "新しい二文目です。最後まで話しました。"
+    model.transcribe.side_effect = [
+        ("一文目です。続きです？", ("一文目です。", first_cut)),
+        ("二文目です。続きです？", ("二文目です。", second_cut - first_cut)),
+        full_result,
+    ]
+    requests = []
+    for i in range(102):
+        request = detector.process(pcm[i*N:(i+1)*N], .8 if i < 100 else .1)
+        if request is not None:
+            requests.append(request)
+            session._run_periodic_asr(model, request, "ja")
+
+    assert [(request.reason, request.end) for request in requests] == [
+        ("periodic", 64*N), ("periodic", 96*N), ("silence", 102*N),
+    ]
+    for call, (start, end) in zip(model.transcribe.call_args_list,
+                                 [(0, 64*N), (first_cut, 96*N), (first_cut, 102*N)], strict=True):
+        np.testing.assert_array_equal(call.args[0], pcm[start:end])
+    assert [call.args[5:] for call in engine.on_result.call_args_list] == [
+        ("一文目です。", False), ("二文目です。", False), (full_result, True),
+    ]
+    assert requests[-1].speech.next_start == second_cut
+    assert requests[-1].speech.discarded_frames == first_cut // N
+
+
 def test_periodic_custom_interval_on_frame_grid_and_live_update():
     detector = VADEndpointDetector(.6, .35, 1000, 8, periodic_asr=True, periodic_interval_ms=1024)
     times = []
@@ -637,7 +673,7 @@ def test_hot_settings_keep_model_and_source_change_restarts_session():
     app._asr_queue.put(None)
     app._asr_loop()
     assert [c.args for c in app._process_segment_text.call_args_list] == [
-        ("old", "ja", 12, 320, None), ("new", "en", 13, 640, None)]
+        ("old", "ja", 12, 320, None, None), ("new", "en", 13, 640, None, None)]
     app._audio.source_revision = 2
     app._configure_crispasr({CRISPASR_SETTINGS: {"max_speech": 2.5}})
     app._start_crispasr_session.assert_called_once_with()

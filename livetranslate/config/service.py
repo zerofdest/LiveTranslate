@@ -13,7 +13,7 @@ from livetranslate.translation.local.config import LOCAL_BACKEND, local_model_co
 from livetranslate.translation.prompts import OPENAI_PROFILE, translation_prompts
 from livetranslate.translation.glossary import (
     GLOSSARY_INDEX_FILE, glossary_needs_update,
-    prepare_glossary_settings, _restore_glossary_file,
+    backup_glossary_files, prepare_glossary_settings, restore_glossary_files,
 )
 
 log = logging.getLogger("LiveTranslate.Settings")
@@ -225,18 +225,18 @@ class SettingsService(QObject):
             previous_local = previous.get(LOCAL_BACKEND) or {}
             output = self._glossary_path
             compile_glossary = (
-                (prepare_glossary or force_glossary)
-                and bool(str(local.get("glossary_path") or "").strip())
-                and glossary_needs_update(local, previous_local, force=force_glossary)
+                force_glossary
+                or (prepare_glossary and bool(str(local.get("glossary_path") or "").strip())
+                    and glossary_needs_update(local, previous_local))
             )
-            backup = output.read_bytes() if compile_glossary and output.exists() else None
+            backups = backup_glossary_files(output) if compile_glossary else {}
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
             log.warning("Invalid settings transaction: %s", error)
             return CommitResult(False)
 
         # A displayed draft may include resolved defaults, but Confirm without
         # edits does not persist them or trigger an IPC update.
-        if proposed == previous and not force_write and not force_glossary and not compile_glossary:
+        if proposed == previous and not force_write and not compile_glossary:
             if restart:
                 self.restart_requested.emit()
             return CommitResult(True, restart)
@@ -244,8 +244,11 @@ class SettingsService(QObject):
         try:
             if prepare_glossary or force_glossary:
                 local.pop("host", None)
-                glossary_error = prepare_glossary_settings(local, previous_local, output=output, force=force_glossary)
+                glossary_error = prepare_glossary_settings(
+                    local, previous_local, output=output, force=force_glossary, backups=backups)
             if proposed == previous and not force_write:
+                if glossary_error:
+                    self.glossary_warning.emit(glossary_error)
                 if restart:
                     self.restart_requested.emit()
                 return CommitResult(True, restart, glossary_error)
@@ -255,7 +258,7 @@ class SettingsService(QObject):
             log.warning("Settings transaction failed: %s", error)
             if compile_glossary:
                 try:
-                    _restore_glossary_file(backup, output)
+                    restore_glossary_files(backups)
                 except OSError:
                     log.exception("Unable to restore glossary after failed settings save")
             return CommitResult(False)

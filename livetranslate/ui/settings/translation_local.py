@@ -1,7 +1,8 @@
 """Settings and downloads for local llama.cpp translation."""
 
-from livetranslate.config.defaults import LOCAL_TRANSLATION_DEFAULTS, DEFAULT_SOURCE_LANGUAGE
+from livetranslate.config.defaults import LOCAL_TRANSLATION_DEFAULTS
 
+import os
 import re
 
 from PyQt6.QtCore import QSignalBlocker, Qt, QUrl, pyqtSignal
@@ -24,15 +25,15 @@ from PyQt6.QtWidgets import (
 )
 
 from livetranslate.ui.message_box import SilentMessageBox
-from livetranslate.i18n import t, DEFAULT_TARGET_LANGUAGE
-from livetranslate.translation.plamo.client import flusher_url
+from livetranslate.i18n import t
 from livetranslate.translation.glossary import glossary_path
 from livetranslate.translation.local.config import (
-    DEFAULT_LLAMA_DIR, DEFAULT_MODEL_DIR, HY_MT_OPTIONS,
+    DEFAULT_LLAMA_DIR, DEFAULT_MODEL_DIR, HY_MT_OPTIONS, HYMT_GATEWAY_PORT_ENV,
     LLAMA_SERVER_EXECUTABLE, SERVER_DEFAULTS,
-    sampling_key, sampling_options, selected_model,
+    gateway_url, sampling_key, sampling_options, selected_model,
 )
 from livetranslate.translation.local.catalog import LLAMA_EXECUTABLE, LLAMA_PACKAGES, LLAMA_RELEASE_URL, MIN_LLAMA_BUILD, MODEL_ASSETS, PLAMO_MODELS
+from livetranslate.translation.protocol import FLUSHER_API_KEY
 from livetranslate.ui.settings.local_controls import LocalSettingsHelpers
 from livetranslate.ui.settings.runtime_validation import (
     DownloadTarget, RuntimeConfirmation, RuntimeStatus,
@@ -50,12 +51,9 @@ class LocalTranslationSettings(RuntimeConfirmation, LocalSettingsHelpers, QGroup
     confirmation_checked = pyqtSignal(bool)
     confirmation_problem = pyqtSignal(object)
     model_changed = pyqtSignal()
-    glossary_update_requested = pyqtSignal(str)
 
     def __init__(self, settings):
         super().__init__(t("group_llama_local"))
-        self._flusher_source_lang = DEFAULT_SOURCE_LANGUAGE
-        self._flusher_target_lang = DEFAULT_TARGET_LANGUAGE
         sampling_keys = {sampling_key(model) for model in MODEL_ASSETS}
         self._model_options = {
             key: dict(value) for key, value in (settings.get("model_options") or {}).items()
@@ -83,9 +81,6 @@ class LocalTranslationSettings(RuntimeConfirmation, LocalSettingsHelpers, QGroup
         self._glossary_open_folder = QPushButton(t("local_open_folder"))
         self._glossary_open_folder.setToolTip("Open the folder containing the selected glossary file.")
         self._glossary_open_folder.clicked.connect(self._open_glossary_folder)
-        self._glossary_update = QPushButton("Update")
-        self._glossary_update.setToolTip("Validate and regenerate the shared glossary index when Settings is confirmed.")
-        self._glossary_update.clicked.connect(self._request_glossary_update)
         self._glossary_open = QPushButton(t("glossary_open"))
         self._glossary_open.setToolTip(t("glossary_open_hint"))
         self._glossary_open.clicked.connect(self._open_glossary)
@@ -96,7 +91,6 @@ class LocalTranslationSettings(RuntimeConfirmation, LocalSettingsHelpers, QGroup
         glossary_row.addStretch(1)
         glossary_row.addWidget(self._glossary_browse)
         glossary_row.addWidget(self._glossary_open_folder)
-        glossary_row.addWidget(self._glossary_update)
         glossary_row.addWidget(self._glossary_open)
         glossary_controls.addLayout(glossary_row)
         self._glossary_section = QWidget()
@@ -179,11 +173,14 @@ class LocalTranslationSettings(RuntimeConfirmation, LocalSettingsHelpers, QGroup
         )
         self._flusher_link.setOpenExternalLinks(True)
         flusher_layout.addWidget(self._flusher_link)
-        flusher_layout.addWidget(QLabel("Recommended:--parallel>=3\nRequest Method: GET\nResponse Style: Google Translate"))
-        flusher_layout.addWidget(QLabel("Flusher URL"))
+        flusher_layout.addWidget(QLabel(
+            f"Flusher: POST · OpenAI-compatible API · OpenAI response\nAPI key: {FLUSHER_API_KEY}"
+        ))
+        flusher_layout.addWidget(QLabel("Chat Completions URL"))
         url_row = QHBoxLayout()
         self._flusher_url = QLineEdit()
         self._flusher_url.setReadOnly(True)
+        self._flusher_url.setToolTip("Uses the current LiveTranslate source and target languages.")
         url_row.addWidget(self._flusher_url, 1)
         copy_button = QPushButton(t("local_copy_link"))
         copy_button.clicked.connect(lambda: QApplication.clipboard().setText(self._flusher_url.text()))
@@ -196,15 +193,10 @@ class LocalTranslationSettings(RuntimeConfirmation, LocalSettingsHelpers, QGroup
         self._load_model_options()
         self._model_combo.currentTextChanged.connect(self._change_model)
 
-    def set_flusher_languages(self, source_lang, target_lang):
-        self._flusher_source_lang = source_lang
-        self._flusher_target_lang = target_lang
-        self._refresh_flusher_url()
-
     def _refresh_flusher_url(self):
-        self._flusher_section.setVisible(self._model in PLAMO_MODELS)
-        url = flusher_url(self._port.value(), self._flusher_source_lang, self._flusher_target_lang)
-        self._flusher_url.setText(url)
+        port = self._port.value() if self._model in PLAMO_MODELS else os.environ.get(HYMT_GATEWAY_PORT_ENV)
+        self._flusher_section.setVisible(bool(port))
+        self._flusher_url.setText(gateway_url(port))
         self._flusher_url.setCursorPosition(0)
 
 
@@ -234,14 +226,14 @@ class LocalTranslationSettings(RuntimeConfirmation, LocalSettingsHelpers, QGroup
         self._glossary_edit.setEnabled(True)
         self._glossary_browse.setEnabled(True)
         self._update_glossary_buttons()
-        self._port.setToolTip("PLaMo Google-style /translate port." if self._model in PLAMO_MODELS else "")
+        self._port.setToolTip("Chat Completions gateway port." if self._model in PLAMO_MODELS
+                              else "Raw llama-server port. Use the Chat Completions URL for translation.")
         self._context_turns.setToolTip(t("context_turns_hint"))
 
     def _update_glossary_buttons(self):
         has_path = bool(self._glossary_edit.text().strip())
         self._glossary_open_folder.setEnabled(has_path)
         self._glossary_open.setEnabled(has_path)
-        self._glossary_update.setEnabled(True)
 
     def _open_glossary_folder(self):
         value = self._glossary_edit.text().strip()
@@ -279,9 +271,6 @@ class LocalTranslationSettings(RuntimeConfirmation, LocalSettingsHelpers, QGroup
         except (OSError, RuntimeError, ValueError) as error:
             SilentMessageBox.warning(self._glossary_section.window(), t("glossary_open"),
                                 t("glossary_open_failed").format(error=error))
-
-    def _request_glossary_update(self):
-        self.glossary_update_requested.emit(self._glossary_edit.text().strip())
 
     def _choose_glossary(self):
         path, _ = QFileDialog.getOpenFileName(self, "Select glossary", self._glossary_edit.text(),

@@ -24,7 +24,7 @@ from livetranslate import app
 assert not {"numpy", "PyQt6", "livetranslate.gui", "livetranslate.launcher"} & sys.modules.keys()
 from livetranslate.translation.translator import Translator, PLAMO_PROFILE, HYMT_PROFILE
 for profile in (PLAMO_PROFILE, HYMT_PROFILE):
-    translator = Translator("http://127.0.0.1/translate", "none", "test", prompt_profile=profile)
+    translator = Translator("http://127.0.0.1/v1/chat/completions", "none", "test", prompt_profile=profile)
     assert translator._client is None
 assert not {"openai", "httpx"} & sys.modules.keys()
 """

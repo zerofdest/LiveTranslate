@@ -102,11 +102,12 @@ class VADReading:
 
 @dataclass
 class _SpeechRound:
-    # The VAD worker appends frames. The ASR worker alone advances next_start
-    # and drops committed whole frames from the front of the shared list.
+    # VAD appends frames. ASR alone updates the window state and drops frames.
     frames: list
     origin: int  # First PCM sample of this round on the capture clock.
     next_start: int = 0  # Published to VAD; relative to origin, not the buffer.
+    previous_start: int = 0  # Start of the last ASR window in this round.
+    previous_split: bool = False
     discarded_frames: int = 0
 
 
@@ -470,11 +471,16 @@ class _CaptureSession:
         import numpy as np
 
         speech = request.speech
-        start_sample = speech.next_start
+        silent_endpoint = request.reason == "silence"
+        start_sample = speech.previous_start if silent_endpoint else speech.next_start
+        replaces_previous_split = silent_endpoint and speech.previous_split
         first_frame, offset = divmod(start_sample, FRAME_SAMPLES)
         last_frame = request.end // FRAME_SAMPLES
-        pcm = np.concatenate(speech.frames[first_frame - speech.discarded_frames:
-                                           last_frame - speech.discarded_frames])[offset:]
+        # The next silence endpoint may replay this window from its start.
+        # Release older whole frames and retain the partial starting frame.
+        del speech.frames[:first_frame - speech.discarded_frames]
+        speech.discarded_frames = first_frame
+        pcm = np.concatenate(speech.frames[:last_frame - speech.discarded_frames])[offset:]
         if len(pcm) != request.end - start_sample:
             raise RuntimeError("Periodic ASR PCM does not match its requested sample range")
 
@@ -492,19 +498,18 @@ class _CaptureSession:
         text = text.strip()
         marks = sentence_end_count(text)
         history_text = ""
+        speech.previous_start = start_sample
+        speech.previous_split = False
         if request.final:
             history_text = text
             decision = "submit entire result to history" if text else "empty result"
+            if text and replaces_previous_split:
+                decision += " in place of the previous punctuation prefix if recorded"
         elif cut is not None:
             history_text, cut_samples = cut
             next_start = start_sample + cut_samples
-            # A continuously speaking round can now outlive Max speech. Free
-            # committed whole frames, keeping the partial frame at the cut and
-            # every sample needed by queued requests. Only ASR removes frames.
-            discard = next_start // FRAME_SAMPLES
-            del speech.frames[:discard - speech.discarded_frames]
-            speech.discarded_frames = discard
             speech.next_start = next_start
+            speech.previous_split = bool(text and history_text)
             next_ms = next_start * 1000 / SAMPLE_RATE
             decision = f"next start {next_ms:.0f} ms, submit history prefix: {history_text}"
         else:
@@ -533,7 +538,7 @@ class _CaptureSession:
         })
         if text:
             self.engine.on_result(self.generation, text, elapsed, language,
-                                  len(pcm) * 1000 / SAMPLE_RATE, history_text)
+                                  len(pcm) * 1000 / SAMPLE_RATE, history_text, replaces_previous_split)
 
     def _put_segment(self, segment, language):
         # VAD must not block on ASR; a stalled ASR is an explicit error.

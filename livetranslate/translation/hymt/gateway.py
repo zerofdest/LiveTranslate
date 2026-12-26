@@ -11,18 +11,12 @@ from livetranslate.translation.glossary import get_glossary_index
 from livetranslate.translation.history import SourceHistoryStore
 from livetranslate.translation.hymt import diagnostics
 from livetranslate.translation.hymt.prompt import build_prompt, sanitize
-from livetranslate.translation.plamo.gateway import Handler, make_server
+from livetranslate.translation.plamo.gateway import Handler, make_server, request_target
 from livetranslate.translation.prompts import format_translation_prompt
 
+
 class HymtHandler(Handler):
-    @staticmethod
-    def extract_fields(fields):
-        # Unlike PLaMo, Hy-MT3 accepts the full application language catalog.
-        # In particular, keep "zh" as the source and "auto" as unspecified.
-        text, source, target = (fields.get(key) for key in ("q", "sl", "tl"))
-        if not all(isinstance(value, str) and value for value in (text, source, target)):
-            raise ValueError("q, sl and tl must contain non-empty text")
-        return text, source, target
+    max_source_chars = None
 
 
 class HymtService:
@@ -45,10 +39,12 @@ class HymtService:
     def update_settings(self, settings: GatewaySettings):
         self._settings.update(settings)
 
-    def translate(self, text, source_lang, target_lang):
+    def translate(self, text, *, include_history=False, extra_slot=None):
         import httpx
 
         settings = self._settings.get()
+        source_lang = settings.source_lang
+        target_lang = request_target(settings, extra_slot)
         template = settings.prompt
         try:
             instruction = format_translation_prompt(template, source_lang, target_lang)
@@ -59,9 +55,10 @@ class HymtService:
         glossary = (get_glossary_index(self.glossary_output, settings.glossary_revision)
                     if settings.glossary_enabled
                     else None)
+        history = self.history_store.get_context(settings.context_turns) if include_history else ""
         prompt = build_prompt(
             text, instruction,
-            background_text=self.history_store.get_context(settings.context_turns),
+            background_text=history,
             glossary_index=glossary,
         )
         payload = {"model": self.model, "prompt": prompt, "max_tokens": self.max_tokens,
@@ -81,9 +78,11 @@ class HymtService:
         reported = result.get("usage") or {}
         diagnostics.report_usage(label, SimpleNamespace(**reported), writer=self._console)
         usage = {key: reported.get(key) or 0 for key in ("prompt_tokens", "completion_tokens")}
-        translated = sanitize(result["choices"][0]["text"] or "").strip()
+        choice = result["choices"][0]
+        translated = sanitize(choice["text"] or "").strip()
+        finish_reason = "length" if choice.get("finish_reason") == "length" else "stop"
         # Unlike PLaMo, do not retry, substitute the input, or generate warnings.
-        return translated, usage, []
+        return translated, usage, [], source_lang, finish_reason
 
 
 def make_hymt_server(port, service):

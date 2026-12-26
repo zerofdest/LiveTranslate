@@ -225,10 +225,12 @@ class LiveTranslateApp:
             and self._crispasr_audio_revision == self._audio.source_revision
         )
 
-    def _on_crispasr_result(self, generation, text, asr_ms, source_lang, vad_ms, history_text=None):
+    def _on_crispasr_result(self, generation, text, asr_ms, source_lang, vad_ms, history_text=None,
+                            replaces_previous_split=False):
         with self._asr_lock:
             if self._accept_asr_results and self._is_current_crispasr_session(generation):
-                self._enqueue_asr((generation, text, asr_ms, source_lang, vad_ms, history_text))
+                self._enqueue_asr((generation, text, asr_ms, source_lang, vad_ms,
+                                   history_text, replaces_previous_split))
 
     def _on_model_changed(self, model_config: dict):
         log.info(
@@ -249,8 +251,6 @@ class LiveTranslateApp:
             system_prompt=prompt,
             prompt_profile=profile,
             proxy=model_config.get("proxy", API_MODEL_DEFAULTS["proxy"]),
-            **({"no_system_role": model_config.get("no_system_role", API_MODEL_DEFAULTS["no_system_role"])}
-               if profile == OPENAI_PROFILE else {}),
             thinking_style=model_config.get("thinking_style", API_MODEL_DEFAULTS["thinking_style"]),
             json_response=model_config.get("json_response", API_MODEL_DEFAULTS["json_response"]),
             timeout=timeout,
@@ -380,7 +380,7 @@ class LiveTranslateApp:
                     diagnostics.append(f"{lang}: {e}")
         return diagnostics
 
-    def _translate_segment(self, msg_id, text, source_lang, history_text=None):
+    def _translate_segment(self, msg_id, text, source_lang, history_text=None, replaces_segment_id=None):
         # Periodic results supply their own history text. An empty string is
         # a preview. None retains the history behavior of legacy ASR results.
         # Resolve the active model and target once when this queued segment starts.
@@ -399,15 +399,16 @@ class LiveTranslateApp:
                                           plamo, remember=shared or history_text is None)
             finally:
                 # Primary and extra requests must see the same prior history.
-                # Append after both even if the translation failed or was skipped.
+                # Commit after both even if translation failed or was skipped.
                 source = text if history_text is None else history_text
                 if shared and source:
                     try:
-                        translator.record_source(source, msg_id)
+                        translator.record_source(source, msg_id, replaces_segment_id=replaces_segment_id)
                     except (OSError, ValueError) as exc:
                         log.warning("Unable to record source history for segment %s: %s", msg_id, exc)
                 elif history_text:
-                    translator.remember_source(history_text)
+                    translator.remember_source(history_text, segment_id=msg_id,
+                                               replaces_segment_id=replaces_segment_id)
         finally:
             with self._translation_lock:
                 self._active_translator = None
@@ -554,8 +555,8 @@ class LiveTranslateApp:
 
     def _process_segment_text(
         self, text: str, source_lang: str, asr_ms: float = 0, vad_ms: float | None = None,
-        history_text: str | None = None,
-    ):
+        history_text: str | None = None, replaces_segment_id: int | None = None,
+    ) -> int | None:
         """Send an already transcribed result to the subtitle and translation pipeline."""
         original_text = text.strip()
         # Ignore punctuation/whitespace only for matching; accepted text stays unchanged.
@@ -582,7 +583,8 @@ class LiveTranslateApp:
 
         # Include same-language segments so subtitle completion
         # cannot overtake an earlier translation. Never wait for inference here.
-        self._translation_queue.put_nowait((msg_id, original_text, source_lang, history_text))
+        self._translation_queue.put_nowait((msg_id, original_text, source_lang, history_text, replaces_segment_id))
+        return msg_id
 
     def _capture_loop(self):
         while self._running:
@@ -607,10 +609,16 @@ class LiveTranslateApp:
         self._asr_queue.put_nowait(result)
 
     def _asr_loop(self):
+        previous_generation = previous_msg_id = None
         while (result := self._asr_queue.get()) is not None:
-            generation, text, asr_ms, source_lang, vad_ms, history_text = result
+            generation, text, asr_ms, source_lang, vad_ms, history_text, replaces_previous_split = result
             with self._asr_lock:
                 if self._is_current_crispasr_session(generation):
-                    self._process_segment_text(text, source_lang, asr_ms, vad_ms, history_text)
+                    # A filtered split has no message ID to replace.
+                    replaces_segment_id = (previous_msg_id if replaces_previous_split
+                                           and previous_generation == generation else None)
+                    previous_msg_id = self._process_segment_text(
+                        text, source_lang, asr_ms, vad_ms, history_text, replaces_segment_id)
+                    previous_generation = generation
 
 

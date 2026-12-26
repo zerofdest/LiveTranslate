@@ -398,28 +398,39 @@ def test_cancel_pending_validation_cannot_commit(transaction, monkeypatch):
 def test_glossary_refresh_and_rollback(transaction, tmp_path, monkeypatch):
     p, restart, applied, path = transaction(translation_backend=LOCAL_BACKEND)
     source = tmp_path / "terms.txt"
-    source.write_text("a,b\n")
+    source.write_text("a,b\n", encoding="utf-8")
     p._local_translation._glossary_edit.setText(str(source))
-    p._update_glossary(str(source))
-    output = tmp_path / "glossary_index.json"
-    assert not output.exists()
-    p._confirm_settings()
+    output, json_export, hymt_export = (tmp_path / name for name in
+                                       ("glossary_index.json", "glossary.json", "Hy-MT3_glossary.txt"))
+    outputs = (output, json_export, hymt_export)
+    assert not any(file.exists() for file in outputs)
+    p._confirm_button.click()
     first = json.loads(path.read_text())
-    assert GlossaryIndex.load(output, first[LOCAL_BACKEND]["glossary_revision"]).match("a") == [{"source":"a","target":"b"}]
-    original_index = output.read_bytes()
+    first_terms = [{"source": "a", "target": "b"}]
+    assert GlossaryIndex.load(output, first[LOCAL_BACKEND]["glossary_revision"]).match("a") == first_terms
+    assert json.loads(json_export.read_text(encoding="utf-8")) == first_terms
+    assert hymt_export.read_bytes() == b"a translates to b\n"
+    original_outputs = [file.read_bytes() for file in outputs]
     p.show()
-    source.write_text("a,c\n")
-    p._update_glossary(str(source))
-    assert output.read_bytes() == original_index
+    source.write_text("a,c\n", encoding="utf-8")
+    assert [file.read_bytes() for file in outputs] == original_outputs
     with monkeypatch.context() as m:
         m.setattr("livetranslate.config.settings._save_settings", Mock(return_value=False))
-        p._confirm_settings()
-        assert output.read_bytes() == original_index
+        p._confirm_button.click()
+        assert [file.read_bytes() for file in outputs] == original_outputs
         assert json.loads(path.read_text()) == first
-    p._confirm_settings()
+    p._confirm_button.click()
     second = json.loads(path.read_text())
-    assert GlossaryIndex.load(output, second[LOCAL_BACKEND]["glossary_revision"]).match("a") == [{"source":"a","target":"c"}]
+    second_terms = [{"source": "a", "target": "c"}]
+    assert GlossaryIndex.load(output, second[LOCAL_BACKEND]["glossary_revision"]).match("a") == second_terms
+    assert json.loads(json_export.read_text(encoding="utf-8")) == second_terms
+    assert hymt_export.read_bytes() == b"a translates to c\n"
     assert first[LOCAL_BACKEND]["glossary_revision"] != second[LOCAL_BACKEND]["glossary_revision"]
+    p.show()
+    hymt_export.unlink()
+    p._confirm_button.click()
+    assert hymt_export.read_bytes() == b"a translates to c\n"
+    assert json.loads(path.read_text()) == second
     restart.assert_not_called()
 
 
@@ -461,7 +472,7 @@ def test_drafts_cancel_and_confirm_without_restarting(transaction, qt):
     p._crispasr_local._asr_combo.setCurrentText("haas-ja-v1.0")
     assert p._asr_lang.currentData() == "ja"
     assert not p._asr_lang.isEnabled()
-    assert p._local_translation._flusher_source_lang == "ja"
+    assert p._local_translation._flusher_url.text().endswith("/v1/chat/completions")
     assert p.get_settings()["asr_language"] == "en"  # Still a draft.
     p.close()
     p.show()

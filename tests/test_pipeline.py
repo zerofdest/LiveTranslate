@@ -121,7 +121,7 @@ def test_asr_filler_filter_precedes_history_translation_and_subtitles(pipeline):
     accepted = ("あい", "あ、い。", "OK", "うん、そうだね。", "ああ、そう。", "うん、うん", "1+1")
     for number, text in enumerate(accepted, 1):
         app._process_segment_text(text, "ja")
-        assert app._translation_queue.get_nowait() == (number, text, "ja", None)
+        assert app._translation_queue.get_nowait() == (number, text, "ja", None, None)
     assert app._overlay.add_message.call_count == len(accepted)
 
 
@@ -144,7 +144,7 @@ def test_stop_drains_final_asr_translation_and_clears_history(pipeline):
     store = history.SourceHistoryStore()
     app._subwin = None
     app._translator = Mock(uses_plamo_gateway=True, uses_shared_source_history=True, last_usage=(0, 0), last_plamo_warnings=())
-    app._translator.record_source.side_effect = lambda text, segment_id: store.record(segment_id, text)
+    app._translator.record_source.side_effect = lambda text, segment_id, **kw: store.record(segment_id, text, **kw)
     def clear():
         assert store.snapshot() == tuple([*(f"segment{i}" for i in range(10, 30)), "final"])
         store.clear()
@@ -168,13 +168,14 @@ def test_stop_drains_final_asr_translation_and_clears_history(pipeline):
     assert not app._accept_asr_results
 
 
-def test_periodic_previews_receive_history_without_recording_it(pipeline):
+def test_periodic_previews_and_silence_replacement_in_fifo_history(pipeline):
     app = pipeline
     store = history.SourceHistoryStore()
     app._translator = Mock(uses_plamo_gateway=True, uses_shared_source_history=True,
                            last_usage=(0, 0), last_plamo_warnings=())
-    app._translator.record_source.side_effect = lambda text, segment_id: store.record(segment_id, text)
+    app._translator.record_source.side_effect = lambda text, segment_id, **kw: store.record(segment_id, text, **kw)
     seen = []
+    final_text = "固まった文。続きです？最後です。"
 
     def translate(text, source):
         seen.append((text, store.get_context(2)))
@@ -182,11 +183,15 @@ def test_periodic_previews_receive_history_without_recording_it(pipeline):
 
     app._translator.translate.side_effect = translate
     app._translator.with_target_language.return_value.translate.side_effect = translate
-    for text, history_text in (
-        ("前の文。", None), ("途中です", ""), ("固まった文。続きです？", "固まった文。"),
-        ("続きです？最後です。", "続きです？最後です。"),
+    app._translator.with_target_language.return_value.last_plamo_warnings = ()
+    for text, history_text, replaces_previous_split in (
+        ("前の文。", None, False), ("途中です", "", False),
+        ("固まった文。続きです？", "固まった文。", False),
+        (final_text, final_text, True),
+        ("あ。あ。", "あ。", False),  # Filler filter drops the split result before it is stored.
+        ("別の発話です。", "別の発話です。", True),
     ):
-        app._on_crispasr_result(1, text, 70, "ja", 3072, history_text)
+        app._on_crispasr_result(1, text, 70, "ja", 3072, history_text, replaces_previous_split)
     app._asr_queue.put(None)
     app._asr_loop()
     app._translation_queue.put(None)
@@ -195,11 +200,12 @@ def test_periodic_previews_receive_history_without_recording_it(pipeline):
     assert seen == [
         (text, context) for text, context in (
             ("前の文。", ""), ("途中です", "前の文。"), ("固まった文。続きです？", "前の文。"),
-            ("続きです？最後です。", "前の文。\n固まった文。"),
+            (final_text, "前の文。\n固まった文。"),
+            ("別の発話です。", f"前の文。\n{final_text}"),
         ) for _ in range(3)
     ]
-    assert store.snapshot() == ("前の文。", "固まった文。", "続きです？最後です。")
-    assert [call.args[1] for call in app._translator.record_source.call_args_list] == [1, 3, 4]
+    assert store.snapshot() == ("前の文。", final_text, "別の発話です。")
+    assert [call.args[1] for call in app._translator.record_source.call_args_list] == [1, 3, 4, 5]
 
 
 def test_recognition_to_real_overlay_and_subtitle(pipeline, qt):
