@@ -592,7 +592,7 @@ def test_min_speech_hot_update_during_pending_silence_and_forced_cuts():
 
 def test_haas_asr_settings_force_japanese():
     language = "en"
-    assert ASRSettings.from_settings({"asr_model": "haas-ja-v1.0"}, language).language == "ja"
+    assert ASRSettings.from_settings({"asr_model": "haas-ja-v1.5"}, language).language == "ja"
     for model in ("cohere-transcribe-2", "cohere-transcribe-2-nano"):
         assert ASRSettings.from_settings({"asr_model": model}, language).language == (language or "auto")
 
@@ -617,7 +617,7 @@ def test_native_streaming_vad_keeps_context_and_frees_it():
 
 @pytest.mark.parametrize("model,expected_backend,language,gpu_device", [
     ("cohere-transcribe-2", "cohere_v2", "auto", 0),
-    ("haas-ja-v1.0", "haas", "ja", 123),
+    ("haas-ja-v1.5", "haas", "ja", 123),
 ])
 def test_native_asr_accepts_cpu_or_gpu_and_releases_results(model, expected_backend, language, gpu_device):
     cfg = ASRSettings.from_settings({"asr_model": model}, language)
@@ -630,8 +630,9 @@ def test_native_asr_accepts_cpu_or_gpu_and_releases_results(model, expected_back
     lib.asr_count.return_value = 1
     lib.asr_text.return_value = "日本語".encode()
     asr = ASRModel(lib, cfg.asr_path, cfg.backend, cfg.language)
-    _, backend, ptr = lib.asr_open.call_args.args
+    model_path, backend, ptr = lib.asr_open.call_args.args
     params = C.cast(ptr, C.POINTER(OpenParams)).contents
+    assert model_path.endswith(f"{model}-q8_0.gguf".encode())
     assert backend == expected_backend.encode()
     assert (params.abi_version, params.use_gpu) == (2, 1)
     lib.gpu_device.assert_not_called()

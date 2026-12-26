@@ -1,5 +1,5 @@
 """Language catalogs and selection rules shared by the GUI and Gateway."""
-from livetranslate.config.defaults import DEFAULT_SOURCE_LANGUAGE, DEFAULT_TARGET_LANGUAGE
+from livetranslate.config.defaults import DEFAULT_SOURCE_LANGUAGE, DEFAULT_TARGET_LANGUAGE, HAAS_ASR_MODEL
 
 SOURCE_LANGUAGES = (
     ("auto", None),  # Display name comes from t("asr_lang_auto")
@@ -63,6 +63,12 @@ _TARGET_NAMES = dict(TARGET_LANGUAGES)
 PLAMO_TARGET_LANGUAGES = tuple((code, _TARGET_NAMES[code]) for code in PLAMO_TARGET_CODES)
 
 
+def same_translation_language(source_lang, target_lang):
+    return source_lang == target_lang or (
+        source_lang == "zh" and target_lang in ("zh-hans", "zh-hant")
+    )
+
+
 def target_languages_for_model(model=None):
     model = model or {}
     if model.get("prompt_profile") == "plamo3" or "plamo" in str(model.get("model", "")).lower():
@@ -72,7 +78,7 @@ def target_languages_for_model(model=None):
 
 def source_languages_for_model(asr_model=None):
     """Return the source-language catalog supported by the selected ASR model."""
-    if asr_model == "haas-ja-v1.0":
+    if asr_model == HAAS_ASR_MODEL:
         return (("ja", dict(SOURCE_LANGUAGES)["ja"]),)
     return SOURCE_LANGUAGES
 

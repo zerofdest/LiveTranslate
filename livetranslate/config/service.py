@@ -6,8 +6,10 @@ import logging
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from livetranslate.config import settings as store
-from livetranslate.config.defaults import API_MODEL_DEFAULTS, USER_DEFAULTS
-from livetranslate.asr.local_settings import ASR_DEFAULT, CRISPASR_SETTINGS, asr_restart_key
+from livetranslate.config.defaults import API_MODEL_DEFAULTS, ASR_LANGUAGE_MODELS_KEY, USER_DEFAULTS
+from livetranslate.asr.local_settings import (
+    ASR_DEFAULT, CRISPASR_SETTINGS, asr_restart_key, normalize_asr_language_models,
+)
 from livetranslate.i18n import get_lang, source_language_selection, target_language_selection, UI_LANGUAGES
 from livetranslate.translation.local.config import LOCAL_BACKEND, local_model_config, server_command
 from livetranslate.translation.prompts import OPENAI_PROFILE, translation_prompts
@@ -71,7 +73,7 @@ class SettingsService(QObject):
         self._path = path
         self._glossary_path = glossary_path or GLOSSARY_INDEX_FILE
         self._settings = deepcopy(saved_settings if saved_settings is not None else (store._load_saved_settings(path) or {}))
-        store._strip_retired_settings(self._settings)
+        store._migrate_settings(self._settings)
         self._persisted = deepcopy(self._settings)
         self._startup_ui_lang = get_lang()
         self._started = False
@@ -125,7 +127,8 @@ class SettingsService(QObject):
         return active_model_for(self._settings)
 
     def _normalize(self, proposed):
-        store._strip_retired_settings(proposed)
+        store._migrate_settings(proposed)
+        proposed[ASR_LANGUAGE_MODELS_KEY] = normalize_asr_language_models(proposed.get(ASR_LANGUAGE_MODELS_KEY))
         if self._config is None:
             return
         models = proposed.get("models")

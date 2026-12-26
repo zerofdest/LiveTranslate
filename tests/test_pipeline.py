@@ -125,6 +125,30 @@ def test_asr_filler_filter_precedes_history_translation_and_subtitles(pipeline):
     assert app._overlay.add_message.call_count == len(accepted)
 
 
+@pytest.mark.parametrize("source,target,extras", [
+    ("ja", "ja", {"ja"}),
+    ("zh", "zh-hans", {"zh-hant"}),
+    ("zh", "zh-hant", {"zh-hans"}),
+])
+def test_passthrough_publishes_subtitles_without_model_readiness(pipeline, source, target, extras):
+    app = pipeline
+    app._target_language = target
+    app._subwin.get_target_languages.return_value = extras
+    app._translator = Mock(uses_plamo_gateway=True, uses_shared_source_history=True)
+    app.translation_readiness = Mock()
+    app._process_segment_text("Original text", source)
+    app._translation_queue.put(None)
+    app._translation_loop()
+
+    app.translation_readiness.wait.assert_not_called()
+    app._translator.translate.assert_not_called()
+    app._translator.with_target_language.assert_not_called()
+    app._overlay.update_translation.assert_called_once_with(1, "", 0)
+    app._subwin.update_text.assert_called_once_with(
+        "Original text", dict.fromkeys({"", source, target, *extras}, "Original text"))
+    app._translator.record_source.assert_called_once_with("Original text", 1, replaces_segment_id=None)
+
+
 def test_normal_asr_result_has_its_own_log_prefix(pipeline, caplog):
     with caplog.at_level("INFO", logger="LiveTranslate"):
         pipeline._process_segment_text("いきましょうか。", "ja", 57, 2432)

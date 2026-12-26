@@ -101,6 +101,9 @@ OVERLAY_DEFAULTS = {
 
 # Local ASR/VAD defaults.
 ASR_DEFAULT = "cohere-transcribe-2"
+HAAS_ASR_MODEL = "haas-ja-v1.5"
+ASR_LANGUAGE_MODELS_KEY = "asr_language_models"
+DEFAULT_ASR_LANGUAGE_MODELS = {"ja": HAAS_ASR_MODEL, "other": ASR_DEFAULT}
 
 VAD_DEFAULT = "ggml-silero-v6.3.0"
 

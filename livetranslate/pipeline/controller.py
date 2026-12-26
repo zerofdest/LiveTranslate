@@ -16,6 +16,7 @@ from PyQt6.QtCore import QTimer
 from livetranslate.ui.message_box import SilentMessageBox
 from livetranslate.asr.crispasr import ASRSettings, CrispASREngine, SAMPLE_RATE
 from livetranslate.audio.capture import AudioCapture
+from livetranslate.config.languages import same_translation_language
 from livetranslate.translation.history import normalize_source
 from livetranslate.translation.translator import Translator, RepetitionError, APITranslationError
 from livetranslate.translation.prompts import OPENAI_PROFILE, translation_prompts
@@ -364,7 +365,11 @@ class LiveTranslateApp:
         plamo = getattr(translator, "uses_plamo_gateway", False) is True
         diagnostics = []
         for lang in sorted(extra_langs):
+            if same_translation_language(source_lang, lang):
+                tl_dict[lang] = text
+                continue
             try:
+                self._wait_translation_ready()
                 extra = translator.with_target_language(lang)
                 result = extra.translate(text, source_lang)
                 if plamo:
@@ -389,14 +394,13 @@ class LiveTranslateApp:
             translator = self._translator
             self._active_translator = translator
             target_lang = self._target_language
-            plamo = getattr(translator, "uses_plamo_gateway", False) is True
         try:
             shared = getattr(translator, "uses_shared_source_history", False) is True
             if shared:
                 text = normalize_source(text)
             try:
                 self._publish_translation(msg_id, text, source_lang, translator, target_lang,
-                                          plamo, remember=shared or history_text is None)
+                                          remember=shared or history_text is None)
             finally:
                 # Primary and extra requests must see the same prior history.
                 # Commit after both even if translation failed or was skipped.
@@ -416,30 +420,33 @@ class LiveTranslateApp:
             if retired:
                 translator.close()
 
-    def _publish_translation(self, msg_id, text, source_lang, translator, target_lang, plamo, remember):
+    def _wait_translation_ready(self):
+        readiness = getattr(self, "translation_readiness", None)
+        if readiness is not None and not readiness.wait():
+            raise RuntimeError("Local translation model did not become ready")
+
+    def _publish_translation(self, msg_id, text, source_lang, translator, target_lang, remember):
         extra_langs = set()
         if self._subwin and self._subwin.isVisible():
             extra_langs = self._subwin.get_target_languages() - {target_lang, source_lang}
 
-        if source_lang == target_lang and not plamo:
+        if same_translation_language(source_lang, target_lang):
             log.info(f"Same language ({source_lang}), no translation")
             if self._overlay:
                 self._overlay.update_translation(msg_id, "", 0)
                 self._overlay.update_stats(self._asr_count, self._translate_count, self._total_prompt_tokens, self._total_completion_tokens, self._compute_cost())
             if self._subwin and self._subwin.isVisible():
-                tl_dict = {target_lang: text, "": text}
+                tl_dict = {source_lang: text, target_lang: text, "": text}
                 self._translate_extra_langs(text, source_lang, extra_langs, tl_dict, translator)
                 self._subwin.update_text(text, tl_dict)
         else:
+            self._wait_translation_ready()
             self._translate_primary(msg_id, text, source_lang, translator, target_lang, extra_langs, remember)
 
     def _translation_loop(self):
         """One FIFO consumer; finish a whole segment before taking the next."""
         while (job := self._translation_queue.get()) is not None:
             try:
-                readiness = getattr(self, "translation_readiness", None)
-                if readiness is not None and not readiness.wait():
-                    raise RuntimeError("Local translation model did not become ready")
                 self._translate_segment(*job)
             except Exception as e:
                 log.error(f"Translation job failed: {e}", exc_info=True)

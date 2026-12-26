@@ -144,6 +144,17 @@ class _DownloadDialog(QDialog):
             self._close_btn.setEnabled(False)
 
 
+def show_asset_download(parent, asset, directory, *, auto_start=False):
+    dialog = _DownloadDialog(parent, asset, directory)
+    try:
+        if auto_start:
+            dialog._start()
+        return dialog.exec() == QDialog.DialogCode.Accepted
+    finally:
+        dialog.stop_worker()
+        dialog.deleteLater()
+
+
 class LocalSettingsHelpers:
     """Shared controls, status lights and downloads for local engines."""
 
@@ -236,9 +247,4 @@ class LocalSettingsHelpers:
         except (OSError, RuntimeError, ValueError) as error:
             SilentMessageBox.warning(self, t("local_download"), t("local_download_failed").format(error=error))
             return
-        dialog = _DownloadDialog(self, asset, directory)
-        try:
-            dialog.exec()
-        finally:
-            dialog.stop_worker()
-            dialog.deleteLater()
+        show_asset_download(self, asset, directory)

@@ -582,6 +582,25 @@ def test_plamo_inflight_retry_keeps_original_settings(monkeypatch, tmp_path):
     assert "new context" in observed[2][0] and observed[2][1] == 20
 
 
+@pytest.mark.parametrize("service_type,server_factory,profile", [
+    (gateway.PlamoService, gateway.make_server, PLAMO_PROFILE),
+    (hymt_gateway.HymtService, hymt_gateway.make_hymt_server, HYMT_PROFILE),
+])
+def test_external_gateway_passes_through_the_same_language(local_http, service_type, server_factory, profile):
+    config = GatewaySettings.from_settings({"asr_language": "zh", "target_language": "zh-hant"}, profile)
+    backend = ThreadingHTTPServer(("127.0.0.1", 0), FakeLlama)
+    backend.requests, backend.responses = [], []
+    service = service_type(backend.server_port, "model", settings=config)
+    with serving(backend), serving(server_factory(0, service)) as server:
+        url = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
+        fields = {"messages": [{"role": "user", "content": "這是原文。"}]}
+        result = local_http.post(url, json=fields)
+        assert result.status_code == 200
+        assert result.json()["choices"][0]["message"]["content"] == "這是原文。"
+        assert result.json()["usage"]["total_tokens"] == 0
+        assert backend.requests == []
+
+
 def test_gateway_returns_503_before_managed_backend_ready(local_http):
     service = Mock(model="test-model")
     service.translate.return_value = ("Translated", {"prompt_tokens": 0, "completion_tokens": 0}, [], "en", "stop")

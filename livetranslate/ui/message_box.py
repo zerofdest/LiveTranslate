@@ -20,7 +20,7 @@ class SilentMessageBox(QDialog):
 
     StandardButton = QDialogButtonBox.StandardButton
 
-    def __init__(self, parent, title, message, icon, buttons, default_button=None):
+    def __init__(self, parent, title, message, icon, buttons, default_button=None, *, button_labels=None):
         super().__init__(parent)
         self.setWindowTitle(title)
         self.setWindowModality(Qt.WindowModality.ApplicationModal)
@@ -56,6 +56,8 @@ class SilentMessageBox(QDialog):
         layout.addLayout(row)
 
         self._buttons = QDialogButtonBox(buttons, parent=self)
+        for button, label in (button_labels or {}).items():
+            self._buttons.button(button).setText(label)
         self._buttons.clicked.connect(self._button_clicked)
         layout.addWidget(self._buttons)
 
@@ -84,8 +86,8 @@ class SilentMessageBox(QDialog):
         self.done(self._escape_button.value)
 
     @classmethod
-    def _show(cls, parent, title, message, icon, buttons, default_button=None):
-        dialog = cls(parent, title, message, icon, buttons, default_button)
+    def _show(cls, parent, title, message, icon, buttons, default_button=None, *, button_labels=None):
+        dialog = cls(parent, title, message, icon, buttons, default_button, button_labels=button_labels)
         try:
             return cls.StandardButton(dialog.exec())
         finally:
@@ -108,6 +110,6 @@ class SilentMessageBox(QDialog):
 
     @classmethod
     def question(cls, parent, title, message,
-                 buttons=StandardButton.Yes | StandardButton.No, default_button=None):
+                 buttons=StandardButton.Yes | StandardButton.No, default_button=None, *, button_labels=None):
         return cls._show(parent, title, message, QStyle.StandardPixmap.SP_MessageBoxQuestion,
-                         buttons, default_button)
+                         buttons, default_button, button_labels=button_labels)

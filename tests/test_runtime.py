@@ -233,7 +233,7 @@ def test_hymt_gateway_lifecycle_is_managed_across_restart(monkeypatch, tmp_path)
             # Repeated ACK after a lost reply is idempotent.
             assert call("commit", saved=hot, restart=False, revision=1)["revision"] == 1
             next_saved = {**hot, "target_language": "zh-hans",
-                          CRISPASR_SETTINGS: {"asr_model": "haas-ja-v1.0"},
+                          CRISPASR_SETTINGS: {"asr_model": "haas-ja-v1.5"},
                           LOCAL_BACKEND: {**hot[LOCAL_BACKEND], "port": 8766, "context_turns": 5}}
             call("commit", saved=next_saved, restart=True, revision=2)
             assert gateway.service._settings.get() is config

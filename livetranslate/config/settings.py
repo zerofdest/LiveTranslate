@@ -5,16 +5,21 @@ import logging
 import time
 from copy import deepcopy
 
+from livetranslate.asr.local_settings import CRISPASR_SETTINGS
+from livetranslate.config.defaults import HAAS_ASR_MODEL
 from livetranslate.paths import SETTINGS_FILE
 from livetranslate.storage.atomic import atomic_text
 
 log = logging.getLogger("LiveTranslate.Settings")
 
 
-def _strip_retired_settings(settings):
-    """Discard obsolete persistence preferences without touching saved recordings."""
-    for key in ("auto_save_transcript", "save_asr_audio"):
+def _migrate_settings(settings):
+    """Update saved selections and drop retired preferences."""
+    for key in ("auto_save_transcript", "save_asr_audio", "haas_previous_asr_model"):
         settings.pop(key, None)
+    asr = settings.get(CRISPASR_SETTINGS)
+    if isinstance(asr, dict) and asr.get("asr_model") == "haas-ja-v1.0":
+        settings[CRISPASR_SETTINGS] = {**asr, "asr_model": HAAS_ASR_MODEL}
     return settings
 
 
@@ -27,7 +32,7 @@ def _load_saved_settings(path=None) -> dict | None:
             if not isinstance(data, dict):
                 raise ValueError("Settings must be a JSON object")
             log.info("Loaded saved settings from %s (%.2f ms)", path, (time.perf_counter() - started) * 1000)
-            return _strip_retired_settings(data)
+            return _migrate_settings(data)
     except Exception as e:
         log.warning(f"Failed to load settings: {e}")
     return None
@@ -36,7 +41,7 @@ def _load_saved_settings(path=None) -> dict | None:
 def _save_settings(settings: dict, path=None) -> bool:
     path = SETTINGS_FILE if path is None else path
     try:
-        atomic_text(path, json.dumps(_strip_retired_settings(dict(settings)), indent=2, ensure_ascii=False))
+        atomic_text(path, json.dumps(_migrate_settings(dict(settings)), indent=2, ensure_ascii=False))
         log.info(f"Settings saved to {path}")
         return True
     except Exception as e:

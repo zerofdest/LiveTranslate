@@ -5,6 +5,7 @@ from livetranslate.config.defaults import (
     API_CONNECT_TIMEOUT, HYMT_PROFILE, HY_MT_OPTIONS,
     LOCAL_HOST, PROMPT_DEFAULTS, SERVER_DEFAULTS,
 )
+from livetranslate.config.languages import same_translation_language
 from livetranslate.paths import GLOSSARY_INDEX_FILE
 from livetranslate.config.snapshot import GatewaySettings, GatewaySettingsSlot
 from livetranslate.translation.glossary import get_glossary_index
@@ -45,6 +46,8 @@ class HymtService:
         settings = self._settings.get()
         source_lang = settings.source_lang
         target_lang = request_target(settings, extra_slot)
+        if not include_history and same_translation_language(source_lang, target_lang):
+            return text, {"prompt_tokens": 0, "completion_tokens": 0}, [], source_lang, "stop"
         template = settings.prompt
         try:
             instruction = format_translation_prompt(template, source_lang, target_lang)

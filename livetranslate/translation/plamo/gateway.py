@@ -1,6 +1,7 @@
 """OpenAI-compatible local translation gateway and PLaMo service."""
 
 from livetranslate.config.defaults import LOCAL_HOST
+from livetranslate.config.languages import same_translation_language
 
 from livetranslate.config.snapshot import GatewaySettings, GatewaySettingsSlot
 
@@ -278,6 +279,8 @@ class PlamoService:
         settings = self._settings.get()
         source_lang = normalize_language_code(settings.source_lang)
         target_lang = request_target(settings, extra_slot)
+        if not include_history and same_translation_language(settings.source_lang, target_lang):
+            return text, {"prompt_tokens": 0, "completion_tokens": 0}, [], source_lang, "stop"
         glossary = self._prepared_glossary(settings).match(sanitize(text))
         history = self.history_store.get_context(settings.context_turns) if include_history else ""
         pfml = build_pfml3_prompt(

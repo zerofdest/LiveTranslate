@@ -1,5 +1,5 @@
 
-from livetranslate.config.defaults import USER_DEFAULTS, DEFAULT_SOURCE_LANGUAGE, API_MODEL_DEFAULTS
+from livetranslate.config.defaults import ASR_LANGUAGE_MODELS_KEY, USER_DEFAULTS, API_MODEL_DEFAULTS
 import logging
 from copy import deepcopy
 
@@ -32,12 +32,9 @@ from livetranslate.ui.dialogs import (
     available_screen_height,
     make_scroll_area,
 )
-from livetranslate.asr.local_settings import ASR_MODELS, CRISPASR_SETTINGS
+from livetranslate.asr.local_settings import ASR_MODELS, CRISPASR_SETTINGS, asr_models_for_language_group
 from livetranslate.ui.settings.crispasr_local import CrispASRLocalSettings
-from livetranslate.i18n import (
-    t, SOURCE_LANGUAGES, UI_LANGUAGES, get_lang,
-    source_language_selection, source_languages_for_model,
-)
+from livetranslate.i18n import t, UI_LANGUAGES, get_lang
 from livetranslate.ui.settings.subtitle import SubtitleSettingsWidget
 from livetranslate.subtitles.defaults import DEFAULT_SUBTITLE_WIN_SETTINGS, _merge_settings
 from livetranslate.translation.local.config import LOCAL_BACKEND
@@ -336,17 +333,6 @@ class ControlPanel(QWidget):
         asr_layout.setColumnStretch(0, 1)
         asr_layout.setColumnMinimumWidth(1, 180)
 
-        self._asr_lang = QComboBox()
-        for code, native in SOURCE_LANGUAGES:
-            label = t("asr_lang_auto") if code == "auto" else native
-            self._asr_lang.addItem(f"{code} - {label}", code)
-        lang = s.get("asr_language", self._config["asr"].get("language", DEFAULT_SOURCE_LANGUAGE))
-        idx = self._asr_lang.findData(source_language_selection(lang))
-        if idx >= 0:
-            self._asr_lang.setCurrentIndex(idx)
-        asr_layout.addWidget(QLabel(t("label_language_hint")), 0, 0)
-        asr_layout.addWidget(self._asr_lang, 0, 1)
-
         self._audio_device = QComboBox()
         self._audio_device.addItem(t("audio_disabled"))
         self._audio_device.addItem(t("system_default"))
@@ -368,8 +354,8 @@ class ControlPanel(QWidget):
             self._audio_device.setCurrentIndex(idx)
         else:
             self._audio_device.setCurrentIndex(1)  # system default
-        asr_layout.addWidget(QLabel(t("label_audio")), 1, 0)
-        asr_layout.addWidget(self._audio_device, 1, 1)
+        asr_layout.addWidget(QLabel(t("label_audio")), 0, 0)
+        asr_layout.addWidget(self._audio_device, 0, 1)
 
         self._mic_device = QComboBox()
         self._mic_device.addItem(t("mic_disabled"))
@@ -391,8 +377,8 @@ class ControlPanel(QWidget):
                     self._mic_device.addItem(saved_mic)
                     idx = self._mic_device.count() - 1
                 self._mic_device.setCurrentIndex(idx)
-        asr_layout.addWidget(QLabel(t("label_mic")), 2, 0)
-        asr_layout.addWidget(self._mic_device, 2, 1)
+        asr_layout.addWidget(QLabel(t("label_mic")), 1, 0)
+        asr_layout.addWidget(self._mic_device, 1, 1)
 
         self._ui_lang_combo = QComboBox()
         for code, name in UI_LANGUAGES:
@@ -411,6 +397,20 @@ class ControlPanel(QWidget):
         asr_layout.addWidget(font_label, 4, 0)
         asr_layout.addWidget(self._ui_font_combo, 4, 1)
 
+        model_row = QHBoxLayout()
+        self._asr_language_model_combos = {}
+        for group, model in s[ASR_LANGUAGE_MODELS_KEY].items():
+            combo = QComboBox()
+            combo.addItems(asr_models_for_language_group(group))
+            combo.setCurrentText(model)
+            label = QLabel(t(f"asr_language_model_{group}"))
+            label.setBuddy(combo)
+            model_row.addWidget(label)
+            model_row.addWidget(combo, 1)
+            self._asr_language_model_combos[group] = combo
+        asr_layout.addWidget(QLabel(t("label_asr_language_models")), 5, 0)
+        asr_layout.addLayout(model_row, 5, 1)
+
         layout.addWidget(asr_group)
 
         self._crispasr_group = QGroupBox(t("group_crispasr_local"))
@@ -421,7 +421,6 @@ class ControlPanel(QWidget):
         self._crispasr_local.confirmation_checked.connect(self._crispasr_confirmation_checked)
         self._crispasr_local.confirmation_problem.connect(
             lambda light: self._show_confirmation_problem(0, light))
-        self._apply_asr_language_selection()
         crispasr_layout.addWidget(self._crispasr_local, 1, 0, 1, 2)
 
         layout.addStretch()
@@ -480,7 +479,6 @@ class ControlPanel(QWidget):
         self._local_translation.layout().removeWidget(glossary_section)
         layout.addWidget(glossary_section)
         layout.addWidget(self._local_translation)
-        self._crispasr_local.asr_model_changed.connect(self._on_asr_model_changed)
 
         self._prompt_group = QGroupBox()
         prompt_layout = QVBoxLayout(self._prompt_group)
@@ -860,24 +858,6 @@ class ControlPanel(QWidget):
         if not self._reload_draft:
             self._subtitle_widget.set_target_language(lang)
 
-    def _apply_asr_language_selection(self, code=None):
-        model = self._crispasr_local.selected_asr_model()
-        selected = source_language_selection(
-            self._asr_lang.currentData() if code is None else code, model)
-        blocked = self._asr_lang.blockSignals(True)
-        self._asr_lang.setCurrentIndex(self._asr_lang.findData(selected))
-        self._asr_lang.setEnabled(len(source_languages_for_model(model)) > 1)
-        self._asr_lang.blockSignals(blocked)
-
-    def _on_asr_model_changed(self, _model):
-        self._apply_asr_language_selection()
-
-    def sync_external_asr_language(self, code):
-        self._draft_settings["asr_language"] = code
-        self._draft_baseline["asr_language"] = code
-        if not self._reload_draft:
-            self._apply_asr_language_selection(code)
-
     def sync_external_subtitle_click_through(self, checked):
         self._draft_settings.setdefault("subtitle_mode", {})["click_through"] = checked
         self._draft_baseline.setdefault("subtitle_mode", {})["click_through"] = checked
@@ -948,10 +928,6 @@ For plamo3, **only source with 3 history entries** is the recommended configurat
         browser.setFont(QFont("Microsoft YaHei UI", 10))
         layout.addWidget(browser)
         return widget
-
-    def _get_asr_lang_code(self) -> str:
-        """Get the language code from the ASR language combo (stored as userData)."""
-        return source_language_selection(self._asr_lang.currentData(), self._crispasr_local.selected_asr_model())
 
     def _refresh_model_list(self):
         self._model_list.clear()
@@ -1053,16 +1029,8 @@ For plamo3, **only source with 3 history entries** is the recommended configurat
                 SilentMessageBox.warning(self, self.windowTitle(), t("settings_save_failed"))
             return
 
-        # Never silently Confirm an unrelated, unsaved Settings draft.
-        if self.isVisible() and not self._reload_draft:
-            self._collect_draft_settings()
-            if self._draft_settings != self._draft_baseline or self._reset_positions_pending:
-                buttons = SilentMessageBox.StandardButton
-                answer = SilentMessageBox.question(
-                    self, self.windowTitle(), t("tray_discard_draft"),
-                    buttons.Yes | buttons.No, buttons.No)
-                if answer != buttons.Yes:
-                    return
+        if not self.confirm_model_switch():
+            return
         self._discard_draft()
         self._reload_settings_controls()
         if kind == "asr":
@@ -1075,6 +1043,19 @@ For plamo3, **only source with 3 history entries** is the recommended configurat
                 self._draft_settings["active_model"] = model
                 self._refresh_model_list()
         self._confirm_settings()
+
+    def confirm_model_switch(self):
+        """Protect unrelated Settings edits before a switch can restart the app."""
+        if self._confirmation_pending:
+            return False
+        if self.isVisible() and not self._reload_draft:
+            self._collect_draft_settings()
+            if self._draft_settings != self._draft_baseline or self._reset_positions_pending:
+                buttons = SilentMessageBox.StandardButton
+                return SilentMessageBox.question(
+                    self, self.windowTitle(), t("tray_discard_draft"),
+                    buttons.Yes | buttons.No, buttons.No) == buttons.Yes
+        return True
 
     def _show_confirmation_problem(self, tab_index, light):
         """Reveal the exact failing runtime/model before the existing download prompt."""
@@ -1157,8 +1138,6 @@ For plamo3, **only source with 3 history entries** is the recommended configurat
             self.update_subtitle_target_language(current["target_language"])
         if origin == "panel":
             return
-        if previous.get("asr_language") != current.get("asr_language"):
-            self.sync_external_asr_language(current["asr_language"])
         if previous.get("active_model") != current.get("active_model"):
             self.sync_external_active_model(current["active_model"])
         old_subtitle = previous.get("subtitle_mode") or {}
@@ -1212,7 +1191,6 @@ For plamo3, **only source with 3 history entries** is the recommended configurat
         self._sync_prompt_preset()
 
     def _collect_draft_settings(self):
-        self._draft_settings["asr_language"] = self._get_asr_lang_code()
         self._draft_settings.pop("crispasr_url", None)
         self._draft_settings.pop("max_speech_duration", None)
         self._draft_settings[CRISPASR_SETTINGS] = {
@@ -1233,6 +1211,9 @@ For plamo3, **only source with 3 history entries** is the recommended configurat
             self._draft_settings["mic_device"] = "__default__"
         else:
             self._draft_settings["mic_device"] = self._mic_device.currentText()
+        self._draft_settings[ASR_LANGUAGE_MODELS_KEY] = {
+            group: combo.currentText() for group, combo in self._asr_language_model_combos.items()
+        }
         self._draft_settings["timeout"] = self._timeout_spin.value()
         if hasattr(self, "_style_preset"):
             self._draft_settings["style"] = self._collect_style()

@@ -13,7 +13,7 @@ from livetranslate.asr.local_settings import (
     periodic_asr_parameters, periodic_interval_max_ms, shared_asr_parameters,
 )
 from livetranslate.config.defaults import (
-    PERIODIC_ASR_DEFAULTS, PERIODIC_INTERVAL_STEP_MS,
+    HAAS_ASR_MODEL, PERIODIC_ASR_DEFAULTS, PERIODIC_INTERVAL_STEP_MS,
 )
 from livetranslate.asr.native import FRAME_SAMPLES, SAMPLE_RATE, get_library, sentence_end_count
 from livetranslate.i18n import source_language_selection
@@ -22,7 +22,7 @@ from livetranslate.paths import CRISPASR_DIR, MODEL_DIR, resolve_user_path
 
 log = logging.getLogger("LiveTranslate.ASR.CrispASR")
 BACKENDS = {"cohere-transcribe-2": "cohere_v2",
-            "cohere-transcribe-2-nano": "cohere_v2", "haas-ja-v1.0": "haas"}
+            "cohere-transcribe-2-nano": "cohere_v2", HAAS_ASR_MODEL: "haas"}
 # Native ASR inference cannot be cancelled mid-call. Serialize ASR model
 # lifetimes across old/new capture sessions to avoid overlapping model loads.
 _ASR_SESSION_LOCK = threading.Lock()

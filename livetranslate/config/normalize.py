@@ -2,7 +2,7 @@
 from copy import deepcopy
 import math
 
-from livetranslate.config.settings import _strip_retired_settings
+from livetranslate.config.settings import _migrate_settings
 from livetranslate.config.defaults import (
     USER_DEFAULTS, DEFAULT_STYLE, DEFAULT_SUBTITLE_WIN_SETTINGS, STYLE_PRESETS,
     ASR_DEFAULT, VAD_DEFAULT, ASR_PARAMETER_DEFAULTS, SERVER_DEFAULTS, LOCAL_TRANSLATION_DEFAULTS,
@@ -36,7 +36,7 @@ def ui_font_family(value):
 
 def startup_values(saved):
     """Return the effective settings; never write defaults back implicitly."""
-    result = _strip_retired_settings(deepcopy(saved))
+    result = _migrate_settings(deepcopy(saved))
     for key, value in USER_DEFAULTS.items():
         result.setdefault(key, value)
     # Optional Settings-window geometry: discard malformed saved values.

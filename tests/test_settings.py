@@ -14,7 +14,10 @@ from livetranslate import app as bootstrap_app, gui
 from livetranslate.i18n import t, get_lang, set_lang
 from livetranslate.pipeline import controller
 from livetranslate.audio import capture
-from livetranslate.config.defaults import STARTUP_CONFIG, DEFAULT_TARGET_LANGUAGE, ASR_PARAMETER_DEFAULTS
+from livetranslate.config.defaults import (
+    ASR_DEFAULT, ASR_LANGUAGE_MODELS_KEY, ASR_PARAMETER_DEFAULTS, DEFAULT_TARGET_LANGUAGE,
+    HAAS_ASR_MODEL, STARTUP_CONFIG,
+)
 from livetranslate.config.service import SettingsService
 from livetranslate.asr.local_settings import CRISPASR_SETTINGS
 from livetranslate.translation.local.config import LOCAL_BACKEND
@@ -59,14 +62,19 @@ def test_model_and_language_fallback_commit_in_one_write(service):
 
 
 def test_haas_source_language_is_normalized_in_committed_settings(service):
+    from livetranslate.config.normalize import startup_values
+
     svc, path, writes = service
     saved = svc.snapshot()
-    saved[CRISPASR_SETTINGS] = {"asr_model": "haas-ja-v1.0"}
+    saved[CRISPASR_SETTINGS] = {"asr_model": "haas-ja-v1.0", "model_path": "custom-models"}
     saved["asr_language"] = "en"
+    effective = startup_values(saved)[CRISPASR_SETTINGS]
+    assert effective["asr_model"] == "haas-ja-v1.5"
+    assert effective["model_path"] == "custom-models"
     restored = SettingsService(deepcopy(STARTUP_CONFIG), saved, path=path)
     assert restored.snapshot()["asr_language"] == "ja"
 
-    assert svc.commit_changes({CRISPASR_SETTINGS: {"asr_model": "haas-ja-v1.0"}}).restart_required
+    assert svc.commit_changes({CRISPASR_SETTINGS: {"asr_model": "haas-ja-v1.5"}}).restart_required
     assert svc.snapshot()["asr_language"] == json.loads(path.read_text())["asr_language"] == "ja"
     writes.assert_called_once()
     assert svc.commit_changes({"asr_language": "zh"})
@@ -255,7 +263,7 @@ def test_unopened_settings_use_latest_committed_values(qt, tmp_path, monkeypatch
 
         panel.show()
         assert panel._tabs.count() == 6
-        assert panel._asr_lang.currentData() == "ja"
+        assert not hasattr(panel, "_asr_lang")
         assert panel._timeout_spin.value() == 47
         assert panel._subtitle_widget._click_through_check.isChecked()
         assert panel.get_draft_active_model()["model"] == "second"
@@ -437,6 +445,11 @@ def test_glossary_refresh_and_rollback(transaction, tmp_path, monkeypatch):
 def test_drafts_cancel_and_confirm_without_restarting(transaction, qt):
     p, restart, applied, path = transaction(translation_backend="openai_compatible")
     before = p.get_settings()
+    assert {group: combo.currentText() for group, combo in p._asr_language_model_combos.items()} == {
+        "ja": HAAS_ASR_MODEL, "other": ASR_DEFAULT,
+    }
+    assert p._asr_language_model_combos["other"].findText(HAAS_ASR_MODEL) == -1
+    p._asr_language_model_combos["ja"].setCurrentText(ASR_DEFAULT)
     assert p._crispasr_local._vad_min_speech_duration_ms.value() == ASR_PARAMETER_DEFAULTS["vad_min_speech_duration_ms"]
     p._crispasr_local._vad_min_speech_duration_ms.setValue(150)
     p._timeout_spin.setValue(p._timeout_spin.value() + 1)
@@ -452,14 +465,19 @@ def test_drafts_cancel_and_confirm_without_restarting(transaction, qt):
     p._collect_draft_settings()
     assert p._draft_settings == before
 
-    p._asr_lang.setCurrentIndex(p._asr_lang.findData("en"))
+    assert p.settings_service.commit_changes({"asr_language": "en"})
+    applied.reset_mock()
     assert p._crispasr_local._vad_min_speech_duration_ms.value() == ASR_PARAMETER_DEFAULTS["vad_min_speech_duration_ms"]
     p._crispasr_local._vad_min_speech_duration_ms.setValue(350)
     p._crispasr_local._max_speech.setValue(6.5)
     p._prompt_edit.setPlainText("Confirmed prompt")
+    p._asr_language_model_combos["ja"].setCurrentText(ASR_DEFAULT)
+    p._asr_language_model_combos["other"].setCurrentText("cohere-transcribe-2-nano")
     p._confirm_settings()
     saved = json.loads(path.read_text())
     assert saved["asr_language"] == "en"
+    assert saved[ASR_LANGUAGE_MODELS_KEY] == {"ja": ASR_DEFAULT, "other": "cohere-transcribe-2-nano"}
+    assert saved[CRISPASR_SETTINGS]["asr_model"] == ASR_DEFAULT
     assert saved[CRISPASR_SETTINGS]["max_speech"] == 6.5
     assert saved[CRISPASR_SETTINGS]["vad_min_speech_duration_ms"] == 350
     assert saved["translation_prompts"]["openai_compatible"] == "Confirmed prompt"
@@ -467,25 +485,20 @@ def test_drafts_cancel_and_confirm_without_restarting(transaction, qt):
     applied.assert_called_once()
     p.show()
     qt.processEvents()
+    assert p._asr_language_model_combos["other"].currentText() == "cohere-transcribe-2-nano"
     assert p._crispasr_local._max_speech.value() == 6.5
     assert p._crispasr_local._vad_min_speech_duration_ms.value() == 350
-    p._crispasr_local._asr_combo.setCurrentText("haas-ja-v1.0")
-    assert p._asr_lang.currentData() == "ja"
-    assert not p._asr_lang.isEnabled()
+    p._crispasr_local._asr_combo.setCurrentText("haas-ja-v1.5")
     assert p._local_translation._flusher_url.text().endswith("/v1/chat/completions")
     assert p.get_settings()["asr_language"] == "en"  # Still a draft.
     p.close()
     p.show()
     qt.processEvents()
-    assert p._asr_lang.currentData() == "en"
-    assert p._asr_lang.isEnabled()
-    p._crispasr_local._asr_combo.setCurrentText("haas-ja-v1.0")
-    p._crispasr_local._asr_combo.setCurrentText("cohere-transcribe-2")
-    assert p._asr_lang.isEnabled()
-    p._crispasr_local._asr_combo.setCurrentText("haas-ja-v1.0")
+    assert p.get_settings()["asr_language"] == "en"
+    p._crispasr_local._asr_combo.setCurrentText("haas-ja-v1.5")
     p._confirm_settings()
     saved = json.loads(path.read_text())
-    assert saved[CRISPASR_SETTINGS]["asr_model"] == "haas-ja-v1.0"
+    assert saved[CRISPASR_SETTINGS]["asr_model"] == "haas-ja-v1.5"
     assert saved["asr_language"] == "ja"
     restart.assert_called_once()
     applied.assert_called_once()
@@ -576,6 +589,103 @@ def test_periodic_asr_settings_preserve_both_modes_and_hide_timing_rows(transact
     window.deleteLater()
 
 
+@pytest.mark.parametrize("local_model", ["verified", "missing", "invalid"])
+def test_japanese_source_switch_checks_downloads_and_uses_language_defaults(qt, service, tmp_path, monkeypatch, local_model):
+    import hashlib
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from PyQt6.QtCore import QThreadPool
+    from PyQt6.QtWidgets import QComboBox, QMenu, QWidget
+
+    from livetranslate.ui import quick_selection
+    from livetranslate.ui.settings import local_controls
+
+    svc, path, _ = service
+    original_model = "cohere-transcribe-2-nano" if local_model == "verified" else ASR_DEFAULT
+    (tmp_path / quick_selection.ASR_MODELS[original_model].filename).touch()
+    assert svc.commit_changes({CRISPASR_SETTINGS: {"asr_model": original_model, "model_path": str(tmp_path)},
+                               ASR_LANGUAGE_MODELS_KEY: {"other": original_model},
+                               "asr_language": "en"})
+    # Treat this state as the result of the last managed startup.
+    svc = SettingsService(deepcopy(STARTUP_CONFIG), json.loads(path.read_text()), path=path)
+    svc.initialize_effective()
+    restart = Mock()
+    svc.restart_requested.connect(restart)
+
+    data = b"GGUF test model"
+    asset = replace(quick_selection.ASR_MODELS[HAAS_ASR_MODEL], sha256=hashlib.sha256(data).hexdigest())
+    monkeypatch.setitem(quick_selection.ASR_MODELS, HAAS_ASR_MODEL, asset)
+    model_path = tmp_path / asset.filename
+    if local_model != "missing":
+        model_path.write_bytes(data if local_model == "verified" else b"GGUF invalid model")
+
+    buttons = quick_selection.SilentMessageBox.StandardButton
+    prompt = Mock(return_value=buttons.Yes if local_model == "missing" else buttons.Ignore)
+    monkeypatch.setattr(quick_selection.SilentMessageBox, "question", prompt)
+    download = Mock(side_effect=lambda *_: model_path.write_bytes(data))
+    monkeypatch.setattr(local_controls, "download_asset", download)
+
+    parent = QWidget()
+    panel = QWidget(parent)
+    panel.confirm_model_switch = Mock(return_value=True)
+    menu = QMenu(parent)
+    combos = {key: QComboBox(parent) for key in ("asr_model", "translation_model", "asr_language", "target_language")}
+    controls = quick_selection.QuickSelectionControls(
+        svc, panel, SimpleNamespace(selection_combos=combos), menu, svc.commit_changes)
+
+    def finish_verification():
+        assert QThreadPool.globalInstance().waitForDone(3000)
+        qt.processEvents()
+
+    def choose_japanese_from_overlay():
+        combo = combos["asr_language"]
+        combo.setCurrentIndex(combo.findData("ja"))
+        finish_verification()
+
+    def choose_english_from_tray():
+        next(action for action in controls.source_language.group.actions() if action.data() == "en").trigger()
+
+    try:
+        if local_model == "verified":
+            combo = combos["asr_language"]
+            combo.setCurrentIndex(combo.findData("ja"))
+            choose_english_from_tray()
+            finish_verification()
+            assert svc.get("asr_language") == "en"
+            assert svc.get(CRISPASR_SETTINGS)["asr_model"] == original_model
+            restart.assert_not_called()
+        choose_japanese_from_overlay()
+        assert svc.get("asr_language") == "ja"
+        if local_model == "invalid":
+            assert svc.get(CRISPASR_SETTINGS)["asr_model"] == original_model
+            restart.assert_not_called()
+            choose_english_from_tray()
+            choose_japanese_from_overlay()
+            prompt.assert_called_once()
+            download.assert_not_called()
+            model_path.write_bytes(data)
+            choose_english_from_tray()
+            choose_japanese_from_overlay()
+        elif local_model == "missing":
+            prompt.assert_called_once()
+            download.assert_called_once()
+            assert download.call_args.args[:2] == (asset, tmp_path)
+        else:
+            prompt.assert_not_called()
+            download.assert_not_called()
+
+        assert svc.get(CRISPASR_SETTINGS)["asr_model"] == HAAS_ASR_MODEL
+        assert combos["asr_model"].currentData() == ("asr", HAAS_ASR_MODEL)
+        restart.assert_called_once()
+        choose_english_from_tray()
+        assert svc.get("asr_language") == "en"
+        assert svc.get(CRISPASR_SETTINGS)["asr_model"] == original_model
+        assert json.loads(path.read_text()) == svc.snapshot()
+    finally:
+        parent.deleteLater()
+
+
 @pytest.mark.parametrize("haas", [False, True])
 def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkeypatch, haas):
     path = tmp_path / "settings.json"
@@ -583,12 +693,15 @@ def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkey
     path.write_text(json.dumps({"translation_backend": "openai_compatible", "models": [model, {**model, "name": "PLaMo", "model": "plamo-3-translate-8b"}],
                                "active_model": 0, "target_language": "fa", "ui_lang": "en",
                                "asr_language": "en", CRISPASR_SETTINGS: {
-                                   "asr_model": "haas-ja-v1.0" if haas else "cohere-transcribe-2"}}))
+                                   "asr_model": HAAS_ASR_MODEL if haas else ASR_DEFAULT,
+                                   "model_path": str(tmp_path)}}))
     coordinator = None
     channel = nullcontext()
     if haas:
+        from livetranslate.asr.local_settings import ASR_MODELS
         from livetranslate.launcher import SettingsCoordinator, LAUNCHED_ENV
         from livetranslate.config.ipc import SettingsChannel
+        (tmp_path / ASR_MODELS[ASR_DEFAULT].filename).touch()
         coordinator = SettingsCoordinator({"saved": json.loads(path.read_text()), "exists": True})
         channel = SettingsChannel(coordinator.dispatch)
         monkeypatch.setenv(LAUNCHED_ENV, "1")
@@ -643,7 +756,7 @@ def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkey
                         if action.text() == t("tray_menu_asr_lang"))
         expected = "ja" if haas else "en"
         assert handle._source_lang.currentData() == service.snapshot()["asr_language"] == expected
-        assert handle._source_lang.isEnabled() == (not haas)
+        assert handle._source_lang.isEnabled()
         from PyQt6.QtWidgets import QTabWidget
         assert not panel.findChildren(QTabWidget)
         assert not panel.isVisible()
@@ -651,7 +764,7 @@ def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkey
         assert controller.Translator.call_args.kwargs["model"] == "api"
         for action in asr_menu.actions():
             code = action.text().split(" - ", 1)[0]
-            assert action.isEnabled() == (not haas or code == "ja")
+            assert action.isEnabled()
             assert action.isChecked() == (code == expected)
         def verify_quick_selectors():
             for key, title in (
@@ -691,8 +804,7 @@ def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkey
         buttons["settings"].click()
         assert panel.isVisible() and settings_action.isChecked()
         assert panel._tabs.count() == 6
-        assert panel._asr_lang.isEnabled() == (not haas)
-        assert panel._asr_lang.currentData() == expected
+        assert not hasattr(panel, "_asr_lang")
         settings_action.trigger()
         assert not panel.isVisible() and not settings_action.isChecked()
         settings_action.trigger()
@@ -829,15 +941,17 @@ def test_app_startup_routes_model_and_language_changes_once(qt, tmp_path, monkey
         writes.assert_called_once()
         assert service.get("target_language") == "zh-hant"
         verify_quick_selectors()
-        if not haas:
-            writes.reset_mock()
-            handle._source_lang.setCurrentIndex(handle._source_lang.findData("ja"))
-            writes.assert_called_once()
-            assert service.get("asr_language") == "ja"
-            verify_quick_selectors()
+        writes.reset_mock()
+        handle._source_lang.setCurrentIndex(handle._source_lang.findData("es"))
+        writes.assert_called_once()
+        saved = json.loads(path.read_text())
+        assert saved["asr_language"] == "es"
+        assert saved[CRISPASR_SETTINGS]["asr_model"] == ASR_DEFAULT
+        verify_quick_selectors()
         if coordinator is not None:
-            assert coordinator.bootstrap["saved"] == json.loads(path.read_text())
+            assert coordinator.bootstrap["saved"] == saved
             assert coordinator.revision == service.revision
+            assert coordinator.restart
         return 0
 
     monkeypatch.setattr(qt, "exec", exercise)
@@ -897,7 +1011,7 @@ def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, chang
         models_dir.mkdir()
         saved[LOCAL_BACKEND]["model_path"] = str(models_dir)
         saved[CRISPASR_SETTINGS].update(model_path=str(models_dir), vad_model_path=str(models_dir))
-        excluded = (ASR_MODELS["haas-ja-v1.0"].filename if change == "tray_missing_asr"
+        excluded = (ASR_MODELS["haas-ja-v1.5"].filename if change == "tray_missing_asr"
                     else HYMT_18B_MODELS[0] if change in ("tray_missing_translate", "tray_cancel_translate")
                     else None)
         for asset in (*ASR_MODELS.values(), *VAD_MODELS.values(), *MODEL_ASSETS.values()):
@@ -994,7 +1108,7 @@ def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, chang
                 assert [a.text() for a in asr_menu.actions() if a.isChecked()] == ["cohere-transcribe-2"]
                 assert [a.text() for a in trans_menu.actions() if a.isChecked()] == [PLAMO_MODEL]
                 choices = asr_menu if change.endswith("asr") else trans_menu
-                selected = "haas-ja-v1.0" if change.endswith("asr") else HYMT_18B_MODELS[0]
+                selected = "haas-ja-v1.5" if change.endswith("asr") else HYMT_18B_MODELS[0]
                 overlay = widgets["SubtitleOverlay"]
                 combo = overlay.selection_combos["asr_model" if change.endswith("asr") else "translation_model"]
                 assert [(combo.itemText(i), combo.itemData(i)) for i in range(combo.count())] == [
@@ -1015,7 +1129,7 @@ def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, chang
             panel.show()
             assert all(a.isChecked() for a in actions if a.isCheckable())
             if change.startswith("asr"):
-                panel._crispasr_local._asr_combo.setCurrentText("haas-ja-v1.0")
+                panel._crispasr_local._asr_combo.setCurrentText("haas-ja-v1.5")
             if change != "asr":
                 panel._tabs.setCurrentWidget(panel._translation_tab)
                 combo = panel._local_translation._model_combo
@@ -1089,7 +1203,7 @@ def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, chang
         restart = change not in ("same_translate", "tray_cancel_translate")
         if change.startswith("tray_"):
             expected_downloads = (
-                [ASR_MODELS["haas-ja-v1.0"].filename] if change == "tray_missing_asr"
+                [ASR_MODELS["haas-ja-v1.5"].filename] if change == "tray_missing_asr"
                 else [HYMT_18B_MODELS[0]] if change in ("tray_missing_translate", "tray_cancel_translate")
                 else [])
             assert downloads == expected_downloads
@@ -1112,7 +1226,7 @@ def test_managed_settings_restart_tears_down_qt(qt, tmp_path, monkeypatch, chang
             assert committed[LOCAL_BACKEND]["model"] == (
                 HYMT_18B_MODELS[0] if change in ("translate", "tray_translate", "tray_missing_translate") else PLAMO_MODEL)
             assert committed[CRISPASR_SETTINGS]["asr_model"] == (
-                "haas-ja-v1.0" if change.startswith("asr") or change.endswith("_asr") else "cohere-transcribe-2")
+                "haas-ja-v1.5" if change.startswith("asr") or change.endswith("_asr") else "cohere-transcribe-2")
     finally:
         driver.stop()
         watchdog.stop()
@@ -1158,6 +1272,8 @@ def test_runtime_confirmation_downloads_rechecks_and_cancels(qt, tmp_path, monke
         executable = CRISPASR_EXECUTABLE
         version = ".".join(map(str, CRISPASR_VERSION))
         good_output, old_output = f"version: {version}", "version: 0.0.1"
+        major, minor, patch = CRISPASR_VERSION
+        new_output = f"=== build info ===\n  version       : {major}.{minor}.{patch + 1}"
         widget = CrispASRLocalSettings({"crispasr_path": str(runtime),
                                         "model_path": str(models), "vad_model_path": str(models)})
         filenames = (ASR_MODELS[widget._asr_combo.currentText()].filename,
@@ -1167,6 +1283,7 @@ def test_runtime_confirmation_downloads_rechecks_and_cancels(qt, tmp_path, monke
     else:
         executable = LLAMA_EXECUTABLE
         good_output, old_output = f"build {MIN_LLAMA_BUILD}", f"build {MIN_LLAMA_BUILD - 1}"
+        new_output = f"version: {MIN_LLAMA_BUILD + 1} (abcdef0)"
         widget = LocalTranslationSettings({"llama_path": str(runtime), "model_path": str(models)})
         filenames = (widget.selected_model(),)
         model_actions = ("_download_model",)
@@ -1237,9 +1354,17 @@ def test_runtime_confirmation_downloads_rechecks_and_cancels(qt, tmp_path, monke
         assert all((models / name).exists() for name in filenames)
         assert len(probes) == 1 + len(filenames)
 
-        # Engine-specific version policy remains unchanged.
-        output = old_output
+        # A newer build passes Confirm with the same status light as the minimum.
+        ready_color = widget._runtime_light.styleSheet()
         monkeypatch.setattr(widget, "_choose_runtime", Mock())
+        warning.reset_mock()
+        output = new_output
+        confirm(True)
+        assert widget._runtime_light.styleSheet() == ready_color
+        widget._choose_runtime.assert_not_called()
+        warning.assert_not_called()
+
+        output = old_output
         confirm(engine == "llama")
         if engine == "crispasr":
             widget._choose_runtime.assert_called_once()

@@ -1,8 +1,8 @@
 """CrispASR release, runtime and local model settings."""
 
 from livetranslate.config.defaults import (
-    ASR_DEFAULT, VAD_DEFAULT, ASR_PARAMETER_DEFAULTS as DEFAULTS, PERIODIC_ASR_KEY,
-    PERIODIC_ASR_DEFAULTS, PERIODIC_INTERVAL_STEP_MS,
+    ASR_DEFAULT, HAAS_ASR_MODEL, VAD_DEFAULT, ASR_PARAMETER_DEFAULTS as DEFAULTS, PERIODIC_ASR_KEY,
+    DEFAULT_ASR_LANGUAGE_MODELS, PERIODIC_ASR_DEFAULTS, PERIODIC_INTERVAL_STEP_MS,
 )
 from decimal import Decimal
 import re
@@ -12,7 +12,7 @@ from livetranslate.paths import CRISPASR_DIR, MODEL_DIR, resolve_user_path
 
 CRISPASR_SETTINGS = "crispasr_local"
 CRISPASR_EXECUTABLE = "crispasr.exe"
-CRISPASR_VERSION = (0, 8, 60)
+CRISPASR_VERSION = (0, 8, 60)  # Minimum supported runtime version.
 CRISPASR_RELEASE_URL = "https://github.com/CrispStrobe/CrispASR/releases/tag/v0.8.60"
 CRISPASR_DOWNLOAD_URL = "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.60"
 CRISPASR_PACKAGES = tuple(
@@ -37,9 +37,14 @@ ASR_MODELS = {
     for name, repo in (
         ("cohere-transcribe-2", "cohere-transcribe-2.0-GGUF"),
         ("cohere-transcribe-2-nano", "cohere-transcribe-2.0-nano-GGUF"),
-        ("haas-ja-v1.0", "Haas-ja-v1.0-GGUF"),
     )
 }
+ASR_MODELS[HAAS_ASR_MODEL] = Asset(
+    "haas-ja-v1.5-q8_0.gguf",
+    "https://huggingface.co/cstr/Haas-ja-v1.5-GGUF/resolve/main/haas-ja-v1.5-q8_0.gguf?download=true",
+    "656 MB",
+    "f28ef2fb29850a0b9994e7dbfecf180b45a44227f48b065db04d9a5669bb1c55",
+)
 VAD_MODELS = {
     "ggml-silero-v6.3.0": Asset(
         "ggml-silero-v6.3.0.bin",
@@ -58,6 +63,18 @@ def periodic_interval_max_ms(max_speech):
     """Largest whole VAD frame interval not exceeding half of Max speech."""
     step = PERIODIC_INTERVAL_STEP_MS
     return int(Decimal(str(max_speech)) * 500 // step) * step
+
+
+def asr_models_for_language_group(group):
+    return tuple(model for model in ASR_MODELS if group == "ja" or model != HAAS_ASR_MODEL)
+
+
+def normalize_asr_language_models(value):
+    preferences = value if isinstance(value, dict) else {}
+    return {
+        group: preferences[group] if preferences.get(group) in asr_models_for_language_group(group) else default
+        for group, default in DEFAULT_ASR_LANGUAGE_MODELS.items()
+    }
 
 
 def shared_asr_parameters(settings):
@@ -82,8 +99,6 @@ def version_status(version):
         return "crispasr_version_failed"
     if version < CRISPASR_VERSION:
         return "crispasr_version_old"
-    if version > CRISPASR_VERSION:
-        return "crispasr_version_unsupported"
     return "crispasr_version_ok"
 
 def asr_restart_key(settings):
