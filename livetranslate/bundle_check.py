@@ -23,7 +23,8 @@ def check_bundle():
         raise RuntimeError("Invalid application root")
     if not RESOURCE_DIR.is_relative_to(APP_DIR / "_internal"):
         raise RuntimeError("Resources outside the bundled runtime")
-    for file in (UI_EXE, UI_EXE.with_name("WebView2Loader.dll"),
+    for file in (UI_EXE, UI_EXE.with_name("WebView2Loader.dll"), APP_DIR / "THIRD-PARTY-NOTICES.txt",
+                 RESOURCE_DIR / "obs" / "overlay.html", RESOURCE_DIR / "obs" / "overlay.js",
                  *(CHANGELOG_DIR / f"{lang}.md" for lang in ("en", "zh", "zh_TW"))):
         if not file.is_file() or not file.stat().st_size:
             raise FileNotFoundError(str(file))

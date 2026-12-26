@@ -21,10 +21,23 @@ export function parseExtra(text) {
   return value
 }
 
+function validateUrl(value, proxy = false) {
+  const protocols = proxy ? ['http:', 'https:', 'socks5:', 'socks5h:'] : ['http:', 'https:']
+  let parsed
+  try { parsed = new URL(value) } catch { /* invalid input */ }
+  if (!parsed?.hostname || !protocols.includes(parsed.protocol) || parsed.port === '0' ||
+      !/^[a-z0-9]+:\/\/[^/]/i.test(value) || /[\s\\?#]/.test(value) ||
+      (proxy ? !['', '/'].includes(parsed.pathname) : parsed.username || parsed.password)) {
+    throw Error(proxy ? 'invalid_proxy' : 'invalid_api_base')
+  }
+}
+
 export function modelRecord(model, mode, proxy, extra) {
   const record = clone(model)
   for (const key of ['name', 'model', 'api_base', 'api_key']) record[key] = (record[key] || '').trim()
-  record.proxy = mode === 'custom' ? proxy.trim() || 'none' : mode
+  validateUrl(record.api_base)
+  if (mode === 'custom') validateUrl(proxy.trim(), true)
+  record.proxy = mode === 'custom' ? proxy.trim() : mode
   if (record.thinking_style === 'auto') delete record.thinking_style
   for (const key of ['json_response', 'input_price', 'output_price']) {
     if (!record[key]) delete record[key]

@@ -157,9 +157,12 @@ class SileroEuphonVAD:
         if not self.ctx:
             raise RuntimeError(
                 f"Could not initialize silero+euphon VAD: {model_path}. "
-                "Use a CrispASR build containing commit 13647155 or newer (silero+euphon). "
-                "The v0.8.60/v0.8.61 release DLLs do not support this mode."
+                "Check that the models and CrispASR runtime support this detector."
             )
+        self.reset_stream()
+
+    def reset_stream(self):
+        """Run the paired detector's reset entry point on the next real frame."""
         self.first = True
 
     def probability(self, frame):

@@ -96,8 +96,8 @@ try {
         & (Join-Path $ProjectDir "build_ui.bat")
         if ($LASTEXITCODE -ne 0) { throw "Desktop build failed." }
     }
-    foreach ($File in @("tools\livetranslate-ui.exe", "tools\WebView2Loader.dll", "tools\THIRD-PARTY-NOTICES.txt")) {
-        if (-not (Test-Path -LiteralPath $File -PathType Leaf)) { throw "Missing desktop file: $File" }
+    foreach ($File in @("tools\livetranslate-ui.exe", "tools\WebView2Loader.dll", "THIRD-PARTY-NOTICES.txt")) {
+        if (-not (Test-Path -LiteralPath $File -PathType Leaf)) { throw "Missing release file: $File" }
     }
     Enable-SystemProxy
     [void][System.IO.Directory]::CreateDirectory($Work)

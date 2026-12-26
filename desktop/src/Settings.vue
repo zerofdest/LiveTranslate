@@ -4,7 +4,7 @@ import {
   AudioLines, Languages, Captions, Palette, ChartNoAxesCombined, History,
   ExternalLink, Check, Download, Copy, CircleAlert, LoaderCircle,
 } from '@lucide/vue'
-import { rpc, t, download } from './bridge.js'
+import { rpc, t, download, glossaryChoice, session } from './bridge.js'
 import AudioPanel from './settings/AudioPanel.vue'
 import TranslationPanel from './settings/TranslationPanel.vue'
 import StylePanel from './settings/StylePanel.vue'
@@ -27,7 +27,15 @@ const tabs = [
 const tab = ref(tabs.some(([key]) => key === props.initialTab) ? props.initialTab : 'vad_asr')
 const scroller = ref()
 watch(tab, () => { if (scroller.value) scroller.value.scrollTop = 0 })
-async function navigate({language,glossary}) {
+async function navigate({language,glossary,device}) {
+  if (device === 'mic_device' || device === 'audio_device') {
+    tab.value = 'vad_asr'
+    await nextTick()
+    if (scroller.value) scroller.value.scrollTop = 0
+    document.getElementById(device)?.focus()
+    await refreshDevices()
+    return
+  }
   if (busy.value) return
   if (language && meta.uiLanguages.some(([k])=>k===language)) {
     tab.value='vad_asr'
@@ -36,7 +44,7 @@ async function navigate({language,glossary}) {
     tab.value='translation'
     await nextTick()
     document.querySelector('#glossary')?.focus()
-    if (draft.llama_cpp_local.glossary_path) openPath(draft.llama_cpp_local.glossary_path,'glossary')
+    if (draft.llama_cpp_local.glossary_path) await openPath(draft.llama_cpp_local.glossary_path, glossary === 'edit' ? 'editGlossary' : 'glossary')
   }
 }
 defineExpose({navigate})
@@ -199,8 +207,22 @@ async function confirm() {
       error.value = ''
     }
     if (closed) return
-    const result = await rpc('commit', { settings:clone(draft), baseline, resetPositions:resetPositions.value })
+    const submit = () => rpc('commit', { settings:clone(draft), baseline, resetPositions:resetPositions.value })
+    let result = await submit()
     if (closed && !result.restart) return
+    if (result.glossaryError) {
+      const answer = await glossaryChoice(result.glossaryError)
+      if (closed || !answer) return
+      if (answer === 'edit') {
+        busy.value = false
+        await navigate({glossary:'edit'})
+        return
+      }
+      draft.llama_cpp_local.glossary_path = ''
+      result = await submit()
+      if (result.glossaryError) throw Error(result.glossaryError)
+      if (closed && !result.restart) return
+    }
     emit('saved', result)
     if (!result.restart && !result.warning) emit('close')
   } catch (e) { report(e) }
@@ -211,6 +233,7 @@ provide('editor', {
   devices, scanning, refreshDevices,
 })
 
+const config = computed(() => session.configStatus)
 const reports = computed(() => reportNames(draft.ui_lang))
 </script>
 
@@ -255,9 +278,15 @@ const reports = computed(() => reportNames(draft.ui_lang))
     <div class="editor-footer">
       <span v-if="error" role="alert"><CircleAlert :size="15"/>{{ error }}</span>
       <span v-else-if="busy" class="muted"><LoaderCircle class="spin" :size="17"/></span>
+      <span v-else-if="config?.failed" role="alert">{{ t('config_failed') }}</span>
+      <span v-else-if="config" class="muted revisions">
+        {{ t('config_written') }} #{{ config.written }}
+        <template v-if="config.acknowledged != null"> · {{ t('config_ack') }} #{{ config.acknowledged }}</template>
+        · {{ t('config_running') }} {{ config.running == null ? '—' : '#' + config.running }}
+      </span>
       <div class="buttons">
         <button :disabled="busy" @click="cancel">{{ t('local_cancel') }}</button>
-        <button class="primary" :disabled="busy" @click="confirm"><Check :size="16"/>{{ t('settings_confirm') }}</button>
+        <button class="primary" :disabled="busy" @click="confirm"><Check :size="16"/>{{ t(config?.failed ? 'config_restart' : 'settings_confirm') }}</button>
       </div>
     </div>
 
@@ -303,6 +332,7 @@ const reports = computed(() => reportNames(draft.ui_lang))
 .workspace { display:flex; flex:1; min-height:0; }
 nav { width:172px; flex:none; padding:16px 10px; background:var(--panel); border-right:1px solid var(--border); overflow:auto; }
 nav button { justify-content:flex-start; gap:11px; width:100%; background:transparent; color:var(--muted); border:0; border-radius:8px; margin-bottom:3px; min-height:37px; padding:8px 12px; }
+nav button span { white-space:normal; text-align:left; text-wrap:balance; }
 nav button[aria-current], nav button[aria-current]:hover:not(:disabled) { background:color-mix(in srgb, var(--accent) 12%, transparent); color:var(--accent); font-weight:600; }
 nav button:not([aria-current]):hover { background-color:var(--raised); color:var(--text); }
 .scroll { flex:1; min-width:0; overflow:auto; scrollbar-gutter:stable; }
@@ -310,6 +340,7 @@ nav button:not([aria-current]):hover { background-color:var(--raised); color:var
 h2 { font-size:21px; font-weight:620; line-height:1.25; letter-spacing:-.02em; margin:0 0 16px; }
 .editor-footer { display:flex; flex:none; gap:14px; align-items:center; padding:12px 20px; border-top:1px solid var(--border); background:var(--panel); }
 .editor-footer > span { display:flex; gap:6px; align-items:center; min-width:0; max-height:64px; overflow:auto; }
+.revisions { font-size:12px; font-variant-numeric:tabular-nums; }
 .buttons { display:flex; gap:9px; margin-left:auto; }
 .buttons button { min-width:82px; min-height:34px; }
 .editor :deep(.group) { background:var(--panel); border:1px solid var(--border); padding:17px 19px 18px; margin-bottom:14px; border-radius:12px; }
@@ -353,6 +384,9 @@ h2 { font-size:21px; font-weight:620; line-height:1.25; letter-spacing:-.02em; m
 .notes h3:not(:first-child) { margin-top:24px; }
 .spin { animation:spin 1s infinite linear; }
 @keyframes spin { to { transform: rotate(360deg); } }
+@media (min-width:801px) {
+  nav:lang(ja) { width:216px; }
+}
 @media (max-width:800px) {
   nav { width:130px; padding-inline:7px; }
   nav button { padding:7px; gap:7px; white-space:normal; text-align:left; }

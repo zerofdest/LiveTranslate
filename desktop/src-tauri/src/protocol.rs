@@ -36,7 +36,7 @@ pub fn targets(msg: &Value) -> &'static [&'static str] {
         Some("settings" | "shutdown" | "clear") => &["main", "settings", "subtitle"],
         Some(
             "message" | "translation" | "diagnostics" | "status" | "stats" | "resources" | "log"
-            | "monitor" | "warning",
+            | "monitor" | "warning" | "deviceError",
         ) => &["main"],
         Some(_) => &["main", "settings"],
         None => &[],
@@ -72,6 +72,7 @@ mod tests {
         }
         assert!(targets(&json!({"id":"unknown-1"})).is_empty());
         assert_eq!(targets(&json!({"event":"monitor"})), &["main"]);
+        assert_eq!(targets(&json!({"event":"deviceError"})), &["main"]);
         assert_eq!(targets(&json!({"event":"subtitle"})), &["subtitle"]);
     }
 }

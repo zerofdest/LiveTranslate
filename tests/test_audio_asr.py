@@ -86,11 +86,12 @@ def test_idle_loopback_keeps_periodic_vad_clock_running(capture):
         nonlocal actual_frames, pending
         pcm, mic_rms = item
         assert len(pcm) == N and mic_rms is None  # Capture and VAD both use 20 ms frames.
-        actual_frames += bool(np.any(pcm))
+        # A 2.5 ms filter tail in the next packet is not a voiced 20 ms frame.
+        actual_frames += np.mean(np.abs(pcm)) > .5
         pending = np.concatenate((pending, pcm))
         while len(pending) >= N:
             vad_frame, pending = pending[:N], pending[N:]
-            voiced = bool(np.any(vad_frame))
+            voiced = np.mean(np.abs(vad_frame)) > .5
             if request := detector.process(vad_frame, .8 if voiced else .1):
                 requests.append((now, request))
 
@@ -132,8 +133,11 @@ def test_idle_loopback_preserves_partial_packet_and_mixes_microphone(capture):
     def consume(item):
         capture._running = False
         pcm, rms = item
-        np.testing.assert_array_equal(pcm[:N // 2], np.full(N // 2, 1.25))
-        np.testing.assert_array_equal(pcm[N // 2:], np.full(N // 2, .25))
+        # The 240-tap FIR at 48 kHz delays a half-frame pulse by 40 output samples.
+        np.testing.assert_array_equal(np.flatnonzero(pcm > .75), np.arange(40, 40 + N // 2))
+        np.testing.assert_allclose(pcm[80:N // 2], 1.25, atol=1e-6)
+        np.testing.assert_allclose(pcm[-80:], .25, atol=1e-6)
+        assert np.sum(pcm - .25) == pytest.approx(N // 2, abs=.001)
         assert rms == .25
 
     capture.audio_queue = Mock()
@@ -155,6 +159,8 @@ class FakeVAD:
         self.closed = False
         self.frames = []
         self.worker_ids = set()
+    def reset_stream(self):
+        pass
     def probability(self, pcm):
         self.worker_ids.add(threading.get_ident())
         self.frames.append(pcm.copy())
@@ -454,7 +460,10 @@ def test_periodic_silence_reuses_the_previous_asr_start_after_two_splits():
                                  [(0, 100*N), (first_cut, 150*N), (first_cut, 163*N)], strict=True):
         np.testing.assert_array_equal(call.args[0], pcm[start:end])
     assert [call.args[5:] for call in engine.on_result.call_args_list] == [
-        ("一文目です。", False), ("二文目です。", False), (full_result, True),
+        ("一文目です。", True), ("二文目です。", True), (full_result, False),
+    ]
+    assert [call.args for call in engine.on_trigger.call_args_list] == [
+        (7, "periodic"), (7, "periodic"), (7, "silence"),
     ]
     assert requests[-1].speech.next_start == second_cut
     assert requests[-1].speech.discarded_frames == first_cut // N
@@ -623,6 +632,11 @@ def test_native_streaming_vad_keeps_context_and_frees_it():
     lib.vad_reset.assert_called_once()
     lib.vad_continue.assert_called_once()
     assert lib.vad_reset.call_args.args[-1] == lib.vad_continue.call_args.args[-1] == 320
+    vad.reset_stream()
+    assert vad.probability(frame(2)) == .75
+    assert lib.vad_reset.call_count == 2
+    lib.vad_continue.assert_called_once()
+    lib.vad_init.assert_called_once()
     with pytest.raises(ValueError, match="320 samples"):
         vad.probability(np.zeros(512, dtype=np.float32))
     vad.close()

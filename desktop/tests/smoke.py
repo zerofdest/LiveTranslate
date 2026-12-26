@@ -9,7 +9,7 @@ import sys
 import tempfile
 import threading
 from copy import deepcopy
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from playwright.sync_api import sync_playwright
 
@@ -73,9 +73,11 @@ def run(url, browser, tmp):
     engine.setup = False
     app = runtime.Runtime(deepcopy(STARTUP_CONFIG), {
         'ui_lang': 'zh_TW', 'asr_language': 'ja', 'target_language': 'zh-hant',
-        'subtitle_mode': {'enabled': True, 'auto_hide_timeout': 0, 'window_width': 900},
+        'crispasr_local': {'periodic_asr': True},
+        'subtitle_mode': {'enabled': True, 'sentences': 4, 'auto_hide_timeout': 0, 'window_width': 900},
     }, False, None, None, Mock(), engine.emit)
     app.start = Mock()
+    app.service._glossary_path = Path(tmp) / "glossary_index.json"
     engine.runtime = app
 
     def open_view(name, width, height):
@@ -107,8 +109,22 @@ def run(url, browser, tmp):
     main.wait_for_function("calls.some(x=>x.p?.method==='ready')")
     main.wait_for_timeout(120)
     assert app.start.call_count == 1, errors
-    main.evaluate("""() => {
-       backend('status',{text:'CrispASR（Silero CPU / ASR GPU）'})
+
+    def tray():
+        return main.evaluate("calls.findLast(c=>c.cmd==='tray_choices').p")
+
+    labels = main.evaluate("calls.findLast(c=>c.cmd==='tray_labels').p.labels")
+    assert set(labels) == {'settings','logs','subtitle','source','target','asr','models','ui','glossary','quit'}
+    assert all(not name.startswith((' ', '✓')) for name in labels.values())
+    menu = tray()
+    assert menu['subtitle'] is True and set(menu['choices']) == {'source','target','asr','translation','ui'}
+    for options in menu['choices'].values():
+        assert sum(checked for _, _, checked in options) == 1
+        for value, name, checked in options:
+            assert isinstance(value, str) and not name.startswith((' ', '✓')) and isinstance(checked, bool)
+
+    main.evaluate("""status => {
+       backend('status',{text:status})
        backend('monitor',{rms:.08,mic:.025,vad:{threshold:.5,neg_threshold:.35,probability:.75,status:'SPEECH'}})
        backend('resources',{cpu:6,rss:337})
        backend('stats',{asr:2,translated:2,prompt:85,completion:26})
@@ -117,15 +133,16 @@ def run(url, browser, tmp):
        backend('message',{id:2,language:'ja',time:'10:27:08',text:'今日はみんなで新しいマップを見に行こう。',asrMs:109})
        backend('translation',{id:2,text:'今天大家一起去看看新地圖吧。',ms:132})
        backend('log',{time:'10:27:08',level:'INFO',text:'ready'})
-    }""")
+    }""", i18n.t('crispasr_connected'))
     main.wait_for_selector('article .tl')
+    check_status(main)
     shot(main,'main')
     assert main.locator('article').count()==2
     main.locator('select').nth(1).select_option('en')
     main.wait_for_function("document.querySelectorAll('select')[1].value==='en'")
     assert app.settings()['target_language']=='en'
-    main.evaluate("signal('native','both')")
-    assert '聲音' in main.evaluate("calls.find(x=>x.cmd==='export_text').p.text")
+    main.wait_for_function("calls.findLast(c=>c.cmd==='tray_choices').p.choices.target.some(r=>r[0]==='en' && r[2])")
+    assert [value for value, _, checked in tray()['choices']['target'] if checked] == ['en']
     main.evaluate("signal('native','logs')")
     main.wait_for_selector('.logs .INFO')
     main.evaluate("signal('native','logs')")
@@ -136,9 +153,19 @@ def run(url, browser, tmp):
     main.wait_for_function("calls.some(x=>x.cmd==='overlay_through' && x.p.enabled && x.p.header>40)")
     main.evaluate("signal('native','show')")
     main.wait_for_function("calls.some(x=>x.cmd==='overlay_through' && !x.p.enabled)")
+    main.evaluate("backend('deviceError',{device:'mic_device',text:'Missing USB microphone'})")
+    main.get_by_text('Missing USB microphone').wait_for()
+    main.wait_for_function("calls.some(x=>x.cmd==='open_window' && x.p.label==='settings')")
+    main.evaluate("signal('editor-visibility',true)")
+    main.wait_for_function("calls.some(x=>x.p?.event==='editor-intent' && x.p.payload.device==='mic_device')")
+    main.locator('[role=dialog] button').click()
     main.set_viewport_size({'width':390, 'height':260})
     main.wait_for_timeout(80)
     shot(main,'small')
+    check_status(main)
+    main.evaluate("backend('monitor',{rms:.08,mic:null,vad:{threshold:.5,neg_threshold:.35,probability:.75,status:'SPEECH'}})")
+    assert main.locator('.meters > div').count() == 2
+    check_status(main)
     main.evaluate("""() => {
       for(let id=3;id<=203;id++) backend('message',{id,text:'<i>ASR</i>',asrMs:1})
       backend('translation',{id:1,text:'discarded'})
@@ -152,8 +179,15 @@ def run(url, browser, tmp):
     sub=open_view('subtitle',900,180)
     sub.wait_for_selector('main p')
     sub.wait_for_function("calls.some(x=>x.cmd==='plugin:window|set_size')")
-    sub.evaluate("backend('subtitle',{text:'テスト',translations:{'':'A live subtitle'}})")
+    sub.evaluate("backend('subtitle',{id:1,text:'原文',translations:{}})")
+    sub.get_by_text('原文',exact=True).wait_for()
+    sub.evaluate("backend('subtitle',{id:1,text:'原文',update:true,translations:{'':'[error: timeout]'}})")
+    sub.get_by_text('[error: timeout]').wait_for()
+    sub.evaluate("backend('subtitle',{id:2,text:'テスト',translations:{}})")
+    sub.evaluate("backend('subtitle',{id:1,text:'古い',update:true,translations:{'':'old'}})")
+    sub.evaluate("backend('subtitle',{id:2,text:'テスト',update:true,translations:{'':'A live subtitle'}})")
     sub.get_by_text('A live subtitle').wait_for()
+    assert sub.locator('p').all_text_contents() == ['テスト', 'A live subtitle']
     shot(sub,'sub')
     test_subtitle_drag(sub, main, app)
     main.close()
@@ -161,7 +195,10 @@ def run(url, browser, tmp):
     sub.evaluate("s=>backend('settings',s)", app.settings())
     sub.wait_for_function("getComputedStyle(document.querySelector('main')).visibility==='hidden'")
     sub.evaluate("backend('clear',{})")
+    sub.evaluate("backend('subtitle',{id:2,text:'テスト',update:true,translations:{'':'stale'}})")
+    assert sub.locator('p').all_text_contents() == ['', '']
     sub.close()
+    check_style_tabs(open_view)
     settings=open_view('settings',1040,740)
     settings.wait_for_selector('.editor')
     settings.wait_for_timeout(300)
@@ -172,10 +209,63 @@ def run(url, browser, tmp):
     settings.locator('nav button').nth(1).click()
     settings.wait_for_timeout(160)
     shot(settings,'translation')
+    settings.evaluate("signal('editor-intent',{device:'mic_device'})")
+    settings.wait_for_function("document.activeElement.id==='mic_device'")
+    settings.locator('nav button').nth(3).click()
+    sentences = settings.locator('#subtitle-sentences')
+    assert sentences.is_disabled() and sentences.input_value() == '1'
+    settings.locator('nav button').first.click()
+    settings.locator('.editor input[type=checkbox]').first.uncheck()
+    settings.locator('nav button').nth(3).click()
+    assert sentences.is_enabled() and sentences.input_value() == '4'
     settings.evaluate("signal('native','close-settings')")
     settings.wait_for_selector('.editor',state='detached')
     settings.evaluate("signal('native','open-settings')")
     settings.wait_for_selector('.editor')
+    # Failed starts offer a deliberate restart, while normal saves display
+    # the three revisions independently.
+    settings.evaluate("backend('configStatus',{written:4,acknowledged:3,running:2,failed:false})")
+    assert '已寫入 #4' in settings.locator('.revisions').inner_text()
+    assert '啟動器已確認 #3' in settings.locator('.revisions').inner_text()
+    assert '執行中 #2' in settings.locator('.revisions').inner_text()
+    settings.evaluate("backend('configStatus',{written:4,acknowledged:3,running:null,failed:true})")
+    settings.get_by_text('儲存並重新啟動').wait_for()
+    settings.evaluate("backend('configStatus',{written:4,acknowledged:4,running:4,failed:false})")
+    settings.locator('nav button').nth(1).click()
+    backend = settings.locator('.editor .fields select').first
+    backend.select_option('openai_compatible')
+    settings.locator('.model-list .choice').first.dblclick()
+    dialog = settings.locator('dialog[open]')
+    dialog.locator('select').first.select_option('custom')
+    proxy = dialog.locator('[placeholder="http://127.0.0.1:7890"]')
+    proxy.fill('ftp://proxy')
+    dialog.locator('[type=submit]').click()
+    dialog.get_by_text(i18n.t('invalid_proxy')).wait_for()
+    assert not settings.evaluate("calls.some(x=>x.p?.method==='commit')")
+    dialog.locator('button[type=button]').click()
+    backend.select_option('llama_cpp_local')
+
+    source = Path(tmp) / 'terms.txt'
+    source.write_text('invalid', encoding='utf-8')
+    settings.locator('#glossary').fill(str(source))
+    before = store.SETTINGS_FILE.read_bytes()
+    with patch.object(host.editor, 'validate', return_value={}), patch.object(host.editor, 'open_path') as edit:
+        edit.return_value = True
+        confirm = settings.locator('.editor-footer .primary')
+        confirm.click()
+        popup = settings.locator('.mask [role=dialog]')
+        popup.wait_for()
+        assert popup.locator('button').count() == 2
+        popup.get_by_text('編輯術語表').click()
+        settings.wait_for_function("calls.some(x=>x.p?.params?.kind==='editGlossary')")
+        edit.assert_called_once_with(path=str(source), kind='editGlossary')
+        assert before == store.SETTINGS_FILE.read_bytes()
+        assert settings.locator('#glossary').input_value() == str(source)
+        confirm.click()
+        popup.get_by_text('停用術語表').click()
+        settings.wait_for_selector('.editor', state='detached')
+    assert app.settings()['llama_cpp_local']['glossary_path'] == ''
+    assert source.read_text(encoding='utf-8') == 'invalid'
     settings.close()
     engine.setup=True
     engine.runtime=setup.Setup()
@@ -189,7 +279,38 @@ def run(url, browser, tmp):
     first.close()
     app.close()
     assert not errors,errors
-    print('PASS · bootstrap, overlay, 203 rows, hot edit, logs, export, subtitle drag, settings, setup')
+    print('PASS · bootstrap, overlay, 203 rows, hot edit, logs, subtitle drag, settings, proxy validation, glossary recovery, setup')
+
+
+def check_status(page):
+    assert page.locator('.status i.ready').is_visible()
+    status = page.locator('.status')
+    asr = status.get_by_text('CrispASR', exact=True).bounding_box()
+    model = status.get_by_text('silero+euphon', exact=True).bounding_box()
+    vad = page.locator('.vad-meter').bounding_box()
+    clear = page.locator('.status button').bounding_box()
+    assert abs(asr['y'] - model['y']) < 1
+    assert abs(model['x'] - vad['x']) < 1
+    assert model['y'] + model['height'] < vad['y']
+    assert model['x'] + model['width'] <= clear['x']
+
+
+def check_style_tabs(open_view):
+    lang = i18n.get_lang()
+    titles = {'en': 'Overlay Style', 'zh': '悬浮窗样式', 'zh_TW': '浮動視窗樣式', 'ja': 'オーバーレイのスタイル'}
+    try:
+        for locale, title in titles.items():
+            i18n.set_lang(locale)
+            assert i18n.t('crispasr_connected') == 'CrispASR'
+            view = open_view('settings', 1040, 740)
+            view.get_by_role('button', name=title, exact=True).click()
+            view.get_by_role('heading', name=title, exact=True).wait_for()
+            for width in (1040, 700):
+                view.set_viewport_size({'width': width, 'height': 740})
+                assert view.locator('nav').evaluate('nav => nav.scrollWidth <= nav.clientWidth')
+            view.close()
+    finally:
+        i18n.set_lang(lang)
 
 
 def test_subtitle_drag(sub, main, app):

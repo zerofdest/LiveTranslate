@@ -61,8 +61,7 @@ def test_plan_matrix(version, choice, crisp, llama, memory, asr, plamo):
         f"plamo-3-translate-{plamo}-Q4_K_M.gguf",
         "ggml-silero-v6.3.0.bin", "euphon-vad-r-q8_0.gguf",
     ]
-    assert plan.targets[0].asset.sha256
-    assert plan.targets[1].asset.sha256
+    assert all(item.asset.sha256 for item in plan.targets)
     patch = plan.settings_patch()
     assert patch["translation_backend"] == "llama_cpp_local"
     assert patch["crispasr_local"]["asr_model"] == asr
@@ -131,7 +130,7 @@ def test_vulkan_plan_matrix(memory, asr, plamo):
         f"{asr}-q8_0.gguf", f"plamo-3-translate-{plamo}-Q4_K_M.gguf",
         "ggml-silero-v6.3.0.bin", "euphon-vad-r-q8_0.gguf",
     ]
-    assert all(item.asset.sha256 for item in plan.targets[:2])
+    assert all(item.asset.sha256 for item in plan.targets)
 
 
 @pytest.mark.parametrize("memory", [0, 1024, 2048])

@@ -1,6 +1,8 @@
 """Managed startup, local backend routing, assets and recovery."""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
+import re
 import zipfile
 from dataclasses import replace
 from threading import Event
@@ -8,19 +10,95 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from livetranslate.asr.local_settings import CRISPASR_PACKAGES
-from livetranslate.translation.local.catalog import LLAMA_PACKAGES
-from livetranslate.translation.local.downloads import download_asset
+from livetranslate.asr.local_settings import ASR_MODELS, CRISPASR_PACKAGES, VAD_MODELS
+from livetranslate.translation.local.catalog import LLAMA_PACKAGES, MODEL_ASSETS
+from livetranslate.translation.local.downloads import DownloadCancelled, download_asset, verify_model
+
+MODELS = (*ASR_MODELS.values(), *(part for pair in VAD_MODELS.values() for part in pair),
+          *MODEL_ASSETS.values())
 
 
-def download(payload, asset, directory):
-    response = Mock(status_code=200, headers={"Content-Length": str(len(payload))})
-    response.iter_bytes.return_value = iter([payload])
+def download(payload, asset, directory, *, cancelled=None, progress=None, length=None):
+    response = Mock(status_code=200, headers={"Content-Length": str(length or len(payload))})
+    response.iter_bytes.return_value = iter([payload[:24], payload[24:]])
     context = Mock()
     context.__enter__ = Mock(return_value=response)
     context.__exit__ = Mock(return_value=False)
     with patch("httpx.stream", return_value=context):
-        download_asset(asset, directory, Event(), Mock(), Mock())
+        download_asset(asset, directory, cancelled or Event(), progress or Mock(), Mock())
+
+
+def test_every_model_is_pinned_to_a_revision_and_file_digest():
+    assert len(MODELS) == len({item.sha256 for item in MODELS}) == 12
+    for item in MODELS:
+        assert re.fullmatch(r"[a-f0-9]{64}", item.sha256)
+        assert re.search(r"/resolve/[a-f0-9]{40}/" + re.escape(item.filename) + r"\?download=true$", item.url)
+        assert item.runtime_executable is None
+
+
+@pytest.mark.parametrize("digest", ["", "0" * 63, "g" * 64])
+def test_missing_or_invalid_checksum_is_rejected(digest):
+    with pytest.raises(ValueError, match="SHA-256"):
+        replace(MODELS[0], sha256=digest)
+
+
+@pytest.mark.parametrize("asset", MODELS, ids=lambda item: item.filename)
+def test_correct_header_cannot_replace_a_model_without_the_full_checksum(tmp_path, asset):
+    header = (b"lmgg" if asset.filename.endswith(".bin") else b"GGUF") + bytes(20)
+    payload = header + b"model data"
+    asset = replace(asset, sha256=hashlib.sha256(payload).hexdigest())
+    target = tmp_path / asset.filename
+    target.write_bytes(b"old model")
+    for invalid in (header, header + b"model datX"):
+        with pytest.raises(ValueError, match="SHA-256 checksum mismatch"):
+            download(invalid, asset, tmp_path)
+        assert target.read_bytes() == b"old model"
+        assert list(tmp_path.iterdir()) == [target]
+    download(payload, asset, tmp_path)
+    assert target.read_bytes() == payload
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_installed_model_cache_invalidates_on_replacement_and_cancellation(tmp_path):
+    asset = replace(MODELS[0], sha256=hashlib.sha256(b"valid").hexdigest())
+    path = tmp_path / asset.filename
+    path.write_bytes(b"valid")
+    assert not verify_model(asset, path, cancelled=lambda: True)
+    assert verify_model(asset, path)
+    with patch.object(type(path), "open", side_effect=AssertionError("duplicate read")):
+        assert verify_model(asset, path)
+    other = tmp_path / "other"
+    other.write_bytes(b"wrong")
+    other.replace(path)
+    assert not verify_model(asset, path)
+
+
+def test_simultaneous_settings_probes_read_model_once(tmp_path, monkeypatch):
+    asset = replace(MODELS[0], sha256=hashlib.sha256(b"valid").hexdigest())
+    path = tmp_path / asset.filename
+    path.write_bytes(b"valid")
+    opened = Mock(wraps=path.open)
+    monkeypatch.setattr(type(path), "open", opened)
+    with ThreadPoolExecutor(3) as pool:
+        probes = [pool.submit(verify_model, asset, path) for _ in range(3)]
+        assert all(probe.result(timeout=3) for probe in probes)
+    opened.assert_called_once_with("rb")
+
+
+def test_cancelled_or_incomplete_download_never_publishes(tmp_path):
+    payload = b"GGUF" + bytes(48)
+    asset = replace(MODELS[0], sha256=hashlib.sha256(payload).hexdigest())
+    target = tmp_path / asset.filename
+    target.write_bytes(b"old")
+    cancelled = Event()
+    with pytest.raises(DownloadCancelled):
+        download(payload, asset, tmp_path, cancelled=cancelled,
+                 progress=lambda percent: cancelled.set() if percent == 100 else None)
+    assert target.read_bytes() == b"old"
+    with pytest.raises(ValueError, match="Incomplete download"):
+        download(payload, asset, tmp_path, length=len(payload) + 1)
+    assert target.read_bytes() == b"old"
+    assert list(tmp_path.iterdir()) == [target]
 
 
 @pytest.mark.parametrize("asset", [CRISPASR_PACKAGES[0], LLAMA_PACKAGES[0]])

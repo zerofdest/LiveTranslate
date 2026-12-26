@@ -3,7 +3,6 @@
 Only small structured events leave this process. The host's emit callback must
 enqueue and return without waiting for a webview or writing a socket.
 """
-import hashlib
 import logging
 import math
 import os
@@ -22,6 +21,8 @@ from livetranslate.launch_entry import RESTART_EXIT_CODE, restart_after_exit
 from livetranslate.paths import MODEL_DIR, resolve_user_path
 from livetranslate.startup import gui_step, mark
 from livetranslate.subtitles.lines import extra_target_languages
+from livetranslate.translation.local.config import LOCAL_BACKEND
+from livetranslate.translation.local.downloads import verify_model
 
 
 log = logging.getLogger("LiveTranslate.Desktop")
@@ -67,7 +68,7 @@ def _finite(value):
 
 
 class _Display:
-    """Pipeline output port shared by the overlay and the subtitle window."""
+    """Pipeline output port shared by the desktop and OBS renderers."""
     def __init__(self, emit):
         self._emit = emit
         self._subtitle = False, frozenset()
@@ -78,7 +79,7 @@ class _Display:
         subtitle = settings["subtitle_mode"]
         languages = extra_target_languages(subtitle["lines"])
         # One immutable reference for reads from the translation worker.
-        self._subtitle = subtitle["enabled"], frozenset(languages)
+        self._subtitle = subtitle["enabled"] or subtitle.get("obs_enabled", False), frozenset(languages)
 
     def isVisible(self):
         return self._subtitle[0]
@@ -86,8 +87,19 @@ class _Display:
     def get_target_languages(self):
         return self._subtitle[1]
 
-    def update_text(self, text, translations):
-        self._emit("subtitle", {"text": text, "translations": translations})
+    def update_text(self, text, translations, *, msg_id=None, update=False, diagnostics=""):
+        # Later languages must not mutate a snapshot still being serialized.
+        row = {"text": text, "translations": dict(translations)}
+        if msg_id is not None:
+            row.update(id=msg_id, update=update)
+        if diagnostics:
+            row["diagnostics"] = diagnostics
+        self._emit("subtitle", row)
+
+    def audio_device_error(self, device, name, detail):
+        label = t("label_mic" if device == "mic_device" else "label_audio")
+        text = t("audio_device_error").format(label=label, name=name, detail=detail)
+        self._emit("deviceError", {"device": device, "text": text})
 
     def add_message(self, msg_id, timestamp, text, language, asr_ms):
         self._emit("message", {"id": msg_id, "time": timestamp, "text": text,
@@ -146,19 +158,31 @@ class Runtime:
         self._pipeline = None
         self._pending = None
         self._restart = False
+        self._startup_failed = False
+        self._ack_revision = 0 if managed else None
+        self._running_revision = None
+        self.glossary_error = None
         self._source_generation = 0
         self._display = _Display(emit)
         self.service = SettingsService(config, saved)
         self.service.initialize_effective()
         self._display.configure(self.service.snapshot())
         if managed:
-            self.service.persisted_changed.connect(self._synchronize)
+            self.service.synchronize = self._synchronize
         self.service.committed.connect(self._on_commit)
         gui_step("Effective settings initialized")
 
     def settings(self):
         with self._lock:
             return self.service.snapshot()
+
+    def config_status(self):
+        with self._lock:
+            return {"written": self.service.revision, "acknowledged": self._ack_revision,
+                    "running": self._running_revision, "failed": self._startup_failed}
+
+    def _publish_status(self):
+        self._emit("configStatus", self.config_status())
 
     def _warn(self, text):
         self._emit("warning", {"text": text})
@@ -186,14 +210,19 @@ class Runtime:
             self.service.publish_initial()
             gui_step("Initial settings published")
             app.start()
+            self._running_revision = self.service.revision
             gui_step("Pipeline start returned")
         except Exception as error:
             # Leave Settings accessible for correcting a device/model problem.
             mark(f"FAILED: GUI pipeline: {str(error)[:250]}")
             log.exception("Could not start pipeline")
-            self._warn(str(error))
+            self._startup_failed = True
+            self._warn(f"{t('config_failed')} {error}")
         finally:
             self._publish_trace()
+        self._publish_status()
+        if self.glossary_error:
+            self._emit("glossaryError", {"error": self.glossary_error})
         self._maintenance = threading.Thread(target=self._maintain, daemon=True,
                                              name="LiveTranslate-Desktop")
         self._maintenance.start()
@@ -210,8 +239,10 @@ class Runtime:
     def _synchronize(self, saved, restart, revision):
         was_pending = self._pending is not None
         self._pending = {"saved": saved, "restart": restart, "revision": revision}
-        if not self._flush() and not was_pending:
+        acknowledged = self._flush()
+        if not acknowledged and not was_pending:
             self._warn(t("settings_sync_pending"))
+        return acknowledged
 
     def _flush(self):
         payload = self._pending
@@ -219,11 +250,12 @@ class Runtime:
             return True
         try:
             reply = managed_request("commit", **payload)
-            if reply.get("revision") != payload["revision"]:
+            if type(reply.get("revision")) is not int or reply["revision"] != payload["revision"]:
                 raise OSError("Settings revision was not acknowledged")
         except (OSError, TypeError, ValueError) as exc:
             log.warning("Settings synchronization pending: %s", exc)
             return False
+        self._ack_revision = payload["revision"]
         self._pending = None
         return True
 
@@ -238,9 +270,14 @@ class Runtime:
                 if self._stopped.is_set():
                     break
                 pending = self._pending
-                if pending and self._flush() and pending["restart"]:
-                    self._restart = True
-                    self._emit("restart", {})
+                if pending and self._flush():
+                    self.service.activate_pending()
+                    self._restart = pending["restart"]
+                    if not self._restart and self._running_revision is not None:
+                        self._running_revision = self.service.revision
+                    self._publish_status()
+                    if self._restart:
+                        self._emit("restart", {})
             if tick % 2 == 0:
                 try:
                     self._emit("resources", {"cpu": int(proc.cpu_percent() / cores),
@@ -252,16 +289,28 @@ class Runtime:
 
     def _reply(self, **fields):
         return {"settings": self.service.snapshot(), "restart": self._restart,
-                "warning": None, **fields}
+                "warning": None, "configStatus": self.config_status(), **fields}
 
     def _commit(self, changes, **options):
         if not isinstance(changes, dict):
             raise ValueError("Settings must be an object")
+        # A failed initial start has no healthy worker to hot-swap into.
+        # Only explicit panel confirmation requests a controlled restart.
+        if self._startup_failed and options.get("origin") == "panel":
+            options.update(force_restart=True, force_write=True)
+        elif self._startup_failed and self._pending and self._pending["restart"]:
+            options["force_restart"] = True
         result = self.service.commit_changes(changes, **options)
+        if result.glossary_error:
+            return self._reply(glossaryError=result.glossary_error)
         if not result:
-            raise ValueError(t("settings_save_failed"))
+            raise ValueError(result.error or t("settings_save_failed"))
         self._restart = result.restart_required and self._pending is None
-        return self._reply(warning=result.glossary_error)
+        if not result.restart_required and self._pending is None and self._running_revision is not None:
+            self._running_revision = self.service.revision
+        if self._maintenance is not None:
+            self._publish_status()
+        return self._reply()
 
     def handle(self, method, params):
         if method == "devices":
@@ -273,6 +322,8 @@ class Runtime:
                 raise RuntimeError("Desktop runtime is closing")
             if method == "patch":
                 return self._commit(params["changes"])
+            if method == "disableGlossary":
+                return self._commit({LOCAL_BACKEND: {"glossary_path": ""}}, prepare_glossary=True)
             if method == "commit":
                 baseline = params["baseline"]
                 if not isinstance(baseline, dict):
@@ -281,8 +332,15 @@ class Runtime:
                 if params.get("resetPositions"):
                     extra = {"overlay_x": None, "overlay_y": None,
                              "subtitle_mode": {"window_x": None, "window_y": None}}
-                return self._commit(params["settings"], baseline=baseline, origin="panel",
-                                    force_glossary=True, extra_changes=extra)
+                before = self.service.select("audio_device", "mic_device")
+                result = self._commit(params["settings"], baseline=baseline, origin="panel",
+                                      force_glossary=True, extra_changes=extra)
+                # Confirming the same selection after reconnecting is an explicit retry.
+                if (self._pipeline is not None and not result["restart"] and self._pending is None
+                        and not result.get("glossaryError") and not self._startup_failed
+                        and before == self.service.select("audio_device", "mic_device")):
+                    self._pipeline.retry_failed_devices()
+                return result
             raise ValueError("Unsupported desktop action")
 
     def _source(self, params):
@@ -310,18 +368,9 @@ class Runtime:
             generation = self._source_generation
 
         # Do not hold the settings lock during multi-hundred-megabyte reads.
-        available = path.is_file()
-        if available and asset.sha256:
-            try:
-                with path.open("rb") as stream:
-                    digest = hashlib.sha256()
-                    while chunk := stream.read(1024 * 1024):
-                        if generation != self._source_generation or self._stopped.is_set():
-                            break
-                        digest.update(chunk)
-                    available = digest.hexdigest() == asset.sha256
-            except OSError:
-                available = False
+        available = verify_model(
+            asset, path, lambda: generation != self._source_generation or self._stopped.is_set()
+        )
         with self._lock:
             if generation != self._source_generation or self._stopped.is_set() or self._restart:
                 return self._reply()
@@ -341,6 +390,7 @@ class Runtime:
             if self._pending is not None:
                 pending = self._pending
                 self._restart = self._flush() and pending["restart"]
+            self.service.discard_pending()
         if self._maintenance is not None:
             self._maintenance.join()
         logging.getLogger().removeHandler(self._logs)

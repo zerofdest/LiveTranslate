@@ -12,13 +12,14 @@ import os
 import secrets
 import socket
 import subprocess
-from threading import BoundedSemaphore, Condition, Thread
+from threading import BoundedSemaphore, Condition, Lock, Thread
 import time
 
 from livetranslate import i18n
-from livetranslate.config.defaults import OVERLAY_DEFAULTS
+from livetranslate.config.defaults import OBS_DEFAULT_PORT, OVERLAY_DEFAULTS
 from livetranslate.desktop import editor
 from livetranslate.desktop.metadata import metadata
+from livetranslate.desktop.obs import OBSOutput
 from livetranslate.paths import APP_DIR
 from livetranslate.startup import gui_step
 
@@ -130,20 +131,56 @@ class Desktop:
     def __init__(self):
         self.out = Outbox()
         self.downloads = editor.Downloads(self.emit)
+        self.obs = OBSOutput()
         self.started = False
+        self._caption_lock = Lock()
+        self._last_message_id = 0
+        self._cleared_through = 0
         self.last_subtitle = None
         self.submitted = BoundedSemaphore(64)
 
     def emit(self, event, data):
         if event == "settings":
+            if self.started:
+                # Geometry/autosave commits can refresh styles, but only a
+                # new port, re-enabling OBS or explicit retry should rebind.
+                self._configure_obs(data, retry=False)
             if not data["subtitle_mode"]["enabled"]:
-                self.last_subtitle = None
+                with self._caption_lock:
+                    self.last_subtitle = None
             data = _public(data)
-        elif event == "subtitle":
-            self.last_subtitle = (time.monotonic(), data)
-        elif event == "clear":
-            self.last_subtitle = None
+        elif event in ("message", "subtitle", "clear"):
+            # ASR, translation and clear come from different threads. Give
+            # OBS, the desktop stream and a freshly opened view the same order.
+            with self._caption_lock:
+                if event == "message":
+                    self._last_message_id = data["id"]
+                elif event == "clear":
+                    # Captions are first published after translation, possibly
+                    # long after their overlay messages were cleared.
+                    self._cleared_through = self._last_message_id
+                    self.last_subtitle = None
+                    self.obs.clear()
+                else:
+                    if "id" in data and data["id"] <= self._cleared_through:
+                        return
+                    last = self.last_subtitle
+                    if not data.get("update") or (last and last[1].get("id") == data["id"]):
+                        self.last_subtitle = (time.monotonic(), data)
+                    self.obs.publish(data)
+                self.out.put({"event": event, "data": data})
+            return
         self.out.put({"event": event, "data": data})
+
+    def _configure_obs(self, settings, *, retry=True):
+        try:
+            self.obs.configure(settings, retry=retry)
+        except (OSError, RuntimeError) as error:
+            port = settings["subtitle_mode"].get("obs_port", OBS_DEFAULT_PORT)
+            log.warning("Could not start OBS Browser Source on port %s: %s", port, error)
+            url = self.obs.status()["url"]
+            message = i18n.t("obs_bind_failed_active" if url else "obs_bind_failed")
+            self.emit("warning", {"text": message.format(port=port, url=url)})
 
     def dispatch(self, view, method, params):
         if view not in {"main", "settings", "subtitle"}:
@@ -158,12 +195,19 @@ class Desktop:
                 meta = {k: meta[k] for k in ("sources", "targets", "plamoTargets", "asrModels", "uiLanguages",
                                               "translationModels", "plamoModels", "folders", "assets")}
             return dict(settings=settings, meta=meta, firstRun=self.setup, overlay=OVERLAY_DEFAULTS,
+                        configStatus=None if self.setup else self.runtime.config_status(),
                         strings=i18n._strings, locale=i18n.get_lang())
         if method == "ready" and view == "main":
             if not self.setup and not self.started:
                 self.started = True
+                self._configure_obs(self.runtime.settings())
                 self.runtime.start()
             return True
+        if method == "obsStatus":
+            return self.obs.status()
+        if method == "retryObs" and self.started and view == "settings":
+            self._configure_obs(self.runtime.settings())
+            return self.obs.status()
         if method == "subtitleState":
             cfg = editor.subtitle_state(self.runtime.settings())
             last = self.last_subtitle
@@ -192,7 +236,7 @@ class Desktop:
             return True
         if self.setup:
             return self.runtime.handle(method, params, self.downloads)
-        if method not in {"patch", "source", "commit"}:
+        if method not in {"patch", "source", "commit", "disableGlossary"}:
             raise ValueError("Unknown desktop request")
         result = self.runtime.handle(method, params)
         if isinstance(result, dict) and result.get("settings"):
@@ -258,6 +302,7 @@ class Desktop:
                 self._serve(client, stream)
         finally:
             self.downloads.cancel()
+            self.obs.close()
             if child is not None:
                 try:
                     child.wait(timeout=3)
@@ -268,8 +313,9 @@ class Desktop:
         return code or child.returncode
 
 
-def run_gui(config, saved, managed, preloaded, translation_readiness, publish_startup_trace):
+def run_gui(config, saved, managed, preloaded, translation_readiness, publish_startup_trace, *, glossary_error=None):
     from livetranslate.desktop.runtime import Runtime
     host = Desktop()
     runtime = Runtime(config, saved, managed, preloaded, translation_readiness, publish_startup_trace, host.emit)
+    runtime.glossary_error = glossary_error
     return host.run(runtime)

@@ -9,9 +9,11 @@ const config=shallowRef(null), root=ref(), images=shallowRef({})
 const rows=ref([]), hidden=ref(false)
 const lines=computed(()=>config.value?.lines.filter(x=>x.enabled)||[])
 const content=computed(()=>lines.value.map(line=>rows.value.map(r=>lineText(r,line)).filter(Boolean).join(' | ')))
-let pending, hideTimer, insertedAt, initial, rev=0, layoutReady=false
+let pending, queued, hideTimer, insertedAt, initial, rev=0, cleared=0, layoutReady=false
 let imageGeneration=0, anchor, drag
 function clear() {
+  cleared++
+  initial=queued=null
   clearTimeout(pending)
   clearTimeout(hideTimer)
   insertedAt=0
@@ -27,19 +29,37 @@ function autoHide() {
   },Math.max(0,c.auto_hide_timeout*1000-(performance.now()-insertedAt)))
 }
 function insert(row,age=0) {
+  queued=null
   if (!config.value?.enabled) return
   insertedAt=performance.now()-age*1000
   hidden.value=false
   rows.value=[...rows.value,row].slice(-config.value.sentences)
   autoHide()
 }
-function receive(row) {
-  if (!config.value) { initial=row; return }
-  if (!config.value.enabled) return
+function schedule(row) {
   clearTimeout(pending)
   const wait=rows.value.length ? holdTime(rows.value.at(-1),config.value)-(performance.now()-insertedAt) : 0
-  if(wait>0) pending=setTimeout(()=>insert(row),Math.ceil(wait))
-  else insert(row)
+  if(wait>0) {
+    queued=row
+    pending=setTimeout(()=>insert(queued),Math.ceil(wait))
+  } else insert(row)
+}
+function receive(row) {
+  if (!config.value) {
+    if (!row.update || initial?.id===row.id) initial=row
+    return
+  }
+  if (!config.value.enabled) return
+  if (!row.update) return schedule(row)
+  if (queued?.id===row.id) { queued=row; return }
+  const index=rows.value.findIndex(r=>r.id===row.id)
+  if (index<0) return  // cleared, replaced during a hold, or already scrolled out
+  rows.value[index]=row
+  if (index!==rows.value.length-1) return
+  if (queued) return schedule(queued)
+  insertedAt=performance.now()
+  hidden.value=false
+  autoHide()
 }
 on('clear',clear)
 on('subtitle',receive)
@@ -94,6 +114,7 @@ function fit() {
 }
 async function configure() {
   const id=++rev
+  const clearVersion=cleared
   const {config:c,last,age}=await rpc('subtitleState')
   if (rev!==id) return
   const old=config.value
@@ -107,11 +128,15 @@ async function configure() {
     await win.hide()
     return
   }
-  if ((!old || !old.enabled) && (initial||last)) insert(initial||last,initial ? 0 : age)
+  if ((!old || !old.enabled) && !rows.value.length) {
+    if (initial) insert(initial)
+    else if (last && clearVersion===cleared) insert(last,age)
+  }
   initial=null
   if (!old || old.click_through!==c.click_through || !old.enabled) await win.setIgnoreCursorEvents(c.click_through)
   if (!old || old.bg_image!==c.bg_image || JSON.stringify(c.lines)!==JSON.stringify(old.lines)) backgrounds(c)
   rows.value=rows.value.slice(-c.sentences)
+  if (queued) schedule(queued)
   await nextTick()
   if (place) {
     anchor=await restore(c.window_x,c.window_y,c.window_width,Math.ceil(root.value.getBoundingClientRect().height),'subtitle')

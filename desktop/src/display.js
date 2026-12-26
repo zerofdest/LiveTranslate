@@ -12,24 +12,9 @@ export function updateRow(rows, event, data, limit=50) {
   return true
 }
 
-export function transcript(rows, mode) {
-  const out=[]
-  for (const r of rows) {
-    if (mode === 'original') out.push('['+r.time+'] '+r.text)
-    else if (mode === 'translation') {
-      if (r.translated) out.push('['+r.time+'] '+r.translated)
-    } else {
-      out.push('['+r.time+'] '+r.text)
-      if (r.translated) out.push('  -> '+r.translated)
-      out.push('')
-    }
-  }
-  return out.join('\n').trimEnd()+'\n'
-}
-
 export function lineText(r, line) {
   if (line.type === 'original') return r.text || ''
-  if (line.type === 'primary_translation') return r.translations?.[''] || ''
+  if (line.type === 'primary_translation') return [r.translations?.[''],r.diagnostics].filter(Boolean).join(' ')
   return line.lang ? r.translations?.[line.lang] || '' : ''
 }
 

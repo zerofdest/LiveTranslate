@@ -61,7 +61,8 @@ function save() {
     }
     dialog.value.close()
   } catch (e) {
-    error.value = t('extra_body_invalid') + ' · ' + e.message
+    error.value = ['invalid_api_base','invalid_proxy'].includes(e.message)
+      ? t(e.message) : t('extra_body_invalid') + ' · ' + e.message
   }
 }
 </script>
@@ -98,8 +99,8 @@ function save() {
           <label>{{ t('label_proxy_url') }}
             <input v-model.trim="proxyUrl" :disabled="proxyMode !== 'custom'" placeholder="http://127.0.0.1:7890" spellcheck="false">
           </label>
-          <label v-for="key in ['input_price', 'output_price']" :key="key">{{ t('label_' + key) }}
-            <NumberInput v-model="model[key]" :max="999" :step=".01" :unit="t('price_suffix')" />
+          <label v-for="key in ['input_price', 'output_price']" :key="key" :title="t('cost_hint')">{{ t('label_' + key) }}
+            <NumberInput v-model="model[key]" :max="999" :step=".001" :unit="t('price_suffix')" />
           </label>
           <label :title="t('context_turns_hint')">{{ t('label_context_turns') }}
             <NumberInput v-model="model.context_turns" :max="20" />

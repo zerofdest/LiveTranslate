@@ -31,3 +31,4 @@ release/
 *.egg-info/
 
 LiveTranslate.7z
+pack_livetranslate_source.bat

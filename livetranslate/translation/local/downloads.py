@@ -2,7 +2,9 @@
 
 import hashlib
 import shutil
+import stat
 import tempfile
+import threading
 import zipfile
 from pathlib import Path, PurePosixPath
 
@@ -18,6 +20,49 @@ class _RollbackError(OSError):
 def _check_cancelled(cancelled):
     if cancelled.is_set():
         raise DownloadCancelled
+
+
+# The settings panel and confirmation can probe the same multi-GB file.
+# Keep at most one successful verification per catalog filename in memory.
+_verified = {}
+_model_locks = {}
+_guard = threading.Lock()
+
+
+def _identity(path):
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise OSError(f"Expected a regular file: {path}")
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def verify_model(asset, path, cancelled=None):
+    """Check an installed model. Never cache an error or an incomplete read."""
+    # Concurrent panel and Confirm probes share one read per model.
+    with _guard:
+        lock = _model_locks.setdefault(asset.filename, threading.Lock())
+    with lock:
+        return _verify_file(asset, path, cancelled)
+
+
+def _verify_file(asset, path, cancelled):
+    try:
+        identity = _identity(path)
+        stamp = (path, asset.sha256, identity)
+        if _verified.get(asset.filename) == stamp:
+            return True
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            while chunk := stream.read(1024 * 1024):
+                if cancelled and cancelled():
+                    return False
+                digest.update(chunk)
+        if digest.hexdigest() != asset.sha256 or _identity(path) != identity:
+            return False
+    except OSError:
+        return False
+    _verified[asset.filename] = stamp
+    return True
 
 
 def _install_runtime(archive_path, work_dir, destination, cancelled, executable_name):
@@ -81,7 +126,7 @@ def download_asset(asset, directory, cancelled, progress, installing):
     keep_backups = False
     try:
         staged = work_dir / asset.filename
-        digest = hashlib.sha256() if asset.sha256 else None
+        digest = hashlib.sha256()
         with httpx.stream(
             "GET", asset.url, follow_redirects=True, timeout=20.0, headers={"Accept-Encoding": "identity"}
         ) as response, staged.open("wb") as output:
@@ -94,8 +139,7 @@ def download_asset(asset, directory, cancelled, progress, installing):
             for chunk in response.iter_bytes(chunk_size=1024 * 1024):
                 _check_cancelled(cancelled)
                 output.write(chunk)
-                if digest is not None:
-                    digest.update(chunk)
+                digest.update(chunk)
                 downloaded += len(chunk)
                 if total:
                     progress(min(100, downloaded * 100 // total))
@@ -103,21 +147,12 @@ def download_asset(asset, directory, cancelled, progress, installing):
                 raise ValueError(f"Incomplete download: {downloaded} of {total} bytes")
         _check_cancelled(cancelled)
 
-        if digest is not None:
-            if digest.hexdigest() != asset.sha256:
-                raise ValueError("SHA-256 checksum mismatch")
-            if asset.runtime_executable:
-                installing()
-                _install_runtime(staged, work_dir, directory, cancelled, asset.runtime_executable)
-            else:
-                # Verified checksum manifests are regular files, not ZIP installers.
-                staged.replace(directory / asset.filename)
+        if digest.hexdigest() != asset.sha256:
+            raise ValueError(f"SHA-256 checksum mismatch: {asset.filename}")
+        if asset.runtime_executable:
+            installing()
+            _install_runtime(staged, work_dir, directory, cancelled, asset.runtime_executable)
         else:
-            with staged.open("rb") as model:
-                if len(header := model.read(24)) != 24 or header[:4] not in asset.model_magic:
-                    raise ValueError("The download does not have a valid GGUF header"
-                                     if asset.model_magic == (b"GGUF",) else
-                                     "The download does not have a valid model header")
             staged.replace(directory / asset.filename)
     except _RollbackError:
         keep_backups = True

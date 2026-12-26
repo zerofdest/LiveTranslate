@@ -30,7 +30,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             bridge::request,
             passthrough::overlay_through,
             windows::open_window,
-            windows::export_text,
             tray::tray_labels,
             tray::tray_choices,
             exit_app

@@ -80,3 +80,26 @@ def test_restart_reuses_frozen_executable(frozen, monkeypatch):
     monkeypatch.setattr(subprocess, "Popen", spawn)
     launch_entry.restart_after_exit()
     assert spawn.call_args.args[0] == [frozen, "--wait-for", str(os.getpid())]
+
+
+def test_release_uses_root_notices_and_keeps_tools_separate(tmp_path):
+    """Run the spec's real post-collection file copies without requiring Windows."""
+    from types import SimpleNamespace
+
+    source, output = tmp_path / "source", tmp_path / "dist"
+    (source / "tools").mkdir(parents=True)
+    output.mkdir()
+    for name in ("livetranslate-ui.exe", "WebView2Loader.dll"):
+        (source / "tools" / name).write_bytes(b"runtime")
+    notices = "THIRD-PARTY-NOTICES.txt"
+    (source / notices).write_bytes(b"root notices")
+    project = Path(__file__).resolve().parents[1]
+    runpy.run_path(str(project / "LiveTranslate.spec"), init_globals={
+        "SPECPATH": str(source), "Analysis": Mock(), "PYZ": Mock(), "EXE": Mock(),
+        "COLLECT": Mock(return_value=SimpleNamespace(name=str(output))),
+    })
+    assert (output / notices).read_bytes() == b"root notices"
+    assert not (output / "tools" / notices).exists()
+    assert (output / "tools" / "WebView2Loader.dll").is_file()
+    script = (project / "scripts/build_release.ps1").read_text(encoding="utf-8-sig")
+    assert f'"{notices}"' in script and f'tools\\{notices}' not in script

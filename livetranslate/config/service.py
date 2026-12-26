@@ -4,11 +4,14 @@ from dataclasses import dataclass
 import logging
 
 from livetranslate.config import settings as store
-from livetranslate.config.defaults import API_MODEL_DEFAULTS, ASR_LANGUAGE_MODELS_KEY, USER_DEFAULTS
+from livetranslate.config.defaults import API_MODEL_DEFAULTS, ASR_LANGUAGE_MODELS_KEY, OBS_MIN_PORT, USER_DEFAULTS
 from livetranslate.asr.local_settings import (
     ASR_DEFAULT, CRISPASR_SETTINGS, asr_restart_key, normalize_asr_language_models,
 )
 from livetranslate.i18n import get_lang, source_language_selection, target_language_selection, UI_LANGUAGES
+from livetranslate.translation.configuration import (
+    close_translator, prepare_translator, validate_api, validate_local,
+)
 from livetranslate.translation.local.config import LOCAL_BACKEND, local_model_config, server_command
 from livetranslate.translation.prompts import OPENAI_PROFILE, translation_prompts
 from livetranslate.translation.glossary import (
@@ -49,6 +52,7 @@ class CommitResult:
     success: bool
     restart_required: bool = False
     glossary_error: str | None = None
+    error: str | None = None
 
     def __bool__(self):
         return self.success
@@ -89,6 +93,10 @@ class SettingsService:
         self._revision = 0
         self._publishing = False
         self._initial_published = False
+        self._factory = self._install = None
+        self._active = self._settings
+        self._staged = None
+        self.synchronize = None
         if config is not None:
             tc = config["translation"]
             default_models = [{
@@ -151,27 +159,31 @@ class SettingsService:
             raise ValueError("Invalid UI language")
         proposed["translation_prompts"] = translation_prompts(proposed)
 
-    def _validate(self, proposed, previous):
+    def _validate(self, proposed, previous, changes):
         if self._config is None:
             return
-        if proposed.get("models") != previous.get("models"):
+        if "models" in changes or proposed.get("models") != previous.get("models"):
             for model in proposed["models"]:
-                if not all(isinstance(model.get(key), str) for key in ("name", "model", "api_base", "api_key")) or not model["name"] or not model["model"]:
-                    raise ValueError("Incomplete translation model configuration")
+                validate_api(model)
+        if LOCAL_BACKEND in changes or proposed.get(LOCAL_BACKEND) != previous.get(LOCAL_BACKEND):
+            validate_local(proposed[LOCAL_BACKEND])
+        if "timeout" in proposed and (type(proposed["timeout"]) is not int or not 1 <= proposed["timeout"] <= 60):
+            raise ValueError("Invalid timeout")
         if proposed.get(CRISPASR_SETTINGS) != previous.get(CRISPASR_SETTINGS):
             # Reuse the inference configuration validator; no model is loaded.
             from livetranslate.asr.crispasr import ASRSettings
             ASRSettings.from_settings(proposed.get(CRISPASR_SETTINGS) or {}, proposed.get("asr_language"))
-        for key in ("overlay_w", "overlay_h", "panel_h", "timeout"):
+        for key in ("overlay_w", "overlay_h", "panel_h"):
             if key in proposed and (type(proposed[key]) is not int or proposed[key] <= 0):
                 raise ValueError(f"Invalid {key}")
-        local = proposed.get(LOCAL_BACKEND) or {}
-        if "context_turns" in local and (type(local["context_turns"]) is not int or not 0 <= local["context_turns"] <= 20):
-            raise ValueError("Invalid local context count")
         subtitle = proposed.get("subtitle_mode") or {}
-        for key in ("enabled", "click_through"):
+        for key in ("enabled", "click_through", "obs_enabled"):
             if key in subtitle and type(subtitle[key]) is not bool:
                 raise ValueError(f"Invalid subtitle {key}")
+        if "obs_port" in subtitle:
+            port = subtitle["obs_port"]
+            if type(port) is not int or not OBS_MIN_PORT <= port <= 65535:
+                raise ValueError("Invalid OBS Browser Source port")
         for key in ("window_x", "window_y"):
             if subtitle.get(key) is not None and type(subtitle[key]) is not int:
                 raise ValueError(f"Invalid subtitle {key}")
@@ -186,21 +198,58 @@ class SettingsService:
         from livetranslate.config.normalize import startup_values
         proposed = startup_values(self._settings) if settings is None else deepcopy(settings)
         self._normalize(proposed)
-        self._settings = proposed
+        self._active = self._settings = proposed
         self._startup_key = (server_command(proposed), asr_restart_key(proposed), self._startup_ui_lang)
         self._started = True
 
     def _restart_key(self, settings):
         return (server_command(settings), asr_restart_key(settings), settings.get("ui_lang", self._startup_ui_lang))
 
+    def bind_translator(self, factory, install):
+        self._factory, self._install = factory, install
+
+    def _model_changed(self, proposed):
+        active = active_model_for(proposed)
+        if not active:
+            return False
+        profile = active.get("prompt_profile", OPENAI_PROFILE)
+        return (active != active_model_for(self._active)
+                or (self._active.get("translation_prompts") or {}).get(profile)
+                != (proposed.get("translation_prompts") or {}).get(profile))
+
+    def _prepare(self, proposed, *, check_active=False):
+        if self._config is None:
+            return None
+        model = active_model_for(proposed)
+        # Exercise edited inactive transports as well. No network requests.
+        for item in proposed["models"]:
+            if item != model and item not in self._settings.get("models", []):
+                close_translator(prepare_translator(self._config, proposed, item, self._factory))
+        if check_active or self._model_changed(proposed):
+            return prepare_translator(self._config, proposed, model, self._factory)
+        return None
+
     def publish_initial(self):
-        """Notify consumers once after the UI/runtime have been connected."""
+        """Construct once, after the UI and pipeline have been connected."""
         if not self._initial_published:
+            candidate = self._prepare(self._settings, check_active=True)
+            self._publish({}, self._settings, "startup", False, candidate, initial=True)
             self._initial_published = True
-            self._publish({}, self._settings, "startup", False, initial=True)
+
+    def discard_pending(self):
+        if self._staged is not None:
+            close_translator(self._staged[2])
+            self._staged = None
+
+    def activate_pending(self):
+        """Publish an acknowledged snapshot against the previous live revision."""
+        if self._staged is not None:
+            origin, restart, candidate = self._staged
+            self._staged = None
+            self._publish(self._active, self._settings, origin, restart, candidate)
 
     def commit_changes(self, changes, *, baseline=None, origin="external", force_glossary=False,
-                       prepare_glossary=False, extra_changes=None, force_write=False):
+                       prepare_glossary=False, extra_changes=None, force_write=False, force_restart=False):
         """Merge a nested patch or a draft diff, validate, save once, then publish.
 
         Draft deletions are supported via baseline. Explicit extra_changes are
@@ -223,69 +272,79 @@ class SettingsService:
                     and proposed.get("translation_backend") == LOCAL_BACKEND):
                 raise ValueError("Cannot select an API model while the local backend is active")
             self._normalize(proposed)
-            self._validate(proposed, previous)
-            restart = self._started and self._restart_key(proposed) != self._startup_key
+            self._validate(proposed, previous, changes)
+            restart = force_restart or (self._started and self._restart_key(proposed) != self._startup_key)
             local = proposed.get(LOCAL_BACKEND) or {}
             if LOCAL_BACKEND in proposed:
                 proposed[LOCAL_BACKEND] = local
             previous_local = previous.get(LOCAL_BACKEND) or {}
             output = self._glossary_path
-            compile_glossary = (
-                force_glossary
-                or (prepare_glossary and bool(str(local.get("glossary_path") or "").strip())
-                    and glossary_needs_update(local, previous_local))
-            )
-            backups = backup_glossary_files(output) if compile_glossary else {}
-        except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+            compile_glossary = bool(str(local.get("glossary_path") or "").strip()) and (
+                force_glossary or (prepare_glossary and glossary_needs_update(local, previous_local)))
+            if proposed == previous and not force_write and not compile_glossary:
+                return CommitResult(True, restart)
+            candidate = self._prepare(proposed, check_active=force_write or restart)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as error:
             log.warning("Invalid settings transaction: %s", error)
-            return CommitResult(False)
+            return CommitResult(False, error=str(error) if isinstance(error, ValueError) else None)
 
-        # A displayed draft may include resolved defaults, but Confirm without
-        # edits does not persist them or trigger an IPC update.
-        if proposed == previous and not force_write and not compile_glossary:
-            return CommitResult(True, restart)
-        glossary_error = None
-        try:
-            if prepare_glossary or force_glossary:
-                local.pop("host", None)
-                glossary_error = prepare_glossary_settings(
+        backups = {}
+        if prepare_glossary or force_glossary:
+            local.pop("host", None)
+            try:
+                if compile_glossary:
+                    backups = backup_glossary_files(output)
+                error = prepare_glossary_settings(
                     local, previous_local, output=output, force=force_glossary, backups=backups)
-            if proposed == previous and not force_write:
-                return CommitResult(True, restart, glossary_error)
+            except (OSError, ValueError, TypeError, RuntimeError) as exc:
+                error = str(exc) or type(exc).__name__
+            if error:
+                # Compilation restores partially written artifacts. Never
+                # publish the failed draft or its disabled flags.
+                close_translator(candidate)
+                return CommitResult(False, glossary_error=error)
+        if proposed == previous and not force_write:
+            close_translator(candidate)
+            return CommitResult(True, restart)
+        try:
             if not store._save_settings(proposed, self._path):
                 raise OSError("Settings save failed")
         except (OSError, ValueError, TypeError) as error:
+            close_translator(candidate)
             log.warning("Settings transaction failed: %s", error)
-            if compile_glossary:
+            if backups:
                 try:
                     restore_glossary_files(backups)
                 except OSError:
                     log.exception("Unable to restore glossary after failed settings save")
-            return CommitResult(False)
+            return CommitResult(False, error=str(error) if isinstance(error, store.SettingsReadError) else None)
 
+        self.discard_pending()
         self._settings = proposed
         self._persisted = deepcopy(proposed)
         self._revision += 1
+        self._staged = (origin, restart, candidate)
         self.persisted_changed.emit(self.persisted_snapshot(), restart, self._revision)
-        if proposed != previous:
-            self._publish(previous, proposed, origin, restart)
-        return CommitResult(True, restart, glossary_error)
+        if self.synchronize is None or self.synchronize(self.persisted_snapshot(), restart, self._revision):
+            self.activate_pending()
+        return CommitResult(True, restart)
 
-    def _publish(self, previous, current, origin, restart, *, initial=False):
+    def _publish(self, previous, current, origin, restart, candidate, *, initial=False):
         self._publishing = True
         try:
-            self.committed.emit(deepcopy(previous), deepcopy(current), origin)
+            changed = self._config is not None and (initial or self._model_changed(current))
+            if changed and not restart and self._install is not None:
+                self._install(candidate, current["target_language"])
+                candidate = None  # ownership transferred to the pipeline
+            if current != previous or initial:
+                self.committed.emit(deepcopy(previous), deepcopy(current), origin)
             if restart or self._config is None:
-                # Restart-bound settings must never be hot-applied.
                 return
-            active = active_model_for(current)
-            if active:
-                profile = active.get("prompt_profile", OPENAI_PROFILE)
-                if (initial or active != active_model_for(previous)
-                        or (previous.get("translation_prompts") or {}).get(profile)
-                        != (current.get("translation_prompts") or {}).get(profile)):
-                    self.model_changed.emit(active)
+            self._active = current
+            if changed:
+                self.model_changed.emit(active_model_for(current))
             if initial or any(previous.get(key) != current.get(key) for key in _RUNTIME_KEYS):
                 self.settings_changed.emit({key: deepcopy(current[key]) for key in _RUNTIME_KEYS if key in current})
         finally:
+            close_translator(candidate)
             self._publishing = False

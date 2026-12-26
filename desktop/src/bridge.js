@@ -37,6 +37,11 @@ export function ask(message, choices) {
     modal.value = { message, choices, done: answer => { modal.value = null; resolve(answer) } }
   })
 }
+export function glossaryChoice(error) {
+  return ask(t('glossary_compile_error', {error}), [
+    ['disable', t('glossary_disable')], ['edit', t('glossary_edit')],
+  ])
+}
 export function t(key, values={}) {
   return String(session.strings[key] ?? key).replace(/\{([\w]+)\}/g, (match,k) => values[k] ?? match)
 }
@@ -62,6 +67,7 @@ export async function connect() {
     const {event, data} = msg
     if (event === 'progress' && progress.value) progress.value = {...progress.value, ...data}
     if (event === 'warning') notify(data.text)
+    if (event === 'configStatus') session.configStatus = data
     if (event === 'settings' && view === 'main') settings.value = data
     if (event === 'settings' && view === 'settings' && settings.value)
       settings.value = {...data, models:settings.value.models}
@@ -78,8 +84,10 @@ export function rpc(method, params={}) {
       waiting.delete(id)
       reject(new Error(String(error)))
     }
+    // Validating a large ASR + translation pair can exceed 90 s on a hard disk.
+    const timeout = ['validate', 'source'].includes(method) ? 600000 : 90000
     const timer = ['download', 'install'].includes(method) ? null
-      : setTimeout(() => fail('Timeout · ' + method), 90000)
+      : setTimeout(() => fail('Timeout · ' + method), timeout)
     waiting.set(id, {resolve, reject, timer})
     invoke('request', {id, method, params}).catch(fail)
   })
@@ -87,7 +95,7 @@ export function rpc(method, params={}) {
 export async function bootstrap() {
   const state = await rpc('bootstrap')
   const {strings, firstRun, locale, overlay} = state
-  Object.assign(session, {strings:{...labels.en,...labels[locale],...strings}, firstRun, locale, overlay})
+  Object.assign(session, {strings:{...labels.en,...labels[locale],...strings}, firstRun, locale, overlay, configStatus:state.configStatus})
   document.documentElement.lang = locale.replace('_','-')
   settings.value = state.settings
   return state.meta
@@ -115,3 +123,16 @@ export async function apply(result) {
 }
 export const patch = changes => rpc('patch',{changes}).then(apply)
 export const sendPosition = position => emitTo('main', 'position', position)
+
+// Position changes are asynchronous. Surface persistence errors once per
+// failure, including a file that became unreadable after the app started.
+let lastPositionError = ''
+export async function savePosition(changes) {
+  try {
+    await patch(changes)
+    lastPositionError = ''
+  } catch (e) {
+    if (lastPositionError !== e.message) notify(e)
+    lastPositionError = e.message
+  }
+}

@@ -108,7 +108,12 @@ def test_switch_away_from_haas_publishes_language_and_model_together(monkeypatch
     monkeypatch.setattr(runtime, "managed_request", ack)
     assert app.settings()["asr_language"] == "ja"
     assert app.handle("source", {"language": "en"})["needsDownload"] == ASR_DEFAULT
-    (tmp_path / ASR_MODELS[ASR_DEFAULT].filename).touch()
+    asset = replace(ASR_MODELS[ASR_DEFAULT], sha256=hashlib.sha256(b"cohere").hexdigest())
+    monkeypatch.setitem(ASR_MODELS, ASR_DEFAULT, asset)
+    (tmp_path / asset.filename).write_bytes(b"corrupt")
+    assert app.handle("source", {"language": "en", "confirm": True})["needsDownload"] == ASR_DEFAULT
+    ack.assert_not_called()
+    (tmp_path / asset.filename).write_bytes(b"cohere")
     result = app.handle("source", {"language": "en", "confirm": True})
     assert result["restart"]
     ack.assert_called_once()
@@ -160,9 +165,10 @@ def test_real_fifo_and_preload_publish_structured_events(desktop, monkeypatch):
     engine.model_ready = threading.Event()
     engine.model_ready.set()
     app._preloaded = engine
-    translator = Mock(last_usage=(11, 6), uses_plamo_gateway=False, uses_shared_source_history=False)
+    translator = Mock(last_usage=(11, 6), last_cost=0, uses_plamo_gateway=False, uses_shared_source_history=False)
     translator.translate.return_value = "Good morning"
-    translator.with_target_language.return_value.translate.return_value = "早安"
+    extra = translator.with_target_language.return_value = Mock(last_usage=(3, 1), last_cost=0)
+    extra.translate.return_value = "早安"
     monkeypatch.setattr(controller, "Translator", Mock(return_value=translator))
     before = list(logging.getLogger().handlers)
     app.start()
@@ -174,11 +180,15 @@ def test_real_fifo_and_preload_publish_structured_events(desktop, monkeypatch):
     assert logging.getLogger().handlers == before
     assert [msg["id"] for event, msg in events if event == "message"] == [1, 2]
     assert [msg["text"] for event, msg in events if event == "translation"] == ["Good morning", ""]
-    captions = [msg["translations"] for event, msg in events if event == "subtitle"]
-    assert captions == [{"ja": "おはようございます", "en": "Good morning", "": "Good morning", "zh-hant": "早安"},
-                        {"en": "Morning", "": "Morning", "zh-hant": "早安"}]
+    captions = [msg for event, msg in events if event == "subtitle"]
+    assert captions == [
+        {"id": 1, "update": False, "text": "おはようございます",
+         "translations": {"ja": "おはようございます", "en": "Good morning", "": "Good morning", "zh-hant": "早安"}},
+        {"id": 2, "update": False, "text": "Morning",
+         "translations": {"en": "Morning", "": "Morning", "zh-hant": "早安"}},
+    ]
     stats = [msg for event, msg in events if event == "stats"][-1]
-    assert stats == {"asr": 2, "translated": 1, "prompt": 11, "completion": 6, "cost": 0.0}
+    assert stats == {"asr": 2, "translated": 1, "prompt": 17, "completion": 8, "cost": 0.0}
     engine.shutdown.assert_called_once()
     translator.close.assert_called_once()
     json.dumps(events, allow_nan=False)
@@ -197,3 +207,27 @@ def test_meter_is_decimated_but_a_disconnect_clears_immediately(monkeypatch):
         display.update_monitor(0, None)
     assert emit.call_count == 2
     assert emit.call_args.args[1] == {"rms": 0.0, "mic": None, "vad": None}
+
+
+def test_named_device_failure_opens_audio_settings_and_only_panel_can_retry(desktop, monkeypatch):
+    from livetranslate.pipeline import controller
+
+    app, events, *_ = desktop
+    audio = Mock(source_revision=1)
+    monkeypatch.setattr(controller, "AudioCapture", Mock(return_value=audio))
+    pipeline = app._pipeline = controller.LiveTranslateApp(app._config)
+    pipeline.set_overlay(app._display)
+    pipeline._running = True
+    pipeline._configure_crispasr = Mock()
+    pipeline.bind_settings(app.service)
+    app.handle("patch", {"changes": {"audio_device": "USB", "mic_device": "Headset"}})
+    audio.set_devices.assert_called_once_with("USB", "Headset")
+    audio.on_device_error("mic_device", "Headset", "disconnected")
+    messages = [data for event, data in events if event == "deviceError"]
+    assert len(messages) == 1 and messages[0]["device"] == "mic_device"
+    assert "Headset" in messages[0]["text"] and "disconnected" in messages[0]["text"]
+    app.handle("patch", {"changes": {"overlay_x": 400}})
+    audio.retry_failed_devices.assert_not_called()
+    current = app.settings()
+    app.handle("commit", {"settings": current, "baseline": current})
+    audio.retry_failed_devices.assert_called_once()

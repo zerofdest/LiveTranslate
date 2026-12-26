@@ -3,7 +3,7 @@ import { ref, shallowRef, onMounted, watch, defineAsyncComponent, nextTick } fro
 import { emitTo } from '@tauri-apps/api/event'
 import { AudioLines, X } from '@lucide/vue'
 import { win, view, session, bootstrap, settings, connect, rpc, t, on, quit, notify, notice,
-  progress, cancelTransfer, modal, apply, patch } from './bridge.js'
+  progress, cancelTransfer, modal, apply, savePosition } from './bridge.js'
 import { observe, restore } from './geometry.js'
 
 const Overlay = defineAsyncComponent(() => import('./Overlay.vue'))
@@ -62,7 +62,7 @@ onMounted(async () => {
       const s=settings.value
       await win.setTitle(t('window_control_panel'))
       await restore(s.panel_x,s.panel_y,1040,s.panel_h || 740,'settings')
-      await observe(({x,y,height}) => patch({panel_x:x,panel_y:y,panel_h:height}))
+      await observe(({x,y,height}) => savePosition({panel_x:x,panel_y:y,panel_h:height}))
     } else if (session.firstRun) {
       await win.setTitle(t('window_setup'))
       await restore(null,null,1040,740,'settings')

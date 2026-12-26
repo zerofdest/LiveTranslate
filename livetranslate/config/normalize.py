@@ -7,6 +7,7 @@ from livetranslate.config.defaults import (
     USER_DEFAULTS, DEFAULT_STYLE, DEFAULT_SUBTITLE_WIN_SETTINGS, STYLE_PRESETS,
     ASR_DEFAULT, VAD_DEFAULT, ASR_PARAMETER_DEFAULTS, SERVER_DEFAULTS, LOCAL_TRANSLATION_DEFAULTS,
     PERIODIC_ASR_KEY, PERIODIC_ASR_DEFAULT, PERIODIC_ASR_DEFAULTS, PERIODIC_INTERVAL_STEP_MS,
+    OBS_DEFAULT_PORT, OBS_MIN_PORT,
 )
 from livetranslate.asr.local_settings import (
     CRISPASR_SETTINGS, ASR_MODELS, MAX_SPEECH_MIN_S, MAX_SPEECH_MAX_S,
@@ -114,5 +115,11 @@ def startup_values(saved):
     if style["preset"] not in {*STYLE_PRESETS, "custom"}:
         style["preset"] = "custom"
     result["style"] = style
-    result["subtitle_mode"] = _merge_settings(DEFAULT_SUBTITLE_WIN_SETTINGS, result.get("subtitle_mode"))
+    raw_subtitle = result.get("subtitle_mode")
+    subtitle = _merge_settings(DEFAULT_SUBTITLE_WIN_SETTINGS, raw_subtitle if isinstance(raw_subtitle, dict) else None)
+    subtitle["obs_enabled"] = subtitle["obs_enabled"] is True
+    port = subtitle["obs_port"]
+    if type(port) is not int or not OBS_MIN_PORT <= port <= 65535:
+        subtitle["obs_port"] = OBS_DEFAULT_PORT
+    result["subtitle_mode"] = subtitle
     return result

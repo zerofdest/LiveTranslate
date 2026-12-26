@@ -56,7 +56,15 @@ test('API profile tracks explicit zero values and removes stale optional fields'
   assert.deepEqual(saved,{ name:'Foo', model:'bar', api_base:'https://example.org/v1', api_key:'',
     context_turns:0, proxy:'http://127.0.0.1:7890', overrides:{temperature:0,seed:0}, output_price:5 })
   assert.equal(modelRecord(profile,'system','',null).proxy, 'system')
-  assert.equal(modelRecord(profile,'custom',' ',null).proxy, 'none')
+  for (const url of ['', ' ', '127.0.0.1:7890', 'ftp://proxy', 'http://', 'https://host:0', 'http://proxy/path']) {
+    assert.throws(() => modelRecord(profile,'custom',url,null), /invalid_proxy/)
+  }
+  for (const url of ['socks5://localhost:1080', 'socks5h://user:pass@localhost:1080', 'https://[::1]:1234']) {
+    assert.equal(modelRecord(profile,'custom',url,null).proxy, url)
+  }
+  for (const api_base of ['file:///test', 'http:host', 'https://', 'http://host:70000', 'api/v1']) {
+    assert.throws(() => modelRecord({...profile,api_base},'none','',null), /invalid_api_base/)
+  }
   assert.deepEqual(profile.extra_body, {old:true})
 })
 

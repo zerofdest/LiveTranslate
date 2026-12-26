@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LiveTranslate OBS Subtitles</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; overflow: hidden; background: transparent; }
+    #caption {
+      position: fixed;
+      inset: auto 0 0;
+      display: flex;
+      flex-direction: column;
+      padding: 8px 15px;
+      overflow: hidden;
+    }
+    #caption[hidden] { display: none; }
+    #caption, .line {
+      background-size: 100% 100%;
+      background-position: center;
+      background-repeat: no-repeat;
+    }
+    .line {
+      margin: 0;
+      line-height: 1.4;
+      font-weight: 500;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      paint-order: stroke fill;
+    }
+  </style>
+  <script src="/overlay.js" defer></script>
+</head>
+<body><main id="caption" hidden></main></body>
+</html>

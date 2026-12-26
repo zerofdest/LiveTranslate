@@ -25,7 +25,7 @@ log = logging.getLogger("LiveTranslate.ASR.CrispASR")
 BACKENDS = {"cohere-transcribe-2": "cohere_v2",
             "cohere-transcribe-2-nano": "cohere_v2", HAAS_ASR_MODEL: "haas"}
 # Native ASR inference cannot be cancelled mid-call. Serialize ASR model
-# lifetimes across old/new capture sessions to avoid overlapping model loads.
+# lifetimes across old/new engines to avoid overlapping model loads.
 _ASR_SESSION_LOCK = threading.Lock()
 _STOP = object()
 _FIRST_PERIODIC_SAMPLES = PERIODIC_FIRST_TRIGGER_MS * SAMPLE_RATE // 1000
@@ -110,7 +110,6 @@ class _SpeechRound:
     origin: int  # First PCM sample of this round on the capture clock.
     next_start: int = 0  # Published to VAD; relative to origin, not the buffer.
     previous_start: int = 0  # Start of the last ASR window in this round.
-    previous_split: bool = False
     discarded_frames: int = 0
 
 
@@ -264,27 +263,36 @@ class VADEndpointDetector:
 
 
 class CrispASREngine:
-    """Two workers per uninterrupted capture generation; no network transport."""
+    """Keep native models and their owner threads across audio source changes."""
 
-    def __init__(self, settings, on_result, on_connection):
+    def __init__(self, settings, on_result, on_connection, *, on_trigger=None):
         self.settings = settings
         self.on_result = on_result
         self.on_connection = on_connection
-        self._session = None
+        self.on_trigger = on_trigger
+        self._workers = None
         self._retired = []
 
     @property
+    def _session(self):
+        workers = self._workers
+        return workers.session if workers is not None else None
+
+    @property
     def generation(self):
-        return self._session.generation if self._session is not None else None
+        session = self._session
+        return session.generation if session is not None else None
 
     @property
     def model_ready(self):
         """Combined ASR/VAD ready event for the current capture generation."""
-        return self._session.ready if self._session is not None else None
+        session = self._session
+        return session.ready if session is not None else None
 
     @property
     def model_failed(self):
-        return self._session is not None and self._session.cancelled.is_set()
+        session = self._session
+        return session is not None and session.cancelled.is_set()
 
     @property
     def vad_reading(self):
@@ -303,58 +311,56 @@ class CrispASREngine:
         if self.settings.model_key != settings.model_key:
             raise ValueError("Model changes require a new ASR engine")
         self.settings = settings
-        if self._session is not None:
-            self._session.update_runtime_settings(settings)
+        session = self._session
+        if session is not None:
+            session.update_runtime_settings(settings)
 
     def start(self, generation):
+        session = _CaptureSession(self, generation)
+        if self._workers is not None and self._workers.switch_source(session):
+            return
         self.suspend()
-        self._retired = [s for s in self._retired if s.alive]
-        self._session = _CaptureSession(self, generation)
-        self._session.start()
+        self._retired = [w for w in self._retired if w.alive]
+        self._workers = _ModelWorkers(session)
+        self._workers.start()
 
     def feed_audio(self, chunk):
-        if self._session is not None:
-            self._session.feed_audio(chunk)
+        session = self._session
+        if session is not None:
+            session.feed_audio(chunk)
 
     def suspend(self):
-        session, self._session = self._session, None
-        if session is not None:
-            session.cancel()
-            self._retired.append(session)
+        workers, self._workers = self._workers, None
+        if workers is not None:
+            workers.cancel()
+            self._retired.append(workers)
 
     def finish(self, timeout=10.0):
-        session = self._session
-        if session is None:
+        workers = self._workers
+        if workers is None:
             return
-        session.finish()
-        session.join(timeout)
-        if session.alive:
+        workers.session.finish()
+        workers.join(timeout)
+        if workers.alive:
             log.warning("Timed out waiting for local CrispASR; cancelling remaining work")
-            session.cancel()
+            workers.cancel()
 
     def shutdown(self):
         self.suspend()
         deadline = time.monotonic() + 1.5
-        for session in self._retired:
-            session.join(max(0, deadline - time.monotonic()))
-        self._retired = [s for s in self._retired if s.alive]
+        for workers in self._retired:
+            workers.join(max(0, deadline - time.monotonic()))
+        self._retired = [w for w in self._retired if w.alive]
 
 
-class _CaptureSession:
-    def __init__(self, engine, generation):
-        self.engine = engine
-        self.generation = generation
-        self.settings = engine.settings
-        self.cancelled = threading.Event()
-        self.ready = threading.Event()
-        self.asr_ready = threading.Event()
-        self.vad_reading = None
-        self.audio = queue.Queue()
-        self.segments = queue.Queue(maxsize=64)
+class _ModelWorkers:
+    """Own a pair of native models, independent of the current audio queues."""
+
+    def __init__(self, session):
+        self.session = session
         self.lock = threading.Lock()
-        self.queued_samples = 0
-        self.finishing = False
-        self.error = None
+        self.stopped = threading.Event()
+        self.asr_ready = threading.Event()
         self.asr_thread = threading.Thread(target=self._run_asr, name="CrispASR-ASR", daemon=True)
         self.vad_thread = threading.Thread(target=self._run_vad, name="Silero-Euphon-VAD-CPU", daemon=True)
 
@@ -375,6 +381,130 @@ class _CaptureSession:
         for thread in (self.vad_thread, self.asr_thread):
             if thread.ident is not None:  # Either worker may have failed to start.
                 thread.join(max(0, deadline - time.monotonic()))
+
+    def switch_source(self, session):
+        with self.lock:
+            old = self.session
+            if self.stopped.is_set() or old.cancelled.is_set() or old.finishing:
+                return False
+            # Loaded models can accept new PCM immediately. Only the VAD
+            # owner will consume it, after resetting its native stream.
+            if old.ready.is_set():
+                session.ready.set()
+            # Publish first. Both workers will pick up the latest generation
+            # when woken, even after several switches during one native call.
+            self.session = session
+            old.cancel()
+            return True
+
+    def cancel(self):
+        with self.lock:
+            self.stopped.set()
+            self.session.cancel()
+
+    def _fail(self, exc, stage, session=None):
+        with self.lock:
+            if self.stopped.is_set() or (session is not None and session is not self.session):
+                return
+            self.stopped.set()
+            current = self.session
+            current.cancel()
+        mark(f"FAILED: {stage}: {str(exc)[:300]}")
+        log.error("Local CrispASR: %s", exc, exc_info=True)
+        current.engine.on_connection(current.generation, False)
+
+    def _run_sessions(self, process, model, stage):
+        while not self.stopped.is_set():
+            session = self.session
+            try:
+                process(session, model)
+            except Exception as exc:
+                # An old source can still be inside a native call at switch.
+                # Its error, like its transcript, belongs to that source only.
+                self._fail(exc, stage, session)
+            if session is self.session:
+                return
+
+    def _run_asr(self):
+        mark("ASR worker started")
+        cfg = self.session.settings
+        model = None
+        acquired = False
+        try:
+            # The preceding engine may still be inside a native ASR call.
+            while not self.stopped.is_set():
+                if _ASR_SESSION_LOCK.acquire(timeout=0.1):
+                    acquired = True
+                    break
+            if not acquired or self.stopped.is_set():
+                return
+            if not cfg.asr_path.is_file():
+                raise FileNotFoundError(cfg.asr_path)
+            mark("ASR model file validated")
+            mark("CrispASR DLL initialization started")
+            self.library = get_library(cfg.runtime_dir)
+            mark("CrispASR DLL loaded")
+            mark("ASR model load started")
+            model = self.library.open_asr(cfg.asr_path, cfg.backend, cfg.language)
+            log.info("Local ASR loaded: backend=%s, language=%s, prefer_gpu=True", cfg.backend, cfg.language)
+            # Session open registers ggml backends. CPU VAD can now initialize.
+            if self.stopped.is_set():
+                return
+            mark("ASR model ready")
+            self.asr_ready.set()
+            self._run_sessions(_CaptureSession._run_asr, model, "ASR")
+        except Exception as exc:
+            self._fail(exc, "ASR")
+        finally:
+            try:
+                if model is not None:
+                    model.close()
+            finally:
+                if acquired:
+                    _ASR_SESSION_LOCK.release()
+
+    def _run_vad(self):
+        mark("VAD worker started")
+        cfg = self.session.settings
+        vad = None
+        try:
+            for path in (cfg.vad_path, cfg.euphon_path):
+                if not path.is_file():
+                    raise FileNotFoundError(path)
+            mark("VAD model file validated")
+            while not self.asr_ready.wait(0.1):
+                if self.stopped.is_set():
+                    return
+            if self.stopped.is_set():
+                return
+            mark("VAD model load started")
+            vad = self.library.open_vad(cfg.vad_path, cfg.euphon_path)
+            if self.stopped.is_set():
+                return
+            self._run_sessions(_CaptureSession._run_vad, vad, "VAD")
+        except Exception as exc:
+            self._fail(exc, "VAD")
+        finally:
+            if vad is not None:
+                vad.close()
+
+
+class _CaptureSession:
+    """Per-source PCM, VAD state, pending requests and result generation."""
+
+    def __init__(self, engine, generation):
+        self.engine = engine
+        self.generation = generation
+        self.settings = engine.settings
+        self.cancelled = threading.Event()
+        self.ready = threading.Event()
+        self.vad_reading = None
+        self.audio = queue.Queue()
+        self.segments = queue.Queue()
+        self.lock = threading.Lock()
+        self.queued_samples = 0
+        self.finishing = False
+        self.error = None
 
     def update_runtime_settings(self, settings):
         with self.lock:
@@ -402,75 +532,43 @@ class _CaptureSession:
             self.cancelled.set()
             self.ready.clear()
             self.audio.put(_STOP)
+            self.segments.put(_STOP)
 
     def finish(self):
         with self.lock:
             self.finishing = True
             self.audio.put(_STOP)
 
-    def _fail(self, exc, stage):
-        mark(f"FAILED: {stage}: {str(exc)[:300]}")
-        log.error("Local CrispASR: %s", exc, exc_info=True)
-        self.cancel()
-        self.engine.on_connection(self.generation, False)
+    def _trigger(self, reason):
+        if self.cancelled.is_set():
+            return False
+        callback = self.engine.on_trigger
+        if callback is not None:
+            # Resolve any deferred prefix even if inference returns no text.
+            callback(self.generation, reason)
+        return not self.cancelled.is_set()
 
-    def _run_asr(self):
-        mark("ASR worker started")
-        cfg = self.settings
-        model = None
-        acquired = False
-        try:
-            # The preceding generation may still be inside a native ASR call.
-            while not self.cancelled.is_set():
-                if _ASR_SESSION_LOCK.acquire(timeout=0.1):
-                    acquired = True
-                    break
-            if not acquired or self.cancelled.is_set():
-                return
-            if not cfg.asr_path.is_file():
-                raise FileNotFoundError(cfg.asr_path)
-            mark("ASR model file validated")
-            mark("CrispASR DLL initialization started")
-            self.library = get_library(cfg.runtime_dir)
-            mark("CrispASR DLL loaded")
-            mark("ASR model load started")
-            model = self.library.open_asr(cfg.asr_path, cfg.backend, cfg.language)
-            log.info("Local ASR loaded: backend=%s, language=%s, prefer_gpu=True", cfg.backend, cfg.language)
-            # Session open registers ggml backends. CPU VAD can now initialize.
+    def _run_asr(self, model):
+        while not self.cancelled.is_set():
+            item = self.segments.get()
+            if item is _STOP or self.cancelled.is_set():
+                break
+            pcm, language = item
+            # The language is a per-inference argument, not a model-load option.
+            model.language = language
+            if isinstance(pcm, _PeriodicRequest):
+                self._run_periodic_asr(model, pcm, language)
+                continue
+            if not self._trigger("legacy"):
+                break
+            started_at = time.perf_counter()
+            text = model.transcribe(pcm).strip()
+            elapsed = (time.perf_counter() - started_at) * 1000
             if self.cancelled.is_set():
-                return
-            mark("ASR model ready")
-            self.asr_ready.set()
-            while not self.cancelled.is_set():
-                try:
-                    item = self.segments.get(timeout=0.1)
-                except queue.Empty:
-                    continue
-                if item is _STOP:
-                    break
-                pcm, language = item
-                # The language is a per-inference argument, not a model-load option.
-                model.language = language
-                if isinstance(pcm, _PeriodicRequest):
-                    self._run_periodic_asr(model, pcm, language)
-                    continue
-                started_at = time.perf_counter()
-                text = model.transcribe(pcm).strip()
-                elapsed = (time.perf_counter() - started_at) * 1000
-                if self.cancelled.is_set():
-                    continue
-                if text:
-                    self.engine.on_result(self.generation, text, elapsed, language,
-                                          len(pcm) * 1000 / SAMPLE_RATE)
-        except Exception as exc:
-            self._fail(exc, "ASR")
-        finally:
-            try:
-                if model is not None:
-                    model.close()
-            finally:
-                if acquired:
-                    _ASR_SESSION_LOCK.release()
+                continue
+            if text:
+                self.engine.on_result(self.generation, text, elapsed, language,
+                                      len(pcm) * 1000 / SAMPLE_RATE)
 
     def _run_periodic_asr(self, model, request, language):
         import numpy as np
@@ -478,7 +576,6 @@ class _CaptureSession:
         speech = request.speech
         silent_endpoint = request.reason == "silence"
         start_sample = speech.previous_start if silent_endpoint else speech.next_start
-        replaces_previous_split = silent_endpoint and speech.previous_split
         first_frame, offset = divmod(start_sample, FRAME_SAMPLES)
         last_frame = request.end // FRAME_SAMPLES
         # The next silence endpoint may replay this window from its start.
@@ -489,6 +586,8 @@ class _CaptureSession:
         if len(pcm) != request.end - start_sample:
             raise RuntimeError("Periodic ASR PCM does not match its requested sample range")
 
+        if not self._trigger(request.reason):
+            return
         started_at = time.perf_counter()
         if request.final:
             text = model.transcribe(pcm)
@@ -504,19 +603,17 @@ class _CaptureSession:
         marks = sentence_end_count(text)
         history_text = ""
         speech.previous_start = start_sample
-        speech.previous_split = False
+        defer_history = False
         if request.final:
             history_text = text
             decision = "submit entire result to history" if text else "empty result"
-            if text and replaces_previous_split:
-                decision += " in place of the previous punctuation prefix if recorded"
         elif cut is not None:
             history_text, cut_samples = cut
             next_start = start_sample + cut_samples
             speech.next_start = next_start
-            speech.previous_split = bool(text and history_text)
+            defer_history = bool(text and history_text)
             next_ms = next_start * 1000 / SAMPLE_RATE
-            decision = f"next start {next_ms:.0f} ms, submit history prefix: {history_text}"
+            decision = f"next start {next_ms:.0f} ms, defer history prefix until next ASR trigger: {history_text}"
         else:
             decision = f"keep start at {start_sample * 1000 / SAMPLE_RATE:.0f} ms"
             if marks >= 2:
@@ -543,35 +640,19 @@ class _CaptureSession:
         })
         if text:
             self.engine.on_result(self.generation, text, elapsed, language,
-                                  len(pcm) * 1000 / SAMPLE_RATE, history_text, replaces_previous_split)
+                                  len(pcm) * 1000 / SAMPLE_RATE, history_text, defer_history)
 
     def _put_segment(self, segment, language):
-        # VAD must not block on ASR; a stalled ASR is an explicit error.
-        try:
-            self.segments.put_nowait((segment, language))
-            if not isinstance(segment, _PeriodicRequest):
-                log.info("VAD segment: %.0f ms", len(segment) * 1000 / SAMPLE_RATE)
-        except queue.Full:
-            raise RuntimeError("Local ASR segment queue full; ASR inference cannot keep up")
+        self.segments.put_nowait((segment, language))
+        if not isinstance(segment, _PeriodicRequest):
+            log.info("VAD segment: %.0f ms", len(segment) * 1000 / SAMPLE_RATE)
 
-    def _run_vad(self):
-        mark("VAD worker started")
+    def _run_vad(self, vad):
         cfg = self.settings
-        vad = None
+        # Only the VAD owner touches the recurrent state. Reset the pair on
+        # the first actual frame, including after a mid-frame source switch.
+        vad.reset_stream()
         try:
-            for path in (cfg.vad_path, cfg.euphon_path):
-                if not path.is_file():
-                    raise FileNotFoundError(path)
-            mark("VAD model file validated")
-            while not self.asr_ready.wait(0.1):
-                if self.cancelled.is_set():
-                    return
-            if self.cancelled.is_set():
-                return
-            mark("VAD model load started")
-            vad = self.library.open_vad(cfg.vad_path, cfg.euphon_path)
-            if self.cancelled.is_set():
-                return
             # Audio processing needs NumPy; model/DLL preload does not.
             import numpy as np
 
@@ -579,6 +660,8 @@ class _CaptureSession:
             applied_parameters = cfg.vad_parameters
             remainder = np.empty(0, dtype=np.float32)
             with self.lock:
+                if self.error:
+                    raise RuntimeError(self.error)
                 if self.cancelled.is_set():
                     return
                 self.ready.set()
@@ -629,16 +712,7 @@ class _CaptureSession:
             # Do not synthesize silence or force an unconfirmed endpoint on stop.
             # Drain only segments already emitted by the detector.
             if not self.cancelled.is_set():
-                while not self.cancelled.is_set():
-                    try:
-                        self.segments.put(_STOP, timeout=0.1)
-                        break
-                    except queue.Full:
-                        pass
-        except Exception as exc:
-            self._fail(exc, "VAD")
+                self.segments.put_nowait(_STOP)
         finally:
             self.ready.clear()
             self.vad_reading = None
-            if vad is not None:
-                vad.close()

@@ -17,7 +17,6 @@ from copy import deepcopy
 from datetime import datetime
 
 
-from livetranslate.config.settings import _load_saved_settings
 from livetranslate.config.ipc import managed_request
 from livetranslate.config.normalize import startup_values
 from livetranslate.asr.local_settings import CRISPASR_SETTINGS
@@ -88,18 +87,23 @@ def load_config():
 
 def main():
     managed = bool(os.environ.get(LAUNCHED_ENV))
-    if not managed and not SETTINGS_FILE.exists():
-        # Direct module launches must follow the same first-run gate.
-        from livetranslate.launcher import _launch
-        initialize_layout()
-        sys.exit(_launch(None))
+    bootstrap = None
     if not managed:
+        # Direct module launches share the launcher's recovery and first-run gate.
+        from livetranslate.launcher import _launch, _load_bootstrap
+
+        bootstrap = _load_bootstrap(SETTINGS_FILE)
+        if bootstrap is None:
+            sys.exit(1)
+        if not bootstrap["exists"]:
+            initialize_layout()
+            sys.exit(_launch(None, bootstrap))
         use_local_trace(StartupTrace(ENTRY_NS))
     try:
         with collect_gui_startup() as publish_startup_trace:
             try:
                 with ExitStack() as resources:
-                    _run_app(managed, resources, publish_startup_trace)
+                    _run_app(bootstrap, resources, publish_startup_trace)
             except Exception as error:
                 mark(f"FAILED: GUI: {str(error)[:250]}")
                 raise
@@ -108,7 +112,7 @@ def main():
             finish_local_trace()
 
 
-def _run_app(managed, resources, publish_startup_trace):
+def _run_app(bootstrap, resources, publish_startup_trace):
     initialize_layout()
     asr_console = None
     if os.environ.get(ASR_LOG_PORT):
@@ -131,15 +135,13 @@ def _run_app(managed, resources, publish_startup_trace):
     config = load_config()
     mark("GUI process entry", ENTRY_NS)
     mark("Minimal bootstrap imports completed", _BOOTSTRAP_IMPORTS_COMPLETED_NS)
+    managed = bootstrap is None
     if managed:
         # Never fall back to disk in a managed process. A failed handshake is
         # an explicit startup failure, not an independent config generation.
         bootstrap = managed_request("bootstrap")
-        saved, settings_exist = bootstrap["saved"], bootstrap["exists"]
         log.info("Received settings bootstrap from Launcher")
-    else:
-        settings_exist = SETTINGS_FILE.exists()
-        saved = _load_saved_settings() or {}
+    saved, settings_exist = bootstrap["saved"], bootstrap["exists"]
     mark("GUI bootstrap received")
     if not settings_exist:
         raise RuntimeError("Missing committed settings; initial setup must run first")
@@ -172,6 +174,7 @@ def _run_app(managed, resources, publish_startup_trace):
     gui_step("GUI imports completed")
     sys.exit(run_gui(
         config, saved, managed, preloaded, translation_readiness, publish_startup_trace,
+        glossary_error=bootstrap.get("glossaryError") if managed else None,
     ))
 
 

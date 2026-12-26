@@ -1,6 +1,7 @@
 """Pinned model and runtime asset metadata."""
 
 from dataclasses import dataclass
+import re
 
 LLAMA_RELEASE_URL = "https://github.com/ggml-org/llama.cpp/releases/tag/b13141"
 LLAMA_EXECUTABLE = "llama.exe"
@@ -11,10 +12,19 @@ MIN_LLAMA_BUILD = 12977
 class Asset:
     filename: str
     url: str
-    size: str = ""
-    sha256: str = ""
-    model_magic: tuple[bytes, ...] = (b"GGUF",)
+    size: str
+    sha256: str
     runtime_executable: str | None = None
+
+    def __post_init__(self):
+        if not re.fullmatch(r"[a-f0-9]{64}", self.sha256):
+            raise ValueError(f"Invalid SHA-256 for {self.filename}")
+
+
+def model_asset(filename, repo, size, *, revision, sha256):
+    """Pair an immutable Hugging Face revision with the file's Git LFS SHA-256."""
+    url = f"https://huggingface.co/{repo}/resolve/{revision}/{filename}?download=true"
+    return Asset(filename, url, size, sha256)
 
 
 LLAMA_PACKAGES = tuple(
@@ -47,12 +57,41 @@ PLAMO_MODELS = frozenset((PLAMO_MODEL, PLAMO_08B_MODEL, PLAMO_8B_MODEL))
 HYMT_18B_MODELS = ("Hy-MT3-1.8B-Q8_0.gguf", "Hy-MT3-1.8B-Q4_K_M.gguf")
 HYMT_7B_MODELS = ("Hy-MT3-7B-Q8_0.gguf", "Hy-MT3-7B-Q4_K_M.gguf")
 MODEL_ASSETS = {
-    filename: Asset(filename, f"https://huggingface.co/{repo}/resolve/main/{filename}?download=true")
-    for filename, repo in (
-        (PLAMO_MODEL, "pfnet/plamo-3-translate-2b-GGUF"),
-        (PLAMO_08B_MODEL, "pfnet/plamo-3-translate-0.8b-GGUF"),
-        (PLAMO_8B_MODEL, "pfnet/plamo-3-translate-8b-GGUF"),
-        *((model, "tencent/Hy-MT3-1.8B-GGUF") for model in HYMT_18B_MODELS),
-        *((model, "tencent/Hy-MT3-7B-GGUF") for model in HYMT_7B_MODELS),
+    asset.filename: asset for asset in (
+        model_asset(
+            PLAMO_MODEL, "pfnet/plamo-3-translate-2b-GGUF", "1.81 GB",
+            revision="784723518cc5a92bdca184a79b4b9934c9543b2d",
+            sha256="1ffd9073afcc70e35ccc942428aa2b73d7aa2b9ea779bf504b775369e0276c13",
+        ),
+        model_asset(
+            PLAMO_08B_MODEL, "pfnet/plamo-3-translate-0.8b-GGUF", "573 MB",
+            revision="437115d67f543bcf630eac1cdc0735f8cdee4b2e",
+            sha256="70891ec70dc7ab4205745a38307867c2881b99239f20327927633abfe4bc9ec6",
+        ),
+        model_asset(
+            PLAMO_8B_MODEL, "pfnet/plamo-3-translate-8b-GGUF", "5.28 GB",
+            revision="ac627e5679d01c716bddea731fa310a1b57f1d43",
+            sha256="94e5d3f91b421f7c8900ddaac27b11a19f7441426c954bbb25a2fd60a1640187",
+        ),
+        model_asset(
+            HYMT_18B_MODELS[0], "tencent/Hy-MT3-1.8B-GGUF", "1.91 GB",
+            revision="02969629feae5b30a9c084179517a5de188f8862",
+            sha256="03e246991a57d31fe01ac203331e032eabd327ffd0098e570411b811f6119af8",
+        ),
+        model_asset(
+            HYMT_18B_MODELS[1], "tencent/Hy-MT3-1.8B-GGUF", "1.35 GB",
+            revision="02969629feae5b30a9c084179517a5de188f8862",
+            sha256="bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942",
+        ),
+        model_asset(
+            HYMT_7B_MODELS[0], "tencent/Hy-MT3-7B-GGUF", "8.73 GB",
+            revision="4447cb3fa166b0a9b7219fe942a7fa979ac46423",
+            sha256="f116ef733c802630375183ba5f6c8f92506f2d354ed708f5b2b9efb7cf621849",
+        ),
+        model_asset(
+            HYMT_7B_MODELS[1], "tencent/Hy-MT3-7B-GGUF", "5.15 GB",
+            revision="4447cb3fa166b0a9b7219fe942a7fa979ac46423",
+            sha256="e08a5098918c6615e1a84fbe714637237bfdc832e17761bdde4bb65878eb17c9",
+        ),
     )
 }

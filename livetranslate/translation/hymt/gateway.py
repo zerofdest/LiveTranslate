@@ -14,6 +14,7 @@ from livetranslate.translation.hymt import diagnostics
 from livetranslate.translation.hymt.prompt import build_prompt, sanitize
 from livetranslate.translation.plamo.gateway import Handler, make_server, request_target
 from livetranslate.translation.prompts import format_translation_prompt
+from livetranslate.translation.protocol import usage_counts
 
 
 class HymtHandler(Handler):
@@ -68,22 +69,33 @@ class HymtService:
                    "temperature": self.temperature, "stream": False}
         timeout = httpx.Timeout(settings.timeout, connect=API_CONNECT_TIMEOUT)
         label = diagnostics.begin(prompt, writer=self._console)
+        usage = None
         try:
             # Preserve the raw completion payload and independent connect timeout,
             # with no retries or additional generation parameters.
             with httpx.Client(timeout=timeout, trust_env=False) as client:
                 response = client.post(f"http://{LOCAL_HOST}:{self.backend_port}/v1/completions", json=payload)
-                response.raise_for_status()
+            try:
                 result = response.json()
-        except Exception:
+            except ValueError:
+                response.raise_for_status()
+                raise
+            reported = result.get("usage") if isinstance(result, dict) else None
+            prompt_tokens, completion_tokens = usage_counts(reported, missing=None)
+            usage = {"prompt_tokens": prompt_tokens or 0, "completion_tokens": completion_tokens or 0}
+            total = reported.get("total_tokens") if isinstance(reported, dict) else None
+            diagnostics.report_usage(label, SimpleNamespace(
+                prompt_tokens=prompt_tokens, completion_tokens=completion_tokens, total_tokens=total,
+            ), writer=self._console)
+            response.raise_for_status()
+            choice = result["choices"][0]
+            translated = sanitize(choice["text"] or "").strip()
+            finish_reason = "length" if choice.get("finish_reason") == "length" else "stop"
+        except Exception as exc:
+            if usage is not None:
+                exc.usage = usage
             self._console(f"{label} request failed")
             raise
-        reported = result.get("usage") or {}
-        diagnostics.report_usage(label, SimpleNamespace(**reported), writer=self._console)
-        usage = {key: reported.get(key) or 0 for key in ("prompt_tokens", "completion_tokens")}
-        choice = result["choices"][0]
-        translated = sanitize(choice["text"] or "").strip()
-        finish_reason = "length" if choice.get("finish_reason") == "length" else "stop"
         # Unlike PLaMo, do not retry, substitute the input, or generate warnings.
         return translated, usage, [], source_lang, finish_reason
 

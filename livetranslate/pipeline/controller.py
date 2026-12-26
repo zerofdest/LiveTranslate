@@ -1,6 +1,6 @@
 """Audio, ASR and serial translation orchestration."""
 
-from livetranslate.config.defaults import DEFAULT_SOURCE_LANGUAGE, API_MODEL_DEFAULTS, API_TIMEOUT, ASR_IGNORED_TEXTS
+from livetranslate.config.defaults import DEFAULT_SOURCE_LANGUAGE, ASR_IGNORED_TEXTS
 
 import logging
 import os
@@ -8,7 +8,9 @@ import queue
 import threading
 import time
 import unicodedata
+from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 
 import numpy as np
 
@@ -16,14 +18,29 @@ from livetranslate.asr.crispasr import ASRSettings, CrispASREngine, SAMPLE_RATE
 from livetranslate.audio.capture import AudioCapture
 from livetranslate.config.languages import same_translation_language
 from livetranslate.translation.history import normalize_source
-from livetranslate.translation.translator import Translator, RepetitionError, APITranslationError
-from livetranslate.translation.prompts import OPENAI_PROFILE, translation_prompts
+from livetranslate.translation.protocol import PLAMO_EMPTY_AFTER_RETRY
+from livetranslate.translation.translator import Translator, APITranslationError
+from livetranslate.translation.configuration import prepare_translator, close_translator
 from livetranslate.i18n import t, target_language_selection
 from livetranslate.asr.local_settings import CRISPASR_SETTINGS
 from livetranslate.startup import gui_step, mark
 
 
 log = logging.getLogger("LiveTranslate")
+
+
+@dataclass(frozen=True)
+class _ASRTrigger:
+    generation: int
+    reason: str
+
+
+@dataclass(frozen=True)
+class _DeferredSource:
+    generation: int
+    translator: Translator
+    msg_id: int
+    text: str
 
 
 class LiveTranslateApp:
@@ -38,6 +55,7 @@ class LiveTranslateApp:
             sample_rate=config["audio"]["sample_rate"],
             chunk_duration=config["audio"]["chunk_duration"],
         )
+        self._audio.on_device_error = self._on_device_error
         mark("Audio device initialized")
         self._asr = None
         self._preloaded = None
@@ -76,9 +94,17 @@ class LiveTranslateApp:
         self._translate_count = 0
         self._total_prompt_tokens = 0
         self._total_completion_tokens = 0
-        self._input_price = 0.0
-        self._output_price = 0.0
+        self._total_cost = Decimal(0)
         self._msg_id = 0
+
+    def _on_device_error(self, device, name, detail):
+        if self._running and self._overlay:
+            self._overlay.update_monitor(0.0, None)
+            self._overlay.audio_device_error(device, name, detail)
+
+    def retry_failed_devices(self):
+        if self._running:
+            self._audio.retry_failed_devices()
 
     def set_overlay(self, overlay):
         self._overlay = overlay
@@ -94,7 +120,7 @@ class LiveTranslateApp:
     def bind_settings(self, service):
         self._settings_service = service
         service.settings_changed.connect(self._on_settings_changed)
-        service.model_changed.connect(self._on_model_changed)
+        service.bind_translator(Translator, self._install_translator)
 
     def _on_settings_changed(self, settings):
         gui_step("Runtime settings received")
@@ -103,10 +129,9 @@ class LiveTranslateApp:
             return key in settings and (key not in previous or previous[key] != settings[key])
 
         audio_changed = changed("audio_device") or changed("mic_device")
-        if changed("audio_device"):
-            self._audio.set_device(settings["audio_device"])
-        if changed("mic_device"):
-            self._audio.set_mic_device(settings["mic_device"])
+        if audio_changed:
+            self._audio.set_devices(settings.get("audio_device", previous.get("audio_device")),
+                                    settings.get("mic_device", previous.get("mic_device")))
         gui_step("Runtime audio settings applied")
         if not previous or audio_changed or any(changed(key) for key in (
                 "asr_language", CRISPASR_SETTINGS)):
@@ -146,6 +171,7 @@ class LiveTranslateApp:
                         self._asr_generation = preloaded.generation
                         self._crispasr_audio_revision = self._audio.source_revision
                         preloaded.on_result = self._on_crispasr_result
+                        preloaded.on_trigger = self._on_crispasr_trigger
                         preloaded.on_connection = self._on_crispasr_connection
                         preloaded.update_runtime_settings(native_settings)
                         self._asr_config_key = config_key
@@ -166,6 +192,7 @@ class LiveTranslateApp:
 
                 self._asr = CrispASREngine(
                     native_settings, self._on_crispasr_result, self._on_crispasr_connection,
+                    on_trigger=self._on_crispasr_trigger,
                 )
                 self._asr_config_key = config_key
                 self._asr_generation += 1
@@ -213,51 +240,34 @@ class LiveTranslateApp:
             and self._crispasr_audio_revision == self._audio.source_revision
         )
 
+    def _on_crispasr_trigger(self, generation, reason):
+        # Delivered before inference, including when inference returns no text.
+        with self._asr_lock:
+            if self._accept_asr_results and self._is_current_crispasr_session(generation):
+                self._enqueue_asr(_ASRTrigger(generation, reason))
+
     def _on_crispasr_result(self, generation, text, asr_ms, source_lang, vad_ms, history_text=None,
-                            replaces_previous_split=False):
+                            defer_history=False):
         with self._asr_lock:
             if self._accept_asr_results and self._is_current_crispasr_session(generation):
                 self._enqueue_asr((generation, text, asr_ms, source_lang, vad_ms,
-                                   history_text, replaces_previous_split))
+                                   history_text, defer_history))
 
     def _on_model_changed(self, model_config: dict):
-        log.info(
-            f"Switching translator: {model_config['name']} ({model_config['model']})"
-        )
-        settings = self._settings_service.select("target_language", "translation_prompts", "timeout") if self._settings_service else self._config["translation"]
-        selected = target_language_selection(settings.get("target_language", self._target_language), model_config)
-        profile = model_config.get("prompt_profile", OPENAI_PROFILE)
-        prompt = translation_prompts(settings)[profile]
-        timeout = settings.get("timeout", API_TIMEOUT)
-        translator = Translator(
-            api_base=model_config["api_base"],
-            api_key=model_config["api_key"],
-            model=model_config["model"],
-            target_language=selected,
-            max_tokens=self._config["translation"]["max_tokens"],
-            temperature=self._config["translation"]["temperature"],
-            system_prompt=prompt,
-            prompt_profile=profile,
-            proxy=model_config.get("proxy", API_MODEL_DEFAULTS["proxy"]),
-            thinking_style=model_config.get("thinking_style", API_MODEL_DEFAULTS["thinking_style"]),
-            json_response=model_config.get("json_response", API_MODEL_DEFAULTS["json_response"]),
-            timeout=timeout,
-            overrides=model_config.get("overrides"),
-            extra_body=model_config.get("extra_body"),
-            shared_source_history=model_config.get("shared_source_history", False),
-        )
-        context_turns = model_config.get("context_turns", API_MODEL_DEFAULTS["context_turns"])
-        translator.set_context_turns(context_turns)
+        settings = self._settings_service.snapshot() if self._settings_service else self._config["translation"]
+        translator = prepare_translator(self._config, settings, model_config, Translator)
+        self._install_translator(translator, target_language_selection(settings.get("target_language"), model_config))
+
+    def _install_translator(self, translator, target):
+        # Preparation, including optional transport imports, already succeeded.
         with self._translation_lock:
-            self._target_language = selected
+            self._target_language = target
             previous = self._translator
             self._translator = translator
             close_previous = previous is not None and previous is not self._active_translator
         if close_previous:
-            previous.close()
+            close_translator(previous)
         mark("Translation client ready")
-        self._input_price = model_config.get("input_price", API_MODEL_DEFAULTS["input_price"])
-        self._output_price = model_config.get("output_price", API_MODEL_DEFAULTS["output_price"])
 
     def _check_memory_threshold(self, rss_mb: float):
         if self._mem_warned or rss_mb < self._mem_threshold_mb:
@@ -286,120 +296,137 @@ class LiveTranslateApp:
         )
         self._check_memory_threshold(rss_mb)
 
-    def _compute_cost(self):
-        if self._input_price > 0 or self._output_price > 0:
-            return (self._total_prompt_tokens * self._input_price +
-                    self._total_completion_tokens * self._output_price) / 1_000_000
-        return 0.0
-
-    def _translate_primary(self, msg_id, text, source_lang, translator, target_lang, extra_langs, remember):
-        """Translate the completed ASR segment and publish its final translation."""
-        plamo = getattr(translator, "uses_plamo_gateway", False) is True
-        diagnostics = []
+    def _translate_request(self, translator, text, source_lang, *, remember=True):
+        # The FIFO worker is the sole writer. Always charge the client that
+        # issued this request, even if the active model changed in flight.
         try:
-            tl_start = time.perf_counter()
-            translated = (translator.translate(text, source_lang) if remember else
-                          translator.translate(text, source_lang, remember=False))
-            if plamo:
-                diagnostics = list(translator.last_plamo_warnings)
-            tl_ms = (time.perf_counter() - tl_start) * 1000
-            self._translate_count += 1
-            pt, ct = translator.last_usage
-            self._total_prompt_tokens += pt
-            self._total_completion_tokens += ct
-            cost = self._compute_cost()
-            log.info(f"Translate ({tl_ms:.0f}ms): {translated}")
-            if self._overlay:
-                self._overlay.update_translation(msg_id, translated, tl_ms)
-                if diagnostics:
-                    self._overlay.update_translation_diagnostics(msg_id, " ".join(
-                        f"[error: {reason}]" for reason in diagnostics))
-                self._overlay.update_stats(
-                    self._asr_count,
-                    self._translate_count,
-                    self._total_prompt_tokens,
-                    self._total_completion_tokens,
-                    cost,
-                )
-            if self._subwin and self._subwin.isVisible() and translated:
-                tl_dict = {source_lang: text, target_lang: translated, "": translated}
-                if extra_langs:
-                    extra_diagnostics = self._translate_extra_langs(
-                        text, source_lang, extra_langs, tl_dict, translator)
-                    if extra_diagnostics and self._overlay:
-                        self._overlay.update_translation_diagnostics(msg_id, " ".join(
-                            f"[error: {reason}]" for reason in diagnostics + extra_diagnostics))
-                self._subwin.update_text(text, tl_dict)
-        except RepetitionError:
-            log.warning("Repetition loop detected, model may not support structured output well")
-            if self._overlay:
-                self._overlay.update_translation(
-                    msg_id, f"[{t('error_repetition')}]", 0
-                )
-                if plamo and translator.last_plamo_warnings:
-                    self._overlay.update_translation_diagnostics(msg_id, " ".join(
-                        f"[error: {reason}]" for reason in translator.last_plamo_warnings))
-        except Exception as e:
-            if isinstance(e, (APITranslationError, TimeoutError, ConnectionError)):
-                log.warning(f"Translate error: {e}")
-            else:
-                log.error(f"Translate error: {e}", exc_info=True)
-            if self._overlay:
-                self._overlay.update_translation(msg_id, f"[error: {e}]", 0)
+            if remember:
+                return translator.translate(text, source_lang)
+            return translator.translate(text, source_lang, remember=False)
+        finally:
+            prompt, completion = translator.last_usage
+            self._total_prompt_tokens += prompt
+            self._total_completion_tokens += completion
+            self._total_cost += translator.last_cost
 
-    def _translate_extra_langs(self, text, source_lang, extra_langs, tl_dict, translator):
-        """Translate each additional subtitle language sequentially."""
+    def _publish_stats(self):
+        if self._overlay:
+            self._overlay.update_stats(self._asr_count, self._translate_count, self._total_prompt_tokens,
+                                       self._total_completion_tokens, float(self._total_cost))
+
+    @staticmethod
+    def _passthrough(text, source, target, extra_langs):
+        values = {source: text}
+        if same_translation_language(source, target):
+            values[target] = values[""] = text
+        for lang in extra_langs:
+            if same_translation_language(source, lang):
+                values[lang] = text
+        return values
+
+    @staticmethod
+    def _translation_error(exc):
+        if isinstance(exc, (APITranslationError, TimeoutError, ConnectionError)):
+            log.warning("Translate error: %s", exc)
+        else:
+            log.error("Translate error: %s", exc, exc_info=True)
+        return f"[error: {str(exc) or type(exc).__name__}]"
+
+    @staticmethod
+    def _caption_translation(translated, warnings):
+        # PLaMo falls back to the source on exhausted retries. An actual
+        # translation may legitimately equal the source, so use its warning.
+        parts = []
+        if PLAMO_EMPTY_AFTER_RETRY not in warnings:
+            valid = isinstance(translated, str) and translated.strip()
+            parts.append(translated if valid else "[error: empty translation]")
+        # Keep diagnostics on the affected line even if the primary is hidden.
+        parts.extend(f"[error: {reason}]" for reason in warnings)
+        return " ".join(parts)
+
+    def _publish_translation(self, msg_id, text, source_lang, translator, target_lang, remember):
+        captions = self._subwin if self._subwin and self._subwin.isVisible() else None
+        extra_langs = captions.get_target_languages() if captions else set()
+        values = self._passthrough(text, source_lang, target_lang, extra_langs)
         plamo = getattr(translator, "uses_plamo_gateway", False) is True
+        shared = getattr(translator, "uses_shared_source_history", False) is True
+        source = normalize_source(text) if shared else text
         diagnostics = []
-        for lang in sorted(extra_langs):
-            if same_translation_language(source_lang, lang):
-                tl_dict[lang] = text
-                continue
+
+        if "" in values:
+            log.info("Same language (%s), no translation", source_lang)
+            if self._overlay:
+                self._overlay.update_translation(msg_id, "", 0)
+        else:
+            try:
+                self._wait_translation_ready()
+                started = time.perf_counter()
+                translated = self._translate_request(translator, source, source_lang, remember=remember)
+                elapsed = (time.perf_counter() - started) * 1000
+                self._translate_count += 1
+                log.info("Translate (%.0fms): %s", elapsed, translated)
+                warnings = translator.last_plamo_warnings if plamo else ()
+                diagnostics.extend(f"[error: {reason}]" for reason in warnings)
+            except Exception as exc:
+                error = self._translation_error(exc)
+                if self._overlay:
+                    self._overlay.update_translation(msg_id, error, 0)
+                values[target_lang] = values[""] = error
+                for lang in extra_langs:
+                    values.setdefault(lang, error)
+            else:
+                if self._overlay:
+                    self._overlay.update_translation(msg_id, translated, elapsed)
+                values[target_lang] = values[""] = self._caption_translation(translated, warnings)
+
+        self._publish_stats()
+        # Resolve every requested line before starting either caption timer.
+        for lang in sorted(extra_langs - values.keys()):
             try:
                 self._wait_translation_ready()
                 extra = translator.with_target_language(lang)
-                result = extra.translate(text, source_lang)
-                if plamo:
-                    diagnostics.extend(f"{lang}: {reason}" for reason in extra.last_plamo_warnings)
-                tl_dict[lang] = result
-                log.info(f"Extra translate [{lang}]: {result}")
-            except Exception as e:
-                if isinstance(e, (APITranslationError, TimeoutError, ConnectionError)):
-                    log.warning(f"Extra translate error: {e}")
-                else:
-                    log.error(f"Extra translate error: {e}", exc_info=True)
-                if plamo:
-                    diagnostics.append(f"{lang}: {e}")
-        return diagnostics
+                translated = self._translate_request(extra, source, source_lang)
+                warnings = extra.last_plamo_warnings if plamo else ()
+                values[lang] = self._caption_translation(translated, warnings)
+                diagnostics.extend(f"[error: {lang}: {reason}]" for reason in warnings)
+                log.info("Extra translate [%s]: %s", lang, values[lang])
+            except Exception as exc:
+                values[lang] = self._translation_error(exc)
+                diagnostics.append(f"{lang}: {values[lang]}")
+            self._publish_stats()
 
-    def _translate_segment(self, msg_id, text, source_lang, history_text=None, replaces_segment_id=None):
-        # Periodic results supply their own history text. An empty string is
-        # a preview. None retains the history behavior of legacy ASR results.
-        # Resolve the active model and target once when this queued segment starts.
-        # Never hold this lock during IPC or inference.
+        if diagnostics and self._overlay:
+            self._overlay.update_translation_diagnostics(msg_id, " ".join(diagnostics))
+        if captions and captions.isVisible():
+            captions.update_text(text, values, msg_id=msg_id)
+
+    @staticmethod
+    def _record_source(translator, msg_id, source):
+        if getattr(translator, "uses_shared_source_history", False) is True:
+            try:
+                translator.record_source(source, msg_id)
+            except (OSError, ValueError) as exc:
+                log.warning("Unable to record source history for segment %s: %s", msg_id, exc)
+        else:
+            translator.remember_source(source, segment_id=msg_id)
+
+    def _translate_segment(self, msg_id, text, source_lang, history_text=None, defer_generation=None):
+        # Resolve the active model once per FIFO job. Never hold the lock during IPC.
         with self._translation_lock:
             translator = self._translator
             self._active_translator = translator
             target_lang = self._target_language
         try:
             shared = getattr(translator, "uses_shared_source_history", False) is True
-            if shared:
-                text = normalize_source(text)
-            try:
-                self._publish_translation(msg_id, text, source_lang, translator, target_lang,
-                                          remember=shared or history_text is None)
-            finally:
-                # Primary and extra requests must see the same prior history.
-                # Commit after both even if translation failed or was skipped.
-                source = text if history_text is None else history_text
-                if shared and source:
-                    try:
-                        translator.record_source(source, msg_id, replaces_segment_id=replaces_segment_id)
-                    except (OSError, ValueError) as exc:
-                        log.warning("Unable to record source history for segment %s: %s", msg_id, exc)
-                elif history_text:
-                    translator.remember_source(history_text, segment_id=msg_id,
-                                               replaces_segment_id=replaces_segment_id)
+            self._publish_translation(msg_id, text, source_lang, translator, target_lang,
+                                      remember=shared or history_text is None)
+            # Legacy API calls remember successful translations themselves.
+            # Periodic previews use "", while endpoints supply the full result.
+            source = text if shared and history_text is None else history_text
+            if source:
+                if defer_generation is not None:
+                    return _DeferredSource(defer_generation, translator, msg_id, source)
+                self._record_source(translator, msg_id, source)
         finally:
             with self._translation_lock:
                 self._active_translator = None
@@ -412,33 +439,24 @@ class LiveTranslateApp:
         if readiness is not None and not readiness.wait():
             raise RuntimeError("Local translation model did not become ready")
 
-    def _publish_translation(self, msg_id, text, source_lang, translator, target_lang, remember):
-        extra_langs = set()
-        if self._subwin and self._subwin.isVisible():
-            extra_langs = self._subwin.get_target_languages() - {target_lang, source_lang}
-
-        if same_translation_language(source_lang, target_lang):
-            log.info(f"Same language ({source_lang}), no translation")
-            if self._overlay:
-                self._overlay.update_translation(msg_id, "", 0)
-                self._overlay.update_stats(self._asr_count, self._translate_count, self._total_prompt_tokens, self._total_completion_tokens, self._compute_cost())
-            if self._subwin and self._subwin.isVisible():
-                tl_dict = {source_lang: text, target_lang: text, "": text}
-                self._translate_extra_langs(text, source_lang, extra_langs, tl_dict, translator)
-                self._subwin.update_text(text, tl_dict)
-        else:
-            self._wait_translation_ready()
-            self._translate_primary(msg_id, text, source_lang, translator, target_lang, extra_langs, remember)
-
     def _translation_loop(self):
-        """One FIFO consumer; finish a whole segment before taking the next."""
+        # Triggers share the FIFO so the prefix decision follows all translations
+        # of its own window and precedes every translation of the next window.
+        pending = None
         while (job := self._translation_queue.get()) is not None:
+            if isinstance(job, _ASRTrigger):
+                if (pending and pending.generation == job.generation and job.reason != "silence"
+                        and pending.translator is self._translator):
+                    self._record_source(pending.translator, pending.msg_id, pending.text)
+                pending = None
+                continue
             try:
-                self._translate_segment(*job)
-            except Exception as e:
-                log.error(f"Translation job failed: {e}", exc_info=True)
+                pending = self._translate_segment(*job)
+            except Exception as exc:
+                pending = None
+                log.exception("Translation job failed: %s", exc)
                 if self._overlay:
-                    self._overlay.update_translation(job[0], f"[error: {e}]", 0)
+                    self._overlay.update_translation(job[0], f"[error: {exc}]", 0)
 
     def start(self):
         if self._running:
@@ -494,7 +512,7 @@ class LiveTranslateApp:
             preloaded.shutdown()
             self._preloaded = None
         self._audio.stop()
-        if self._capture_thread:
+        if self._capture_thread and self._capture_thread.ident is not None:
             self._capture_thread.join(timeout=3)
             self._capture_thread = None
 
@@ -515,7 +533,7 @@ class LiveTranslateApp:
         with self._asr_lock:
             self._accept_asr_results = False
             self._asr_queue.put(None)
-        if self._asr_thread:
+        if self._asr_thread and self._asr_thread.ident is not None:
             self._asr_thread.join()
             self._asr_thread = None
 
@@ -525,7 +543,7 @@ class LiveTranslateApp:
         if client is not None:
             client.shutdown()
         # The ASR producer has finished; drain all accepted translation jobs.
-        if self._translation_thread:
+        if self._translation_thread and self._translation_thread.ident is not None:
             self._translation_queue.put(None)
             self._translation_thread.join()
             self._translation_thread = None
@@ -541,7 +559,7 @@ class LiveTranslateApp:
 
     def _process_segment_text(
         self, text: str, source_lang: str, asr_ms: float = 0, vad_ms: float | None = None,
-        history_text: str | None = None, replaces_segment_id: int | None = None,
+        history_text: str | None = None, defer_generation: int | None = None,
     ) -> int | None:
         """Send an already transcribed result to the subtitle and translation pipeline."""
         original_text = text.strip()
@@ -567,23 +585,26 @@ class LiveTranslateApp:
         if self._overlay:
             self._overlay.add_message(msg_id, timestamp, original_text, source_lang, asr_ms)
 
-        # Include same-language segments so subtitle completion
-        # cannot overtake an earlier translation. Never wait for inference here.
-        self._translation_queue.put_nowait((msg_id, original_text, source_lang, history_text, replaces_segment_id))
+        # Only the overlay streams recognition. The FIFO emits one complete
+        # subtitle shared by the standalone window and the OBS browser source.
+        self._translation_queue.put_nowait((msg_id, original_text, source_lang, history_text, defer_generation))
         return msg_id
 
     def _capture_loop(self):
         while self._running:
-            generation = self._asr_generation
+            revision = self._audio.source_revision
             item = self._audio.get_audio(timeout=0.1)
             with self._asr_lock:
-                if not self._running or self._asr is None or generation != self._asr_generation:
+                if not self._running or self._asr is None:
                     continue
                 if self._crispasr_audio_revision != self._audio.source_revision:
                     self._start_crispasr_session()
-                    continue
                 if item is None:
                     continue  # Capture alone fills idle loopback gaps; never duplicate them here.
+                # A device change can finish while get_audio is waiting. Keep
+                # the new source's first frame and discard in-flight old PCM.
+                if getattr(item, "revision", revision) != self._crispasr_audio_revision:
+                    continue
                 chunk, mic_rms = item
                 if len(chunk):
                     self._asr.feed_audio(chunk)
@@ -595,16 +616,13 @@ class LiveTranslateApp:
         self._asr_queue.put_nowait(result)
 
     def _asr_loop(self):
-        previous_generation = previous_msg_id = None
         while (result := self._asr_queue.get()) is not None:
-            generation, text, asr_ms, source_lang, vad_ms, history_text, replaces_previous_split = result
             with self._asr_lock:
+                if isinstance(result, _ASRTrigger):
+                    if self._is_current_crispasr_session(result.generation):
+                        self._translation_queue.put_nowait(result)
+                    continue
+                generation, text, asr_ms, source_lang, vad_ms, history_text, defer = result
                 if self._is_current_crispasr_session(generation):
-                    # A filtered split has no message ID to replace.
-                    replaces_segment_id = (previous_msg_id if replaces_previous_split
-                                           and previous_generation == generation else None)
-                    previous_msg_id = self._process_segment_text(
-                        text, source_lang, asr_ms, vad_ms, history_text, replaces_segment_id)
-                    previous_generation = generation
-
-
+                    self._process_segment_text(text, source_lang, asr_ms, vad_ms, history_text,
+                                               generation if defer else None)

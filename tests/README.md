@@ -4,7 +4,7 @@ Run from the project root with the application's Python environment:
 
 ```powershell
 python -m pip install -r requirements.txt pytest
-python -m pytest -q
+python -m pytest -q tests
 ```
 
 The application dependencies are required (NumPy, PyYAML, httpx (with socks support for SOCKS proxies), psutil and PyAudioWPatch). No GPU, model files, API keys, real
@@ -17,7 +17,7 @@ requests use a real local HTTP gateway and fake llama-server on ephemeral ports.
 
 Run `python -m pytest -q tests/test_frozen_entry.py` for process roles, restart arguments and portable paths. These tests simulate the frozen interpreter.
 
-On Windows, run `.\build_release.bat` to build in a temporary environment and execute the packaged self-check. Copy the resulting folder to another writable location with spaces and Unicode in its name. From an unrelated working directory, invoke the copied `LiveTranslate.exe --check-bundle` with the full path. It should succeed without a model, an audio device or a connection to the internet and leave user data untouched.
+On Windows, place `THIRD-PARTY-NOTICES.txt` beside `LiveTranslate.spec` and run `.\build_release.bat -RebuildUI` to build in a temporary environment and execute the packaged self-check. Copy the resulting folder to another writable location with spaces and Unicode in its name. From an unrelated working directory, invoke the copied `LiveTranslate.exe --check-bundle` with the full path. It should succeed without a model, an audio device or a connection to the internet and leave user data untouched.
 
 Then start the copied executable on a machine without a Python installation. Confirm first-run cancellation, setup completion, log tabs and managed restart. Check that `data` and `models` appear beside the executable and that `_internal` stays unchanged. Repeat the device, inference and UI checks below. The self-check only verifies imports, packaged files and creation of the TLS and SOCKS client.
 
@@ -33,14 +33,20 @@ Use `npm ci`, `npm run build` and `npm test` in `desktop/` for the renderer. On 
 | File | Critical behavior |
 |---|---|
 | `test_audio_asr.py` | Audio source isolation, VAD endpoints and segmentation, concurrent ASR, live settings, native result lifetimes and session reuse |
-| `test_pipeline.py` | FIFO translation, filler filtering, shutdown drain and subtitle routing |
+| `test_capture_streaming.py` | Sample-clocked microphone, packet boundaries, anti-aliasing and device loss |
+| `test_engine_lifetime.py` | Model reuse during load and inference, unbounded segment queue, empty endpoints |
+| `test_pipeline.py` | FIFO translation, delayed history, filler filtering, shutdown drain and subtitle updates |
 | `test_translation.py` | OpenAI and both local gateways, Flusher, glossary/context snapshots, source history bounds/idempotency, request failure and readiness |
+| `test_plamo_retry.py` | Managed empty retry, per-attempt socket timeout, usage on failures and compatibility with regular JSON |
+| `test_settings_recovery.py` | Read errors, startup recovery, byte-exact backups and protection against automatic writes |
+| `test_settings_transactions.py` | Offline client creation, rollback, delayed launcher acknowledgements, controlled restart and glossary recovery |
 | `test_glossary.py` | Unicode and longest non-overlapping matches, persistent index reuse and revision integrity |
 | `test_settings.py` | Validation, draft merge, atomic commits and glossary rollback |
 | `test_runtime.py` | Verified runtime installation, backend paths and port routing, authenticated bootstrap, recovery and llama readiness |
 | `test_startup_critical_path.py` | Lightweight imports, nonblocking startup diagnostics, failure reporting |
 | `test_desktop_host.py` | Desktop IPC, runtime validation, setup, transfer cancellation and caption state |
 | `test_desktop_runtime.py` | Managed restarts, language/model switching, ordered display events and monitor throttling |
+| `test_obs.py` | Independent OBS output, loopback caption snapshots, configured backgrounds, clear and restart, port conflicts |
 | `test_asr_log_routing.py` | Separation of recognition output from native diagnostics |
 
 Run the startup critical-path tests with unittest instead of pytest with
@@ -85,7 +91,9 @@ Run on Windows with the actual native DLL (CPU-only and GPU-enabled releases), d
 1. Launch `LiveTranslate.exe` for onedir or `_start.bat` for source, then verify the GUI, capture device and selected native ASR/VAD
    model load. Speak both short and long segments.
 2. Switch audio devices, source language and VAD parameters; verify no stale audio
-   or duplicate segments and the correct restart policy.
+   or duplicate segments and the correct restart policy. Unplug a named device
+   while idle and during speech. Verify capture pauses, the error dialog and audio settings
+   open, and reconnecting and confirming resumes capture without another ASR model load.
 3. Translate a few segments via PLaMo 3, Hy-MT3 and the configured remote API;
    verify primary/extra subtitles, context and a matched glossary term.
 4. Change the glossary and confirm; verify the updated term. Cancel a separate
@@ -93,8 +101,15 @@ Run on Windows with the actual native DLL (CPU-only and GPU-enabled releases), d
 5. Stop while a segment is processing; confirm completed translations and a clean
    shutdown/relaunch. Confirm source_history.txt is never recreated; context is empty on the next launch.
 6. In Settings, switch the local translation model and Confirm; verify normal exit code 75 and automatic relaunch, then repeat by switching ASR and reselecting the existing translation model before Confirm. Reselecting only the existing translation model must not restart. Verify normal Quit also exits cleanly.
-7. Compare the two Overlay selector rows with the tray menus. Switch ASR and translation models from either UI, including local/API backend changes; verify committed selection, missing-model prompts/cancellation, language capability restrictions and full/compact mode. Hover long model names to see the full selection.
+7. Compare the two Overlay selector rows with the tray menus. Switch ASR and translation models from either UI, including local/API backend changes; verify committed selection, missing-model prompts/cancellation, language capability restrictions and full/compact mode. Hover long model names to see the full selection. Check that the native tick stays in the left gutter and cancelling a model change leaves the saved selection checked. Left-click the tray icon with the overlay visible, minimized and hidden. Verify minimize, restore and recovery from click-through with the taskbar icon disabled.
 8. With both local models, change context count, prompt and timeout without restarting; confirm new requests (including Flusher) see the committed values. Confirm the launcher reports only one bootstrap disk load and a managed restart keeps the committed snapshot. Verify GET/POST access logs, prompts, usage and gateway-side errors appear only in the llama.cpp tab while it is connected. Test invalid IPC/closed supervisor: settings retry rather than reload; source-history submissions retry once with the same segment ID and fail the affected translation job if unacknowledged.
+
+9. Check OBS and the desktop subtitle window during a slow or failed translation.
+   Verify that only the main overlay shows the new source immediately. Both caption
+   outputs must show one complete row after the last enabled language finishes.
+   Test whitespace, exceptions, PLaMo retry exhaustion and clearing during a request.
+   Try an occupied port and move the window. The previous URL must remain live without
+   repeated warnings. Free the requested port, retry and update OBS to the new URL.
 
 These manual checks are not collected by pytest. Automated tests cannot certify model quality,
 real DLL ABI compatibility, actual CPU/GPU inference or WASAPI device behavior.

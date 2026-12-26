@@ -29,14 +29,14 @@ function withSaved(list, saved, special) {
     </h3>
     <div class="fields">
       <label>{{ t('label_audio') }}
-        <select v-model="draft.audio_device">
+        <select id="audio_device" v-model="draft.audio_device">
           <option :value="null">{{ t('system_default') }}</option>
           <option value="__disabled__">{{ t('audio_disabled') }}</option>
           <option v-for="device in withSaved(devices.outputs, draft.audio_device, '__disabled__')" :key="device">{{ device }}</option>
         </select>
       </label>
       <label>{{ t('label_mic') }}
-        <select v-model="draft.mic_device">
+        <select id="mic_device" v-model="draft.mic_device">
           <option :value="null">{{ t('mic_disabled') }}</option>
           <option value="__default__">{{ t('system_default') }}</option>
           <option v-for="device in withSaved(devices.inputs, draft.mic_device, '__default__')" :key="device">{{ device }}</option>

@@ -314,7 +314,9 @@ def prepare_glossary_settings(local, previous, output=GLOSSARY_INDEX_FILE, *, fo
     if value or previous.get("glossary_path") or previous.get("glossary_enabled"):
         local.update(glossary_prepared_path=value, glossary_revision=None,
                      glossary_enabled=False, glossary_format=INDEX_FORMAT)
-    if not value and not force:
+    if not value:
+        # Disabling must also succeed if the generated directory is read-only.
+        # The revision is detached. Keep the last artifacts for recovery.
         return None
     migrating = (not force and previous.get("glossary_format") != INDEX_FORMAT
                  and previous.get("glossary_prepared_path") == value
@@ -355,9 +357,14 @@ def prepare_glossary_settings(local, previous, output=GLOSSARY_INDEX_FILE, *, fo
             if content.encode("utf-8") != backups[path]:
                 atomic_text(path, content)
                 written[path] = backups[path]
-    except (OSError, ValueError, UnicodeError) as error:
+    except (OSError, ValueError, RuntimeError, TypeError) as error:
         restore_glossary_files(written)
-        return str(error)
+        for key in (*keys, "glossary_format"):
+            if key in previous:
+                local[key] = previous[key]
+            else:
+                local.pop(key, None)
+        return str(error) or type(error).__name__
     if value:
         local.update(glossary_revision=index.revision, glossary_enabled=index.enabled)
     return None

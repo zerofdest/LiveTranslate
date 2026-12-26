@@ -1,13 +1,46 @@
 <script setup>
-import { computed, inject, nextTick, ref } from 'vue'
-import { ArrowUp, ArrowDown, Plus, RotateCcw, Trash2 } from '@lucide/vue'
+import { computed, inject, nextTick, onMounted, ref } from 'vue'
+import { ArrowUp, ArrowDown, ClipboardCopy, Plus, RotateCcw, Trash2 } from '@lucide/vue'
+import { rpc } from '../bridge.js'
 import { clone } from './fields.js'
 import ImagePath from './ImagePath.vue'
 import NumberInput from './NumberInput.vue'
 import ColorInput from './ColorInput.vue'
 
-const { draft, t, meta } = inject('editor')
+const { draft, t, meta, report } = inject('editor')
 const sub = draft.subtitle_mode
+const obsStatus = ref(null)
+const obsBusy = ref(false)
+const obsFailed = computed(() => obsStatus.value?.requestedPort != null &&
+  obsStatus.value.requestedPort !== obsStatus.value.activePort)
+const obsURL = computed(() => {
+  if (!obsStatus.value) return ''
+  // On failure only offer an address that still works. Otherwise preserve
+  // the existing preview while the user edits the next port.
+  if (obsFailed.value) return obsStatus.value.url || ''
+  return `http://127.0.0.1:${sub.obs_port ?? meta.subtitleDefaults.obs_port}/`
+})
+const copiedObsURL = ref('')
+const canCopy = !!navigator.clipboard?.writeText
+
+async function refreshObs(retry = false) {
+  if (obsBusy.value) return
+  obsBusy.value = true
+  try {
+    obsStatus.value = await rpc(retry ? 'retryObs' : 'obsStatus')
+  } catch (error) { report(error) }
+  finally { obsBusy.value = false }
+}
+onMounted(() => refreshObs())
+
+async function copyObsURL() {
+  const url = obsURL.value
+  try {
+    await navigator.clipboard.writeText(url)
+    copiedObsURL.value = url
+  } catch (error) { report(error) }
+}
+
 const choices = {
   original: 'subwin_original', primary_translation: 'subwin_primary_translation', translation: 'subwin_extra_translation',
 }
@@ -49,8 +82,8 @@ function move(delta) {
   index.value = to
 }
 function reset() {
-  const { window_x, window_y, enabled } = sub
-  Object.assign(sub, clone(meta.subtitleDefaults), { window_x, window_y, enabled })
+  const { window_x, window_y, enabled, obs_enabled, obs_port } = sub
+  Object.assign(sub, clone(meta.subtitleDefaults), { window_x, window_y, enabled, obs_enabled, obs_port })
   index.value = 0
   confirm.value.close()
 }
@@ -75,7 +108,11 @@ function reset() {
         <input type="checkbox" v-model="sub.click_through">{{ t('click_through') }}
       </label>
       <label>{{ t('subwin_window_width') }}<NumberInput v-model="sub.window_width" :min="200" :max="3840" unit="px"/></label>
-      <label>{{ t('subwin_sentences') }}<NumberInput v-model="sub.sentences" :min="1" :max="50"/></label>
+      <label>{{ t('subwin_sentences') }}
+        <NumberInput v-if="draft.crispasr_local.periodic_asr" id="subtitle-sentences"
+                     :model-value="1" disabled :title="t('crispasr_periodic_asr')"/>
+        <NumberInput v-else id="subtitle-sentences" v-model="sub.sentences" :min="1" :max="50"/>
+      </label>
       <label>{{ t('subwin_line_spacing') }}<NumberInput v-model="sub.line_spacing" :max="40" unit="px"/></label>
       <label>{{ t('subwin_border_radius') }}<NumberInput v-model="sub.border_radius" :max="30" unit="px"/></label>
       <label>{{ t('subwin_bg_color') }}<ColorInput v-model="sub.bg_color" :disabled="!!sub.bg_image"/></label>
@@ -87,6 +124,30 @@ function reset() {
       </label>
       <ImagePath v-model="sub.bg_image"/>
     </div>
+  </section>
+
+  <section class="group">
+    <h3>{{ t('obs_subtitle_title') }}</h3>
+    <div class="fields">
+      <label class="check"><input type="checkbox" v-model="sub.obs_enabled">{{ t('obs_subtitle_enable') }}</label>
+      <label>{{ t('obs_subtitle_port') }}<NumberInput v-model="sub.obs_port" :min="1024" :max="65535"/></label>
+      <div class="wide actions" v-if="obsFailed">
+        <span role="alert">{{ t('obs_bind_failed', {port: obsStatus.requestedPort}) }}</span>
+        <button v-if="sub.obs_enabled && sub.obs_port === obsStatus.requestedPort"
+                :disabled="obsBusy" @click="refreshObs(true)"><RotateCcw :size="15"/>{{ t('obs_retry') }}</button>
+      </div>
+      <div v-if="obsURL" class="wide obs-url">
+        <label for="obs-subtitle-url">{{ t(obsStatus.url === obsURL ? 'obs_active_url' : 'obs_subtitle_url') }}</label>
+        <div class="path-row">
+          <input id="obs-subtitle-url" readonly :value="obsURL" @click="$event.target.select()">
+          <button v-if="canCopy" @click="copyObsURL"><ClipboardCopy :size="15"/>
+            {{ t(copiedObsURL === obsURL ? 'local_link_copied' : 'local_copy_link') }}
+          </button>
+        </div>
+      </div>
+    </div>
+    <p class="muted obs-hint">{{ t('obs_subtitle_setup') }}</p>
+    <p class="muted obs-hint">{{ t('obs_subtitle_scene') }}</p>
   </section>
 
   <section class="group">
@@ -184,4 +245,6 @@ function reset() {
 .layers .selected { border-color:var(--accent); }
 .actions .check { margin-right:auto; }
 .actions + .fields { margin-top:15px; border-top:1px solid var(--border); padding-top:15px; }
+.obs-url .path-row { margin-top:6px; }
+.obs-hint { margin-top:10px; }
 </style>

@@ -321,6 +321,8 @@ STYLE_PRESETS = {
 
 
 # Standalone subtitle settings.
+OBS_DEFAULT_PORT = 8765
+OBS_MIN_PORT = 1024
 SUBTITLE_LINE_DEFAULTS = {'type': 'original',
  'enabled': True,
  'font_family': 'Microsoft YaHei',
@@ -336,6 +338,8 @@ SUBTITLE_LINE_DEFAULTS = {'type': 'original',
  'exit_animation': 'none',
  'animation_duration': 300}
 DEFAULT_SUBTITLE_WIN_SETTINGS = {'enabled': False,
+ 'obs_enabled': False,
+ 'obs_port': OBS_DEFAULT_PORT,
  'sentences': 1,
  'window_width': 1200,
  'line_spacing': 8,

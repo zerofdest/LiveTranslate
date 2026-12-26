@@ -29,11 +29,19 @@ export function useQuick(meta) {
     ui:s.value.ui_lang, source:s.value.asr_language, target:s.value.target_language,
     asr:s.value.crispasr_local.asr_model, translation:model.value
   }))
-  const trayChoices = computed(()=>JSON.stringify(Object.fromEntries(
-    Object.entries(lists.value).map(([key,items])=>
-      [key,items.map(([val,label])=>[val,(selected.value[key]===val?'✓  ':'     ')+label])])
-  )))
-  watch(trayChoices, text=>native('tray_choices',{choices:JSON.parse(text)}),{immediate:true})
+  // Only committed settings drive the tray. Native checkmarks occupy the
+  // Windows menu gutter and never become part of the displayed names.
+  const trayChoices = computed(()=>JSON.stringify({
+    subtitle: Boolean(s.value.subtitle_mode.enabled),
+    choices: Object.fromEntries(Object.entries(lists.value).map(([key,items])=>
+      [key, items.map(([val,label])=>[val, label, selected.value[key]===val])]))
+  }))
+  // Serialize asynchronous native rebuilds so an older selection cannot
+  // finish after a newer commit.
+  let trayUpdate = Promise.resolve()
+  watch(trayChoices, text=>{
+    trayUpdate = trayUpdate.then(()=>native('tray_choices',JSON.parse(text))).catch(notify)
+  },{immediate:true})
 
   async function source(language) {
     const result = await rpc('source',{language,confirm:!editorOpen.value})

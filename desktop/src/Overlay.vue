@@ -1,9 +1,9 @@
 <script setup>
 import { computed, ref, reactive, shallowReactive, onMounted, watch, nextTick } from 'vue'
 import { AudioLines, Captions, ArrowRight, Pin, ChevronUp, ChevronDown, Settings2, Ellipsis,
-  Minus, X, Check, Trash2, Copy, ArrowDownToLine, Terminal, BookOpen, MousePointer2, Download, PanelsTopLeft } from '@lucide/vue'
-import { win, settings as s, native, rpc, on, t, patch, show, quit, session, notify, modal, progress } from './bridge.js'
-import { rgba, updateRow, transcript } from './display.js'
+  Minus, X, Check, Trash2, Copy, ArrowDownToLine, Terminal, BookOpen, MousePointer2, PanelsTopLeft } from '@lucide/vue'
+import { win, settings as s, native, rpc, on, t, patch, show, quit, session, notify, ask, modal, progress, glossaryChoice, savePosition, apply } from './bridge.js'
+import { rgba, updateRow } from './display.js'
 import { restore, resize, observe } from './geometry.js'
 import { useQuick } from './quick.js'
 import Monitor from './Monitor.vue'
@@ -12,7 +12,7 @@ const {meta}=defineProps({meta:Object})
 const {busy,lists,selected,choose,select,openEditor}=useQuick(meta)
 const menu=ref(false), logsOpen=ref(false), compact=ref(false)
 const entries=reactive([]), logs=shallowReactive([]), scroller=ref()
-const status=ref(t('crispasr_connecting')), context=ref(null)
+const context=ref(null)
 const options=reactive({pin:session.overlay.topmost,scroll:session.overlay.auto_scroll,through:false,taskbar:session.overlay.taskbar})
 const sub=computed(()=>s.value.subtitle_mode)
 const style=computed(()=>s.value.style)
@@ -29,17 +29,17 @@ const panel=computed(()=>({
   '--origsize':style.value.original_font_size+'pt','--tlsize':style.value.translation_font_size+'pt',
   borderRadius:style.value.border_radius+'px',opacity:style.value.window_opacity/100
 }))
-const labels={show:'unlock',ui:'tray_menu_ui_lang',hide:'tray_hide_overlay',clear:'clear_list',settings:'settings',logs:'window_log',subtitle:'subwin_show',glossary:'tray_glossary',quit:'quit',
-  pin:'top_most',through:'click_through',scroll:'auto_scroll',taskbar:'taskbar',subthrough:'subwin_click_through_tray',
+const trayKeys={
+  ui:'tray_menu_ui_lang',settings:'settings',logs:'window_log',subtitle:'subwin_show',glossary:'tray_glossary',quit:'quit',
   source:'tray_menu_asr_lang',target:'tray_menu_target_lang',asr:'tray_menu_asr_model',models:'tray_menu_translation_model',
-  export:'export_menu',original:'export_original',translation:'export_translation',both:'export_all'}
-const checked = key => key==='subtitle'?sub.value.enabled:key==='subthrough'?sub.value.click_through:options[key]
-const trayLabels = computed(()=>JSON.stringify(Object.fromEntries(Object.entries(labels).map(([key,value])=>
-   [key,(checked(key)?'✓  ':'')+t(value)]))))
-watch(trayLabels,text=>native('tray_labels',{labels:JSON.parse(text)}),{immediate:true})
+}
+const labels={...trayKeys,clear:'clear_list',through:'click_through',scroll:'auto_scroll',taskbar:'taskbar',subthrough:'subwin_click_through_tray'}
+const checked = key => key==='subthrough'?sub.value.click_through:options[key]
+const trayLabels = computed(()=>JSON.stringify(Object.fromEntries(Object.entries(trayKeys).map(([key,value])=>[key,t(value)]))))
+watch(trayLabels,text=>native('tray_labels',{labels:JSON.parse(text)}).catch(notify),{immediate:true})
 const actions = [
   ['through',MousePointer2],['scroll',ArrowDownToLine],['taskbar',PanelsTopLeft],['subthrough',Captions],
-  ['glossary',BookOpen],['logs',Terminal],['clear',Trash2],['original',Download],['translation',Download],['both',Download]
+  ['glossary',BookOpen],['logs',Terminal],['clear',Trash2]
 ]
 function follow() {
   if (!options.scroll) return
@@ -47,8 +47,54 @@ function follow() {
 }
 let seq=0
 on('log', entry=>{logs.push({...entry,n:seq++}); if(logs.length>2000) logs.splice(0,100)})
-on('status',e=>{status.value=e.text})
 on('clear',()=>{entries.length=0})
+// Keep device failures visible even if the overlay was hidden or click-through.
+const failures = new Map()
+let showingFailure = false
+async function deviceAlert() {
+  if (showingFailure || !failures.size || modal.value || progress.value) return
+  showingFailure = true
+  const [device, text] = failures.entries().next().value
+  failures.delete(device)
+  try {
+    const dismissed = ask(text, [[true,t('local_close')]])
+    await openEditor({device})
+    await dismissed
+  } catch (error) { notify(error) }
+  finally {
+    showingFailure = false
+    showFailure()
+  }
+}
+on('deviceError', ({device,text}) => {
+  failures.set(device, text)
+  deviceAlert()
+})
+let pendingGlossary = ''
+async function showFailure() {
+  if (showingFailure || modal.value || progress.value) return
+  if (failures.size) return deviceAlert()
+  if (!pendingGlossary) return
+  const error = pendingGlossary
+  pendingGlossary = ''
+  try {
+    const answer = await glossaryChoice(error)
+    if (answer === 'edit') await openEditor({glossary:'edit'})
+    if (answer === 'disable') await apply(await rpc('disableGlossary'))
+  } catch (e) { notify(e) }
+}
+on('glossaryError', ({error}) => {
+  pendingGlossary = error
+  showFailure()
+})
+watch([modal,progress],showFailure)
+let reportedFailure = false
+on('configStatus', state => {
+  if (state.failed && !reportedFailure) {
+    reportedFailure = true
+    show('settings').catch(notify)
+  }
+})
 for(const event of ['message','translation','diagnostics']) on(event,data=>{
   if(updateRow(entries,event,data,session.overlay.max_messages)) follow()
 })
@@ -60,13 +106,6 @@ async function copy(mode) {
   const r=context.value.row
   context.value=null
   await navigator.clipboard.writeText((mode==='original'?[r.text]:mode==='translation'?[r.translated]:[r.text,r.translated]).filter(Boolean).join('\n'))
-}
-async function exportRows(mode) {
-  if (!entries.length) return notify(t('export_empty'))
-  const date=new Date()
-  const stamp=new Date(date-date.getTimezoneOffset()*60000).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','_')
-  const filename='livetrans_'+stamp+'_'+(mode==='both'?'all':mode)+'.txt'
-  await native('export_text',{filename,text:transcript(entries,mode)})
 }
 let lastH
 async function toggleSize() {
@@ -89,6 +128,7 @@ async function action(key) {
   if (key==='clear') return rpc('clear')
   if (key==='logs') {
     await win.show()
+    await win.unminimize()
     if(options.through) await action('show')
     logsOpen.value=!logsOpen.value
     return follow()
@@ -97,7 +137,6 @@ async function action(key) {
   if (key==='close-subtitle') return patch({subtitle_mode:{enabled:false}})
   if (key==='subtitle') return patch({subtitle_mode:{enabled:!sub.value.enabled}})
   if (key==='subthrough') return patch({subtitle_mode:{click_through:!sub.value.click_through}})
-  if (['original','translation','both'].includes(key)) return exportRows(key)
   if (Object.hasOwn(options,key)) {
     const enabled=!options[key]
     if (key==='pin') await win.setAlwaysOnTop(enabled)
@@ -119,7 +158,7 @@ function syncThrough() {
   return native('overlay_through',{enabled,header:header.value?.offsetHeight||40})
 }
 watch([()=>options.through,menu,()=>!!modal.value,()=>!!progress.value],syncThrough)
-on('native',action)
+on('native',key=>action(key).catch(notify))
 onMounted(async()=>{
   window.addEventListener('keydown',e=>{
     if (e.key==='Escape') { menu.value=false; context.value=null; logsOpen.value=false }
@@ -130,8 +169,8 @@ onMounted(async()=>{
   window.addEventListener('resize',follow)
   try {
     await place()
-    await observe(({x,y,width,height})=>patch({overlay_x:x,overlay_y:y,overlay_w:width,overlay_h:compact.value?lastH:height}))
-    await win.listen('position',({payload:{x,y}})=>patch({subtitle_mode:{window_x:x,window_y:y}}))
+    await observe(({x,y,width,height})=>savePosition({overlay_x:x,overlay_y:y,overlay_w:width,overlay_h:compact.value?lastH:height}))
+    await win.listen('position',({payload:{x,y}})=>savePosition({subtitle_mode:{window_x:x,window_y:y}}))
     if(sub.value.enabled) await show('subtitle')
   } finally { await start }
 })
@@ -179,11 +218,9 @@ onMounted(async()=>{
         <p class="err" v-if="r.error">{{ r.error }}</p>
       </article>
     </div>
-    <div v-if="!compact" class="status"><i :class="{ready:status===t('crispasr_connected')}"></i>
-      <span :title="status">{{ status }}</span>
+    <Monitor v-show="!compact" :vad-model="s.crispasr_local.vad_model">
       <button class="ico" :title="t('clear_list')" @click="action('clear')"><Trash2 :size="14"/></button>
-    </div>
-    <Monitor v-show="!compact"/>
+    </Monitor>
   </div>
   <aside v-if="menu" class="popup" @pointerdown.stop>
     <button v-for="[key,Icon] in actions" :key="key" @click="action(key)"><component :is="Icon" :size="15"/>{{ t(labels[key]||key) }}<Check v-if="checked(key)" :size="15"/></button>
@@ -198,7 +235,7 @@ onMounted(async()=>{
 .overlay { --edge:#8898ae30; height:100%; display:flex; flex-direction:column; overflow:hidden; position:relative; background:var(--back); border:1px solid var(--edge) }
 .light { --text:#192334; --muted:#465468; --accent:#08765f; --raised:#e1e8f3; --panel:#f1f5fc; --bg:#fcfdff; color:var(--text); color-scheme:light }
 header { background:var(--header); border-bottom:1px solid var(--edge) }
-.top,.brand,.meta,.status { display:flex; align-items:center }
+.top,.brand,.meta { display:flex; align-items:center }
 .top { padding:4px 7px 4px 13px; gap:1px }
 .brand { flex:1; gap:8px; font-weight:650; height:31px; cursor:move; font-size:13px }
 .brand svg,.arrow { color:var(--accent); pointer-events:none }
@@ -228,10 +265,6 @@ article:hover .ico,.meta .ico:focus { opacity:1 }
 .orig { color:var(--original); font-family:var(--origfont),sans-serif; font-size:var(--origsize) }
 .tl { color:var(--translated); font-family:var(--tlfont),sans-serif; font-size:var(--tlsize); margin-top:2px }
 .err { color:var(--danger); font-size:12px }
-.status { gap:7px; color:var(--muted); padding:0 9px 0 14px; font-size:11px }
-.status i { border-radius:50%; background:#ffbc79; width:6px; height:6px }
-.status i.ready { background:var(--accent) }
-.status span { margin-right:auto; text-overflow:ellipsis; overflow:hidden; white-space:nowrap }
 .popup { position:absolute; right:9px; top:37px; max-height:calc(100% - 46px); overflow:auto; display:grid; background:var(--panel); border:1px solid var(--border); color:var(--text); border-radius:9px; padding:5px; box-shadow:0 8px 24px #0007; min-width:210px }
 .popup.copy { width:200px; min-width:0; right:auto }
 .popup button { justify-content:flex-start; border:none; gap:9px; padding:7px 10px; background:transparent; font-weight:400 }
@@ -241,7 +274,6 @@ article:hover .ico,.meta .ico:focus { opacity:1 }
   .overlay:not(.compact) .selection {padding-bottom:3px;row-gap:2px}
   article {padding:5px 0}
   .meta {height:16px}
-  .status {height:22px}
 }
 @media (max-width:420px) { .top {gap:0}.ico{width:27px}.selection {column-gap:4px; padding-inline:9px} }
 </style>

@@ -1,17 +1,17 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { holdTime, lineText, rgba, transcript, updateRow } from '../src/display.js'
+import { holdTime, lineText, rgba, updateRow } from '../src/display.js'
 
-test('delayed results never attach to another row and diagnostics stay out of exports',()=>{
+test('delayed results never attach to another row',()=>{
   const rows=[]
   for(let id=1;id<=120;id++) updateRow(rows,'message',{id,time:'01:23',text:'あ '+id})
   assert.equal(rows.length,50)
   assert.equal(updateRow(rows,'translation',{id:70,text:'old'}),false)
   updateRow(rows,'translation',{id:72,ms:2,text:'譯文'})
   updateRow(rows,'diagnostics',{id:72,text:'warning'})
-  assert.equal(transcript(rows.slice(0,2),'both'),'[01:23] あ 71\n\n[01:23] あ 72\n  -> 譯文\n')
-  assert.equal(transcript(rows,'translation'),'[01:23] 譯文\n')
-  assert.doesNotMatch(transcript(rows,'original'),/warning|譯文/)
+  assert.equal(rows[1].translated,'譯文')
+  assert.equal(rows[1].error,'warning')
+  assert.equal(rows[0].translated,null)
 })
 
 test('primary and explicit languages never substitute each other',()=>{

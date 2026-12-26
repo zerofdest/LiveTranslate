@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 from livetranslate.paths import APP_DIR, SETTINGS_FILE, GLOSSARY_INDEX_FILE, DATA_DIR, initialize_layout
-from livetranslate.config.settings import _load_saved_settings
+from livetranslate.config.settings import SettingsReadError, _load_saved_settings, settings_file_present
 from livetranslate.config.ipc import SettingsChannel, request, PORT_ENV, TOKEN_ENV
 from livetranslate.startup import ENTRY_NS, ORIGIN_ENV, StartupTrace
 
@@ -25,13 +25,61 @@ from livetranslate.launch_entry import LAUNCHED_ENV, RESTART_EXIT_CODE, _python_
 _IMPORTS_COMPLETED_NS = time.perf_counter_ns()
 
 
-def _load_bootstrap():
-    """Only the outermost managed launcher reads the settings file."""
-    exists = SETTINGS_FILE.exists()
+def _settings_dialog(message, *, confirm=False):
+    """The desktop UI does not exist yet. Never treat a dialog failure as consent."""
+    if sys.platform == "win32":
+        import ctypes
+        # Yes/No with No selected, or a single error acknowledgement.
+        flags = (0x04 | 0x30 | 0x100) if confirm else 0x10
+        try:
+            result = ctypes.windll.user32.MessageBoxW(None, message, "LiveTranslate", flags)
+            if result:
+                return confirm and result == 6  # IDYES
+        except OSError:
+            pass
+    print(message, file=sys.stderr, flush=True)
+    return False
+
+
+def _backup_damaged_settings(error):
+    from livetranslate.i18n import t
+
+    if error.contents is None:
+        _settings_dialog(str(error))
+        return False
+    path = error.path
+    suffix = time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(4)
+    backup = path.with_name(f"{path.name}.{suffix}.bak")
+    message = t("settings_repair_prompt").format(path=path, error=error.reason, backup=backup)
+    if not _settings_dialog(message, confirm=True):
+        return False
+    try:
+        # A repair could have happened while the dialog was open. Back up
+        # exactly the file the user saw, with no JSON decoding or resaving.
+        if path.read_bytes() != error.contents:
+            raise OSError("Settings changed while the confirmation dialog was open.")
+        if settings_file_present(backup):
+            raise FileExistsError(str(backup))
+        path.rename(backup)
+    except OSError as exc:
+        _settings_dialog(t("settings_read_failed").format(path=path, error=exc))
+        return False
+    print(f"[Settings] Backup saved to {backup}", flush=True)
+    return True
+
+
+def _load_bootstrap(path=None):
+    """A failed read can never produce an existing file with default settings."""
+    path = SETTINGS_FILE if path is None else path
     started = time.perf_counter()
-    saved = (_load_saved_settings(SETTINGS_FILE) or {}) if exists else {}
+    try:
+        saved = _load_saved_settings(path) if settings_file_present(path) else None
+    except SettingsReadError as exc:
+        if not _backup_damaged_settings(exc):
+            return None
+        return {"saved": {}, "exists": False, "reset": True}
     print(f"[Settings] Bootstrap disk load: {(time.perf_counter() - started)*1000:.2f} ms", flush=True)
-    return {"saved": saved, "exists": exists}
+    return {"saved": saved or {}, "exists": saved is not None}
 
 
 class SettingsCoordinator:
@@ -204,7 +252,7 @@ def _prepare_plamo_gateway(command, settings, console_writer=None):
         raise
 
 
-def _prepare_committed_local(settings):
+def _prepare_committed_local(settings, *, errors=None):
     """Migrate/recover the shared glossary index."""
     from livetranslate.translation.local.config import LOCAL_BACKEND
 
@@ -226,10 +274,13 @@ def _prepare_committed_local(settings):
                                       glossary_path=GLOSSARY_INDEX_FILE)
             result = service.commit_changes({}, origin="launcher",
                                             prepare_glossary=True, force_glossary=recover)
-            if not result:
-                raise OSError("Could not persist recovered glossary settings")
             if result.glossary_error:
-                print(f"[llama.cpp] Glossary error: {result.glossary_error}; translating without glossary.", flush=True)
+                if errors is None:
+                    raise ValueError(result.glossary_error)
+                errors.append(result.glossary_error)
+                return settings
+            if not result:
+                raise OSError(result.error or "Could not persist recovered glossary settings")
             settings = service.persisted_snapshot()
     return settings
 
@@ -274,6 +325,8 @@ def _launch(window, bootstrap=None, trace=None):
     terminal = shutil.which("wt.exe")
     if bootstrap is None:
         bootstrap = _load_bootstrap()
+        if bootstrap is None:
+            return 1
         trace.mark("Bootstrap settings loaded")
         # Remove the retired file once on upgrade, without reading its contents.
         try:
@@ -311,6 +364,10 @@ def _launch(window, bootstrap=None, trace=None):
             if result != RESTART_EXIT_CODE:
                 return result
             bootstrap = _load_bootstrap()
+            if bootstrap is None:
+                return 1
+            if bootstrap.get("reset"):
+                continue
             if not bootstrap["exists"] or not bootstrap["saved"]:
                 raise OSError("Initial setup did not save user settings")
             trace = StartupTrace(time.perf_counter_ns())
@@ -331,8 +388,11 @@ def _launch(window, bootstrap=None, trace=None):
             print("[LiveTranslate] Windows Terminal (wt.exe) is needed to open the llama.cpp tab.", flush=True)
 
         if is_local:
-            recovered = _prepare_committed_local(bootstrap["saved"])
+            errors = []
+            recovered = _prepare_committed_local(bootstrap["saved"], errors=errors)
             bootstrap = {"saved": recovered, "exists": bootstrap["exists"]}
+            if errors:
+                bootstrap["glossaryError"] = errors[0]
         effective = startup_values(bootstrap["saved"])
         command = server_command(effective)
         trace.local_model = command is not None

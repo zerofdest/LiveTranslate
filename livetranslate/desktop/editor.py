@@ -18,7 +18,7 @@ from livetranslate.paths import GLOSSARY_DIR, resolve_user_path
 from livetranslate.subtitles.defaults import effective_subtitle_settings
 from livetranslate.translation.local.catalog import LLAMA_EXECUTABLE, MIN_LLAMA_BUILD
 from livetranslate.translation.local.config import LLAMA_SERVER_EXECUTABLE, LOCAL_BACKEND
-from livetranslate.translation.local.downloads import DownloadCancelled, download_asset
+from livetranslate.translation.local.downloads import DownloadCancelled, download_asset, verify_model
 
 
 def _probe(group, directory):
@@ -46,21 +46,7 @@ def _probe(group, directory):
     if is_asr:
         version = parse_crispasr_version(output)
         key = version_status(version)
-        if key != "crispasr_version_ok":
-            return False, t(key).format(version=".".join(map(str, version or ())))
-        # Release v0.8.61 predates the pair; the version is not a feature test.
-        try:
-            help_output = subprocess.run(
-                [str(exe), "--help"], cwd=directory, check=True, timeout=5,
-                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, encoding="utf-8", errors="replace",
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            ).stdout
-        except (subprocess.SubprocessError, OSError):
-            help_output = ""
-        if "silero+euphon" not in help_output:
-            return False, t("crispasr_ensemble_required")
-        return True, t(key).format(version=".".join(map(str, version)))
+        return key == "crispasr_version_ok", t(key).format(version=".".join(map(str, version or ())))
     match = re.search(r"\bbuild\s+b?(\d+)\b", output, re.I) or re.search(r"(?m)^\s*version:\s*(\d+)\s*\(", output)
     if not match:
         return False, t("local_version_failed")
@@ -90,9 +76,13 @@ def validate(settings, group="all"):
             asset = ASSETS[key][model]
             assets = asset if isinstance(asset, tuple) else (asset,)
             missing = [item.filename for item in assets if not (directory / item.filename).is_file()]
-            ready = not missing
-            names = missing if missing else [item.filename for item in assets]
-            message = t("local_model_found" if ready else "local_model_missing").format(filename=" + ".join(names))
+            invalid = [] if missing else [
+                item.filename for item in assets if not verify_model(item, directory / item.filename)
+            ]
+            ready = not (missing or invalid)
+            names = missing or invalid or [item.filename for item in assets]
+            status = "local_model_missing" if missing else "local_model_invalid" if invalid else "local_model_found"
+            message = t(status).format(filename=" + ".join(names))
         results[key] = {"ready": ready, "message": message}
     return results
 
@@ -103,10 +93,10 @@ def open_path(path="", kind=None):
     location = resolve_user_path(path or GLOSSARY_DIR)
     if kind == "parent" and path:
         location = location.parent
-    if kind == "glossary" and path:
+    if kind in ("glossary", "editGlossary") and path:
         if not location.is_file():
             raise FileNotFoundError(str(location))
-        if location.suffix.lower() not in {".txt", ".tsv", ".csv", ".json", ".md", ".yaml", ".yml"}:
+        if kind == "editGlossary" or location.suffix.lower() not in {".txt", ".tsv", ".csv", ".json", ".md", ".yaml", ".yml"}:
             # Text editors can open custom glossary extensions without invoking
             # a shell association for an executable/script.
             subprocess.Popen([str(Path(os.environ["SystemRoot"]) / "System32/notepad.exe"), str(location)])
@@ -144,11 +134,17 @@ def background(settings, path):
     cfg = subtitle_state(settings)
     if not path or not any(line.get("bg_image") == path for line in [cfg, *cfg["lines"]]):
         raise ValueError("Unknown background")
+    mime, data = background_image(path)
+    return f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
+
+
+def background_image(path):
+    """Read a background that the caller has matched to its configuration."""
     file = resolve_user_path(path)
     mime = {".jpg": "jpeg", ".jpeg": "jpeg", ".webp": "webp", ".png": "png", ".bmp": "bmp"}.get(file.suffix.lower())
     if not mime or not file.is_file() or file.stat().st_size > 10 * 1024 * 1024:
         raise ValueError("Expected PNG, JPEG, BMP or WebP up to 10 MiB")
-    return f"data:image/{mime};base64," + base64.b64encode(file.read_bytes()).decode("ascii")
+    return f"image/{mime}", file.read_bytes()
 
 
 class Downloads:
@@ -184,9 +180,6 @@ class Downloads:
             self._lock.release()
 
     def asset(self, group, key, directory=""):
-        if group == "crispasr":
-            # The pinned releases predate paired VAD. Preserve source builds.
-            raise ValueError(t("crispasr_ensemble_required"))
         item = ASSETS[group][VAD_DEFAULT if group == "vad" else key]
         assets = item if isinstance(item, tuple) else (item,)
         folder = resolve_user_path(directory or FOLDERS[group])

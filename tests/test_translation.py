@@ -3,6 +3,7 @@ import json
 import io
 import socket
 from dataclasses import replace
+from decimal import Decimal
 import threading
 from contextlib import contextmanager, redirect_stdout, redirect_stderr
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -34,7 +35,7 @@ def test_openai_translation_request_response_and_errors(monkeypatch):
         httpx.Response(200, json=response('{"t":"譯文"}')),
         httpx.Response(200, json=response('{"t":"譯文"}')),
         httpx.ReadTimeout("test failure"),
-        httpx.Response(429, json={"error": {"message": "rate limit"}}),
+        httpx.Response(429, json={"error": {"message": "rate limit for mock-key"}}),
         httpx.Response(200, text="<html>unexpected gateway</html>"),
         httpx.Response(200, json={"choices": []}),
         httpx.Response(200, json=response(None, ct=3)),
@@ -103,14 +104,17 @@ def test_openai_translation_request_response_and_errors(monkeypatch):
         assert "譯文" not in json.dumps(messages, ensure_ascii=False)
         with pytest.raises(tm.APITranslationTimeout):
             t.translate("failed", "ja")
+        assert t.last_usage == (0, 0)
         with pytest.raises(tm.APITranslationStatusError, match="HTTP 429: rate limit") as error:
             t.translate("failed", "ja")
         assert error.value.status_code == 429
+        assert "mock-key" not in str(error.value)
         for _ in range(2):
             with pytest.raises(tm.APITranslationResponseError):
                 t.translate("failed", "ja")
         with pytest.raises(tm.ThinkingBudgetError):
             t.translate("failed", "ja")
+        assert t.last_usage == (12, 3)
         assert t.source_history_snapshot() == ("日本語", "前の原文")
         extra = t.with_target_language("en")
         assert extra._client is client
@@ -147,7 +151,7 @@ class FakeLlama(BaseHTTPRequestHandler):
         self.server.requests.append((self.path, body))
         value = self.server.responses.pop(0) if self.server.responses else completion()
         payload = json.dumps(value).encode("utf-8")
-        self.send_response(200)
+        self.send_response(value.get("status", 200))
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
@@ -314,7 +318,7 @@ def test_plamo_gateway_cache_refreshes_only_on_committed_revision(plamo_session)
     assert s.configure("ぶいすぽ,New\n", force=True) is None
     assert plamo.ITEM + "New" in prompt_for_term()
     assert s.configure("invalid", force=True)
-    assert plamo.TAG + "glossary" not in prompt_for_term()
+    assert plamo.ITEM + "New" in prompt_for_term()
     assert s.configure("ぶいすぽ,Recovered\n", force=True) is None
     assert plamo.ITEM + "Recovered" in prompt_for_term()
 
@@ -561,6 +565,15 @@ def test_hymt_gateway_reads_shared_context_glossary_and_extra_targets(monkeypatc
             t.translate(current, "ja")
         assert len(backend.requests) == before + 1
         assert t.last_usage == (42, 2)
+        for status in (200, 429):
+            backend.responses.append({"status": status, "choices": [],
+                                      "usage": {"input_tokens": 13, "output_tokens": 7}})
+            with pytest.raises(RuntimeError, match="HTTP 502"):
+                t.translate(current, "ja")
+            assert t.last_usage == (13, 7)
+        backend.responses.append({"choices": [{"text": "OK"}]})
+        assert t.translate(current, "ja") == "OK"
+        assert t.last_usage == (0, 0)
 
 
 def test_plamo_inflight_retry_keeps_original_settings(monkeypatch, tmp_path):
@@ -687,3 +700,50 @@ print("after restore", flush=True)
             assert messages == {"[native stdout] native ASR stdout", "[native stderr] native VAD stderr"}
         finally:
             relay.close()
+
+
+def test_usage_survives_output_errors_and_repeated_text_is_preserved(monkeypatch):
+    repeated = "This sentence is intentional. " * 3
+    replies = iter([
+        response('{"t": 10}', 2, 1),
+        response('{"t": ""}', 5, 4),
+        response(json.dumps({"t": repeated}), 6, 3),
+        {"choices": [{"message": {"content": "ok"}}]},
+    ])
+    monkeypatch.setattr(tm, "make_api_client", lambda url, *a, **kw: httpx.Client(
+        base_url=url, transport=httpx.MockTransport(lambda _: httpx.Response(200, json=next(replies)))))
+    client = tm.Translator("https://example.test/v1/", "", "model", json_response=True,
+                           input_price=.025, output_price=.1)
+    try:
+        with pytest.raises(tm.APITranslationResponseError):
+            client.translate("Invalid content")
+        assert client.last_cost == Decimal("0.00000015")
+        with pytest.raises(tm.ThinkingBudgetError):
+            client.translate("Empty content")
+        assert client.last_cost == Decimal("0.000000525")
+        assert client.translate("Repeated content") == repeated
+        assert client.last_cost == Decimal("0.00000045")
+        assert client.translate("No usage") == "ok"
+        assert client.last_usage == (0, 0) and client.last_cost == 0
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize("usage, expected", [
+    ({"input_tokens": 5, "output_tokens": 3, "total_tokens": 8}, (5, 3)),
+    ({"prompt_tokens": 10, "completion_tokens": 2, "input_tokens": 9,
+      "prompt_tokens_details": {"cached_tokens": 4}, "total_tokens": 12}, (10, 2)),
+    ({"prompt_tokens": True, "completion_tokens": 4}, (0, 4)),
+    ({"prompt_tokens": 12, "completion_tokens": -2}, (12, 0)),
+    ({"total_tokens": 300}, (0, 0)),
+    ("unknown", (0, 0)),
+])
+def test_invalid_or_overlapping_usage_does_not_corrupt_translation(usage, expected):
+    reply = {**response("ok"), "usage": usage}
+    assert tm.parse_chat_completion(reply) == ("ok", *expected)
+
+
+@pytest.mark.parametrize("price", [True, -1, "0.1", float("inf"), float("nan")])
+def test_invalid_token_prices_are_rejected_before_construction(price):
+    with pytest.raises(ValueError, match="prices"):
+        tm.Translator("https://example.test/v1/", "", "model", output_price=price)

@@ -42,9 +42,7 @@ async function browse() {
       <button :title="t('local_open_folder')" :aria-label="t('local_open_folder')" @click="openPath(directory)">
         <FolderOpen :size="16"/>
       </button>
-      <button :disabled="group === 'crispasr'"
-              :title="group === 'crispasr' ? t('crispasr_ensemble_required') : undefined"
-              @click="chooseDownload(group)">
+      <button @click="chooseDownload(group)">
         <Download :size="15"/>{{ t(modelField ? 'local_download' : 'local_download_update') }}
       </button>
     </div>

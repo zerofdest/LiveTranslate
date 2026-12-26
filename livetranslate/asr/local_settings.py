@@ -8,16 +8,12 @@ from livetranslate.config.defaults import (
 from decimal import Decimal
 import re
 
-from livetranslate.translation.local.catalog import Asset
+from livetranslate.translation.local.catalog import Asset, model_asset
 from livetranslate.paths import CRISPASR_DIR, MODEL_DIR, resolve_user_path
 
 CRISPASR_SETTINGS = "crispasr_local"
 CRISPASR_EXECUTABLE = "crispasr.exe"
-CRISPASR_VERSION = (0, 8, 60)  # Baseline ABI; --help must also advertise the ensemble.
-CRISPASR_REQUIRED_COMMIT = "13647155160146c922dca0176cde0a43e1b0ac52"
-CRISPASR_ADAPTED_COMMIT = "c8621443d678b8335fb980ce93697b904a3c345b"
-# No compatible prebuilt release is published yet. Keep the old catalog
-# for hardware/package metadata; setup must retain a verified current build.
+CRISPASR_VERSION = (0, 8, 60)
 CRISPASR_RELEASE_URL = "https://github.com/CrispStrobe/CrispASR/releases/tag/v0.8.60"
 CRISPASR_DOWNLOAD_URL = "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.60"
 CRISPASR_PACKAGES = tuple(
@@ -37,33 +33,35 @@ CRISPASR_PACKAGES = tuple(
     for filename in (f"crispasr-windows-x86_64-{variant}",)
 )
 ASR_MODELS = {
-    name: Asset(f"{name}-q8_0.gguf",
-                f"https://huggingface.co/cstr/{repo}/resolve/main/{name}-q8_0.gguf?download=true")
-    for name, repo in (
-        ("cohere-transcribe-2", "cohere-transcribe-2.0-GGUF"),
-        ("cohere-transcribe-2-nano", "cohere-transcribe-2.0-nano-GGUF"),
-    )
+    "cohere-transcribe-2": model_asset(
+        "cohere-transcribe-2-q8_0.gguf", "cstr/cohere-transcribe-2.0-GGUF", "2.31 GB",
+        revision="22225efed010d41d55c7b6e188111088fab07be4",
+        sha256="4f9e7fa9b5af1f4f993d6984f2218ffa38502a8578dc821f99aecefbea561820",
+    ),
+    "cohere-transcribe-2-nano": model_asset(
+        "cohere-transcribe-2-nano-q8_0.gguf", "cstr/cohere-transcribe-2.0-nano-GGUF", "504 MB",
+        revision="e6ea048e799a67d0d41085ccb48d72f34a6aaecb",
+        sha256="190d17c4cc5eb57cea55d4b8dae41ec1c033c6f7e8a7bd1efcd526d0cc4e9037",
+    ),
+    HAAS_ASR_MODEL: model_asset(
+        "haas-ja-v1.5-q8_0.gguf", "cstr/Haas-ja-v1.5-GGUF", "656 MB",
+        revision="1b39a6ee9d942bb83f61fb3ef2b1a60cc0068005",
+        sha256="f28ef2fb29850a0b9994e7dbfecf180b45a44227f48b065db04d9a5669bb1c55",
+    ),
 }
-ASR_MODELS[HAAS_ASR_MODEL] = Asset(
-    "haas-ja-v1.5-q8_0.gguf",
-    "https://huggingface.co/cstr/Haas-ja-v1.5-GGUF/resolve/main/haas-ja-v1.5-q8_0.gguf?download=true",
-    "656 MB",
-    "f28ef2fb29850a0b9994e7dbfecf180b45a44227f48b065db04d9a5669bb1c55",
-)
 # The VAD is one fixed ensemble with two independently downloaded files.
 # Tuple order matches the native "silero-path+euphon-path" model specification.
 VAD_MODELS = {
     VAD_DEFAULT: (
-        Asset(
-            "ggml-silero-v6.3.0.bin",
-            "https://huggingface.co/cstr/silero-vad-GGUF/resolve/baa429e63d02402131ff3ed4369e9b40d4981627/ggml-silero-v6.3.0.bin?download=true",
-            "885 KB",
-            model_magic=(b"GGUF", b"ggml", b"lmgg"),
+        model_asset(
+            "ggml-silero-v6.3.0.bin", "cstr/silero-vad-GGUF", "885 KB",
+            revision="baa429e63d02402131ff3ed4369e9b40d4981627",
+            sha256="93ecafbf3a42360a17ae2149ed24745587ce599d981c386ea48ab6fabcffdbd1",
         ),
-        Asset(
-            "euphon-vad-r-q8_0.gguf",
-            "https://huggingface.co/tetiai/euphon-vad-r-GGUF/resolve/b5aae6f9348292cd5b737601e8eedbc9fb87d5cc/euphon-vad-r-q8_0.gguf?download=true",
-            "7.17 MB",
+        model_asset(
+            "euphon-vad-r-q8_0.gguf", "tetiai/euphon-vad-r-GGUF", "7.17 MB",
+            revision="b5aae6f9348292cd5b737601e8eedbc9fb87d5cc",
+            sha256="0564bab3fa4b7891fdbd4b91617d9aa85b924e0a0b1cd851e5077b1a20208a59",
         ),
     ),
 }

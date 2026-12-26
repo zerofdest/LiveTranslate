@@ -1,9 +1,7 @@
-use std::path::Path;
 use tauri::{
     webview::NewWindowResponse, AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, Window, Wry,
 };
-use tauri_plugin_dialog::DialogExt;
 
 fn builder<'a>(app: &'a AppHandle, label: &str) -> WebviewWindowBuilder<'a, Wry, AppHandle> {
     WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
@@ -98,44 +96,4 @@ pub fn hide(window: &Window) {
         let _ = window.emit_to("main", "native", "close-subtitle");
     }
     let _ = window.hide();
-}
-
-#[tauri::command]
-pub async fn export_text(
-    window: WebviewWindow,
-    filename: String,
-    text: String,
-) -> Result<bool, String> {
-    if window.label() != "main" {
-        return Err("Only the main window can export".into());
-    }
-    tauri::async_runtime::spawn_blocking(move || {
-        let name = Path::new(&filename)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .filter(|s| s.to_ascii_lowercase().ends_with(".txt") && !s.contains(':'))
-            .unwrap_or("LiveTranslate.txt");
-        let Some(file) = window
-            .dialog()
-            .file()
-            .add_filter("Text", &["txt"])
-            .set_file_name(name)
-            .set_parent(&window)
-            .blocking_save_file()
-        else {
-            return Ok(false);
-        };
-        let path = file.into_path().map_err(|e| e.to_string())?;
-        // Never modify the native dialog's selected path after its overwrite check.
-        if !path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("txt"))
-        {
-            return Err("Select a .txt file".to_string());
-        }
-        std::fs::write(path, text).map_err(|e| e.to_string())?;
-        Ok(true)
-    })
-    .await
-    .map_err(|e| e.to_string())?
 }

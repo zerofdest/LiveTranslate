@@ -1,6 +1,10 @@
 # Changelog
 
 ## 2026-12-26
+- OBS and the subtitle window show recognized text immediately and update each line with its translation or error. Periodic mode displays one sentence. The file export menu has been removed. Right-click still copies text.
+- If an OBS port change fails, the current URL stays live. Retry the saved port in Subtitle settings.
+- Switching audio sources keeps the ASR and VAD models loaded. If a named device disappears, capture pauses and audio settings open. Microphone-only capture now runs on sample counts. Resampling uses a filter based on SpeexDSP Q5.
+- ASR segments have an unbounded queue. Periodic punctuation prefixes wait for the next ASR trigger and are discarded if silence triggers a replay.
 - PyInstaller onedir builds now bundle Python and client dependencies. Start LiveTranslate.exe and keep the _internal and tools directories alongside it. Models and inference engines remain separate.
 
 ## 2026-12-23

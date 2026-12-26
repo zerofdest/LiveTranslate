@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+from decimal import Decimal
 
 from typing import TYPE_CHECKING
 
@@ -13,7 +14,7 @@ if TYPE_CHECKING:
 
 from livetranslate.translation.plamo.client import request_live_translation
 from livetranslate.translation.local.config import EXTRA_TARGET_SLOTS
-from livetranslate.translation.protocol import text_user_message
+from livetranslate.translation.protocol import text_user_message, usage_counts
 from livetranslate.translation.history import normalize_source
 from livetranslate.config.ipc import managed_request
 
@@ -65,6 +66,10 @@ def make_api_client(
 class APITranslationError(Exception):
     """Expected failure of an OpenAI-compatible HTTP request or response."""
 
+    def __init__(self, message, *, usage=None):
+        super().__init__(message)
+        self.usage = usage
+
 
 class APITranslationTimeout(APITranslationError):
     pass
@@ -75,9 +80,9 @@ class APITranslationConnectionError(APITranslationError):
 
 
 class APITranslationStatusError(APITranslationError):
-    def __init__(self, status_code, detail):
+    def __init__(self, status_code, detail, *, usage=None):
         self.status_code = status_code
-        super().__init__(f"HTTP {status_code}: {detail}")
+        super().__init__(f"HTTP {status_code}: {detail}", usage=usage)
 
 
 class APITranslationResponseError(APITranslationError):
@@ -96,6 +101,7 @@ def request_chat_completion(client, payload, timeout):
     except httpx.HTTPStatusError as exc:
         response = exc.response
         detail = response.reason_phrase
+        body = None
         try:
             body = response.json()
             error = body.get("error") if isinstance(body, dict) else None
@@ -107,7 +113,13 @@ def request_chat_completion(client, payload, timeout):
                 detail = body["message"]
         except ValueError:
             detail = response.text.strip() or detail
-        raise APITranslationStatusError(response.status_code, detail[:1200]) from exc
+        # Error details also reach public captions. Some providers echo the
+        # submitted credential in a rejection message.
+        token = exc.request.headers.get("Authorization", "").partition(" ")[2]
+        if token:
+            detail = detail.replace(token, "[redacted]")
+        usage = body.get("usage") if isinstance(body, dict) else None
+        raise APITranslationStatusError(response.status_code, detail[:1200], usage=usage) from exc
     except httpx.RequestError as exc:
         raise APITranslationConnectionError(f"Connection/request failed: {exc}") from exc
 
@@ -120,6 +132,7 @@ def request_chat_completion(client, payload, timeout):
 
 def parse_chat_completion(data):
     """Extract the text and usage shared by local and remote completions."""
+    usage = data.get("usage") if isinstance(data, dict) else None
     try:
         if not isinstance(data, dict):
             raise ValueError("expected a JSON object")
@@ -132,22 +145,9 @@ def parse_chat_completion(data):
         content = message.get("content")
         if content is not None and not isinstance(content, str):
             raise ValueError("invalid message.content")
-        usage = data.get("usage")
-        if usage is None:
-            usage = {}
-        if not isinstance(usage, dict):
-            raise ValueError("invalid usage")
-        counts = []
-        for key in ("prompt_tokens", "completion_tokens"):
-            value = usage.get(key)
-            if value is None:
-                value = 0
-            if type(value) is not int or value < 0:
-                raise ValueError(f"invalid usage.{key}")
-            counts.append(value)
     except (ValueError, UnicodeError) as exc:
-        raise APITranslationResponseError(f"Invalid API response: {exc}") from exc
-    return (content or "").strip(), *counts
+        raise APITranslationResponseError(f"Invalid API response: {exc}", usage=usage) from exc
+    return (content or "").strip(), *usage_counts(usage)
 
 
 def translation_extra_body(extra_body):
@@ -156,9 +156,11 @@ def translation_extra_body(extra_body):
             if k not in ("messages", "stream", "stream_options")}
 
 
-class RepetitionError(Exception):
-    """Raised when model output contains repetition loops."""
-    pass
+def _per_token(price):
+    """Convert a model's price per million once, before opening a client."""
+    if type(price) not in (int, float) or not 0 <= price < float("inf"):
+        raise ValueError("Token prices must be finite, non-negative numbers")
+    return Decimal(str(price)) / 1_000_000
 
 
 class ThinkingBudgetError(Exception):
@@ -274,7 +276,11 @@ class Translator:
         thinking_style=DIRECT_TRANSLATOR_THINKING_STYLE,
         prompt_profile=OPENAI_PROFILE,
         shared_source_history=False,
+        input_price=API_MODEL_DEFAULTS["input_price"],
+        output_price=API_MODEL_DEFAULTS["output_price"],
     ):
+        self._input_rate = _per_token(input_price)
+        self._output_rate = _per_token(output_price)
         self._client = (None if prompt_profile in (PLAMO_PROFILE, HYMT_PROFILE) else
                         make_api_client(api_base, api_key, proxy, timeout=timeout))
         self._owns_client = True
@@ -310,8 +316,7 @@ class Translator:
         self._context_turns = API_MODEL_DEFAULTS["context_turns"]
         self._shared_source_history = shared_source_history or prompt_profile in (PLAMO_PROFILE, HYMT_PROFILE)
         self._history = []  # API models only; local gateways own shared in-memory history
-        self._last_prompt_tokens = 0
-        self._last_completion_tokens = 0
+        self._last_usage = (0, 0)
         self._last_plamo_warnings = ()
 
     @property
@@ -321,8 +326,13 @@ class Translator:
 
     @property
     def last_usage(self):
-        """(prompt_tokens, completion_tokens) from last translate call."""
-        return self._last_prompt_tokens, self._last_completion_tokens
+        """Reported (prompt, completion) tokens for the last call, even on error."""
+        return self._last_usage
+
+    @property
+    def last_cost(self):
+        prompt, completion = self._last_usage
+        return prompt * self._input_rate + completion * self._output_rate
 
     def set_target_language(self, target_language: str):
         self._target_language = target_language
@@ -401,8 +411,9 @@ class Translator:
         t._shared_source_history = self._shared_source_history
         t._context_turns = self._context_turns if self.uses_shared_source_history else 0
         t._history = []
-        t._last_prompt_tokens = 0
-        t._last_completion_tokens = 0
+        t._input_rate = self._input_rate
+        t._output_rate = self._output_rate
+        t._last_usage = (0, 0)
         t._last_plamo_warnings = ()
         return t
 
@@ -490,23 +501,32 @@ class Translator:
 
     def translate(self, text: str, source_language: str = "en", *, remember=True):
         """Return one complete translation for one ASR segment."""
+        self._last_usage = (0, 0)
         self._last_plamo_warnings = ()
-        if self.uses_local_gateway:
-            if not self._api_base:
-                raise RuntimeError("Start LiveTranslate through its launcher to use the local translation gateway")
-            response = request_live_translation(
-                self._api_base, text, self._timeout, extra_slot=self._extra_target_slot)
-            result, self._last_prompt_tokens, self._last_completion_tokens = parse_chat_completion(response)
-            warnings = response.get("warnings", [])
-            if isinstance(warnings, list):
-                self._last_plamo_warnings = tuple(w for w in warnings if isinstance(w, str) and w)
-            if not self.uses_plamo_gateway:
-                self._warn_if_thinking_burned(result)
-        else:
-            system_prompt = self._build_system_prompt(source_language)
-            result = self._translate_sync(system_prompt, text, source_language)
-        if self._check_repetition(result):
-            raise RepetitionError(result)
+        try:
+            if self.uses_local_gateway:
+                if not self._api_base:
+                    raise RuntimeError("Start LiveTranslate through its launcher to use the local translation gateway")
+                response = request_live_translation(
+                    self._api_base, text, self._timeout, extra_slot=self._extra_target_slot)
+                result, prompt, completion = parse_chat_completion(response)
+                warnings = response.get("warnings", [])
+                if isinstance(warnings, list):
+                    self._last_plamo_warnings = tuple(w for w in warnings if isinstance(w, str) and w)
+            else:
+                system_prompt = self._build_system_prompt(source_language)
+                result, prompt, completion = self._translate_sync(system_prompt, text, source_language)
+        except Exception as exc:
+            # A failed gateway retry can still report usage from earlier attempts.
+            self._last_usage = usage_counts(getattr(exc, "usage", None))
+            raise
+        # Save usage before validating the generated text. Malformed structured
+        # output and empty reasoning completions may still be billable.
+        self._last_usage = (prompt, completion)
+        if self._json_response and not self.uses_local_gateway:
+            result = self._extract_json_translation(result)
+        if not self.uses_plamo_gateway:
+            self._warn_if_thinking_burned(result)
         if remember and result and not self.uses_local_gateway:
             self.remember_source(text)
         return result
@@ -525,10 +545,11 @@ class Translator:
 
     def _warn_if_thinking_burned(self, result: str):
         """Diagnose empty completions caused by an unclosed thinking mode."""
-        if result or self._last_completion_tokens <= 0:
+        completion = self._last_usage[1]
+        if result or completion <= 0:
             return
         log.warning(
-            f"Empty translation but {self._last_completion_tokens} completion "
+            f"Empty translation but {completion} completion "
             "tokens were used - the model likely spent the whole max_tokens "
             "budget on reasoning; pick the correct thinking style for this "
             f"provider in the model edit dialog (current: {self._thinking_style})"
@@ -537,24 +558,6 @@ class Translator:
             f"empty completion, check thinking_style ({self._thinking_style})"
         )
 
-    @staticmethod
-    def _check_repetition(text: str) -> bool:
-        """Detect repetition loops in model output."""
-        if not text or len(text) < 40:
-            return False
-        for plen in range(8, len(text) // 2 + 1):
-            if text[plen:plen * 2] == text[:plen]:
-                return True
-        return False
-
     def _translate_sync(self, system_prompt, text, source_language=DEFAULT_SOURCE_LANGUAGE):
         kwargs = self._build_request_kwargs(system_prompt, text, source_language=source_language)
-        self._last_prompt_tokens = 0
-        self._last_completion_tokens = 0
-        result, self._last_prompt_tokens, self._last_completion_tokens = request_chat_completion(
-            self._client, kwargs, self._timeout
-        )
-        if self._json_response:
-            result = self._extract_json_translation(result)
-        self._warn_if_thinking_burned(result)
-        return result
+        return request_chat_completion(self._client, kwargs, self._timeout)

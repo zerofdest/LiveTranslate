@@ -1,14 +1,12 @@
 """First-run protocol. No ASR/translation worker is launched before commit."""
 from copy import deepcopy
 
-from livetranslate.asr.local_settings import CRISPASR_EXECUTABLE
 from livetranslate.config.defaults import STARTUP_CONFIG
 from livetranslate.config.first_run import build_plan, detect_hardware
 from livetranslate.config.service import SettingsService
-from livetranslate.desktop import editor
 from livetranslate.i18n import t
 from livetranslate.launch_entry import RESTART_EXIT_CODE
-from livetranslate.paths import CRISPASR_DIR, SETTINGS_FILE, initialize_layout
+from livetranslate.paths import SETTINGS_FILE, initialize_layout
 
 
 class Setup:
@@ -35,16 +33,7 @@ class Setup:
             if self.hardware is None:
                 raise ValueError("Detect hardware first")
             plan = build_plan(self.hardware, params.get("cuda"))
-            ready, message = editor._probe("crispasr", CRISPASR_DIR)
-            if not ready:
-                raise ValueError(
-                    f"Quick setup requires a current CrispASR build with silero+euphon support "
-                    f"in {CRISPASR_DIR}. {message}"
-                )
-            # The stable archives predate the ensemble. Keep the compatible
-            # runtime already installed and fetch only the five remaining files.
-            targets = [(target.asset, target.directory) for target in plan.targets
-                       if target.asset.runtime_executable != CRISPASR_EXECUTABLE]
+            targets = [(target.asset, target.directory) for target in plan.targets]
             if not downloads.install(targets):
                 return {"restart": False, "cancelled": True}
             changes, baseline = plan.settings_patch(), None
@@ -54,10 +43,12 @@ class Setup:
             raise ValueError("Settings already exist")
         result = self.service.commit_changes(changes, baseline=baseline, origin="setup", force_write=True,
                                              force_glossary=method == "commit")
+        if result.glossary_error:
+            return {"restart": False, "glossaryError": result.glossary_error}
         if not result:
-            raise ValueError(t("settings_save_failed"))
+            raise ValueError(result.error or t("settings_save_failed"))
         self.saved = True
-        return {"restart": True, "warning": result.glossary_error, "settings": self.settings()}
+        return {"restart": True, "warning": None, "settings": self.settings()}
 
     def close(self):
         return RESTART_EXIT_CODE if self.saved else 0

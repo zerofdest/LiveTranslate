@@ -20,11 +20,11 @@ from livetranslate.translation.plamo.prompt import (
 )
 from livetranslate.translation.glossary import EMPTY_INDEX, get_glossary_index
 from livetranslate.translation.history import SourceHistoryStore
-from livetranslate.translation.plamo.client import _request
+from livetranslate.translation.plamo.client import RETRY_FORMAT, RETRY_HEADER, _request
 from livetranslate.translation.hymt.diagnostics import write_console
 from livetranslate.translation.protocol import (
     CHAT_COMPLETIONS_PATH, EXTRA_TARGET_HEADER, FLUSHER_API_KEY,
-    LIVE_TRANSLATE_CLIENT, LIVE_TRANSLATE_HEADER, MODELS_PATH,
+    LIVE_TRANSLATE_CLIENT, LIVE_TRANSLATE_HEADER, MODELS_PATH, PLAMO_EMPTY_AFTER_RETRY, usage_counts,
 )
 
 
@@ -71,6 +71,7 @@ def decode_chat_request(body, *, flusher):
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
     max_source_chars = 5000
+    _retry_stream = False
 
     def log_message(self, format, *args):
         # The HTTP server lives in the supervisor, but its access/error log
@@ -107,17 +108,41 @@ class Handler(BaseHTTPRequestHandler):
          "X-Stainless-Timeout, X-Stainless-Helper-Method"),
     )
 
+    def _retry_started(self, usage):
+        # HTTP/1.0 close-delimited response, negotiated by the managed client.
+        # Do not send headers until a real retry, so a slow first attempt has
+        # exactly the same timeout as a normal non-retried request.
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Connection", "close")
+        self.send_header("Content-Type", RETRY_FORMAT)
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self._retry_stream = True
+        self._send_record({"event": "retry", "usage": usage})
+
+    def _send_record(self, payload):
+        self.wfile.write(json.dumps(payload, ensure_ascii=False).encode("utf-8") + b"\n")
+        self.wfile.flush()
+
     def send_json(self, status, payload):
+        if self._retry_stream:
+            # The transport status was sent with the progress notification.
+            self._send_record({"status": status, "body": payload})
+            return
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_body(status, "application/json; charset=utf-8", data)
 
-    def send_api_error(self, status, message, *, param=None):
-        self.send_json(status, {"error": {
+    def send_api_error(self, status, message, *, param=None, usage=None):
+        payload = {"error": {
             "message": message,
             "type": "invalid_request_error" if status < 500 else "server_error",
             "param": param,
             "code": None,
-        }})
+        }}
+        if usage:
+            payload["usage"] = usage
+        self.send_json(status, payload)
 
     def do_OPTIONS(self) -> None:
         if urlsplit(self.path).path not in (CHAT_COMPLETIONS_PATH, MODELS_PATH):
@@ -187,15 +212,19 @@ class Handler(BaseHTTPRequestHandler):
         flusher = self.is_flusher_request()
         live_request = not flusher and self.headers.get(LIVE_TRANSLATE_HEADER) == LIVE_TRANSLATE_CLIENT
         extra_slot = self.headers.get(EXTRA_TARGET_HEADER) if live_request else None
+        options = {}
+        if (live_request and self.headers.get(RETRY_HEADER) == RETRY_FORMAT
+                and fields.get("stream") is not True and isinstance(self.server.service, PlamoService)):
+            options["on_retry"] = self._retry_started
         try:
             translated, usage, warnings, source_lang, finish_reason = self.server.service.translate(
-                text, include_history=live_request, extra_slot=extra_slot)
+                text, include_history=live_request, extra_slot=extra_slot, **options)
         except UnknownExtraTarget as exc:
             self.send_api_error(404, str(exc))
             return
         except Exception as exc:
             self.log_message("Translation failed: %s", exc)
-            self.send_api_error(502, str(exc))
+            self.send_api_error(502, str(exc), usage=getattr(exc, "usage", None) if live_request else None)
             return
 
         if flusher:
@@ -274,7 +303,7 @@ class PlamoService:
             return EMPTY_INDEX
         return get_glossary_index(self.glossary_output, settings.glossary_revision)
 
-    def translate(self, text, *, include_history=False, extra_slot=None):
+    def translate(self, text, *, include_history=False, extra_slot=None, on_retry=None):
         # Capture once: retries and prompt construction use one committed revision.
         settings = self._settings.get()
         source_lang = normalize_language_code(settings.source_lang)
@@ -287,8 +316,18 @@ class PlamoService:
             text, target_lang, source_lang=source_lang, prompt=settings.prompt,
             source_history=history, glossary=glossary,
         )
-        timeout = settings.timeout
         usage = {"prompt_tokens": 0, "completion_tokens": 0}
+        try:
+            return self._complete(pfml, settings.timeout, text, source_lang, usage, on_retry)
+        except Exception as exc:
+            # Preserve completed attempts and any usage in a backend error.
+            prompt, completion = usage_counts(getattr(exc, "usage", None))
+            usage["prompt_tokens"] += prompt
+            usage["completion_tokens"] += completion
+            exc.usage = usage
+            raise
+
+    def _complete(self, pfml, timeout, text, source_lang, usage, on_retry):
         request_label = f"[PLaMo #{next(self._request_ids)}]"
         attempt_counts = []
         warnings = []
@@ -308,18 +347,17 @@ class PlamoService:
             )
             result = _request(LOCAL_HOST, self.backend_port, "/v1/completions",
                               body, "application/json", timeout)
-            reported = result.get("usage") or {}
-            prompt_tokens = reported.get("prompt_tokens")
-            completion_tokens = reported.get("completion_tokens")
-            total_tokens = reported.get("total_tokens")
-            if total_tokens is None and prompt_tokens is not None and completion_tokens is not None:
-                total_tokens = prompt_tokens + completion_tokens
+            reported = result.get("usage")
+            prompt_tokens, completion_tokens = usage_counts(reported, missing=None)
+            usage["prompt_tokens"] += prompt_tokens or 0
+            usage["completion_tokens"] += completion_tokens or 0
+            total_tokens = reported.get("total_tokens") if isinstance(reported, dict) else None
+            if type(total_tokens) is not int or total_tokens < 0:
+                total_tokens = (prompt_tokens + completion_tokens
+                                if prompt_tokens is not None and completion_tokens is not None else None)
             counts = (prompt_tokens, completion_tokens, total_tokens)
             attempt_counts.append(counts)
             self._console_token_usage(attempt_label, counts)
-            # Preserve the existing response usage schema and aggregation.
-            for key in usage:
-                usage[key] += reported.get(key) or 0
             choice = result["choices"][0]
             finish_reason = choice.get("finish_reason")
             if finish_reason not in ("stop", "length"):
@@ -329,16 +367,19 @@ class PlamoService:
                 if warning not in warnings:
                     warnings.append(warning)
                 self._console(f"{attempt_label} WARNING: {warning}")
-            translated = sanitize(choice["text"]).strip()
+            output = choice["text"]
+            translated = sanitize(output).strip() if output is not None else ""
             if translated:
                 break
+            if attempt == 0 and on_retry is not None:
+                on_retry(dict(usage))
             self._console(f"{attempt_label} WARNING: Empty PLaMo translation")
         if len(attempt_counts) > 1:
             totals = tuple(sum(values) if all(value is not None for value in values) else None
                            for values in zip(*attempt_counts))
             self._console_token_usage(f"{request_label} request totals", totals)
         if not translated:
-            warning = "PLaMo: empty translation after retry"
+            warning = PLAMO_EMPTY_AFTER_RETRY
             warnings.append(warning)
             self._console(f"{request_label} WARNING: {warning}")
         return translated or text, usage, warnings, source_lang, finish_reason
