@@ -146,7 +146,7 @@ def _run_app(managed, resources, publish_startup_trace):
     effective = startup_values(saved)
     mark("GUI settings normalized")
 
-    # Start the native session before importing Qt, the UI or the pipeline.
+    # Start the native session before importing the UI or the pipeline.
     # The controller will adopt this session before feeding any PCM.
     preloaded = None
     try:
@@ -167,11 +167,8 @@ def _run_app(managed, resources, publish_startup_trace):
     translation_readiness = TranslationReadiness(required=managed and effective.get("translation_backend") == LOCAL_BACKEND)
     resources.callback(translation_readiness.close)
 
-    os.environ["QT_LOGGING_RULES"] = (
-        "qt.text.font.db=false;qt.qpa.fonts.warning=false"
-    )
     gui_step("GUI imports started")
-    from livetranslate.gui import run_gui
+    from livetranslate.desktop.host import run_gui
     gui_step("GUI imports completed")
     sys.exit(run_gui(
         config, saved, managed, preloaded, translation_readiness, publish_startup_trace,

@@ -1,0 +1,58 @@
+<script setup>
+import { ref } from 'vue'
+import { AudioLines, ArrowRight, SlidersHorizontal, Cpu, LoaderCircle } from 'lucide-vue-next'
+import { rpc, quit, notify, t, transfer, apply, ask } from './bridge.js'
+const emit=defineEmits(['custom'])
+const detecting=ref(false)
+const gpu=ref(null)
+const cuda=ref('12.4')
+async function detect() {
+  detecting.value=true
+  try {
+    const hw=await rpc('detect')
+    if (hw.unsupported) {
+      await ask(t('setup_cuda_unsupported',{version:hw.cuda}),[[true,t('local_close')]])
+      return quit()
+    }
+    gpu.value=hw
+  } catch(e) {
+    notify(t('setup_detect_failed',{error:e.message}))
+    emit('custom')
+  } finally { detecting.value=false }
+}
+async function install() {
+  try { await apply(await transfer('install',{cuda:cuda.value})) }
+  catch(e) { notify(t('local_download_failed',{error:e.message})) }
+}
+</script>
+<template>
+<main class="start">
+  <section>
+    <header><AudioLines :size="23"/>LiveTranslate</header>
+    <h1>{{ gpu ? t('setup_quick') : t('setup_title') }}</h1>
+    <template v-if="!gpu">
+      <p>{{ detecting ? t('setup_detect_gpu') : t('setup_mode_hint') }}</p>
+      <div class="routes">
+        <button :disabled="detecting" @click="detect" class="primary"><Cpu v-if="!detecting"/><LoaderCircle v-else/>{{ t('setup_quick') }} <ArrowRight/></button>
+        <button :disabled="detecting" @click="$emit('custom')"><SlidersHorizontal/>{{ t('setup_custom') }} <ArrowRight/></button>
+      </div>
+    </template>
+    <template v-else>
+      <p>{{ t(gpu.cuda?'setup_download_start':'setup_vulkan_download_start',{...gpu,version:gpu.cuda}) }}</p>
+      <p v-if="gpu.choice">{{ t('setup_cuda_choice',{version:gpu.cuda}) }}</p>
+      <select v-if="gpu.choice" v-model="cuda"><option>12.4</option><option>13.5</option></select>
+      <div class="actions"><button @click="gpu=null">{{ t('local_cancel') }}</button><button class="primary" @click="install"><ArrowRight :size="17"/>{{ t('local_download') }}</button></div>
+    </template>
+  </section>
+</main>
+</template>
+<style scoped>
+.start { height:100%; display:grid; place-items:center; background:radial-gradient(ellipse at top right,#12363260,transparent 58%),var(--bg); padding:35px; overflow:auto }
+section { width:min(590px,100%); display:grid; gap:21px }
+header { display:flex; gap:9px; align-items:center; font-weight:600; color:var(--accent); font-size:16px }
+h1 { font-size:35px; font-weight:600; letter-spacing:-.035em; line-height:1.1 }
+p { color:var(--muted); font-size:15px; line-height:1.7 }
+.routes { display:grid; grid-template-columns:1fr 1fr; gap:18px; margin-top:10px }
+.routes button { padding:21px; font-size:16px; gap:12px; border-radius:10px }
+.routes button :last-child { margin-left:auto; width:18px }
+</style>

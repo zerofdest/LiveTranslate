@@ -1,4 +1,4 @@
-"""Startup diagnostics with no Qt or native DLLs."""
+"""Startup diagnostics without native DLLs."""
 import contextlib
 import json
 import tempfile
@@ -21,7 +21,7 @@ class StartupCriticalPathTests(unittest.TestCase):
         code = """
 import sys
 from livetranslate import app
-assert not {"numpy", "PyQt6", "livetranslate.gui", "livetranslate.launcher"} & sys.modules.keys()
+assert not {"numpy", "livetranslate.desktop.host", "livetranslate.launcher"} & sys.modules.keys()
 from livetranslate.translation.translator import Translator, PLAMO_PROFILE, HYMT_PROFILE
 for profile in (PLAMO_PROFILE, HYMT_PROFILE):
     translator = Translator("http://127.0.0.1/v1/chat/completions", "none", "test", prompt_profile=profile)

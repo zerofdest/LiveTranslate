@@ -1,0 +1,65 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { bounded, clone, imagePath, maxInterval, modelRecord, parseExtra } from '../src/settings/fields.js'
+
+test('periodic intervals use whole VAD frames up to half Max speech', () => {
+  assert.equal(maxInterval(.064), 32)
+  assert.equal(maxInterval(.576), 288)
+  assert.equal(maxInterval(10), 4992)
+  assert.equal(maxInterval(4.096), 2048)
+  assert.equal(bounded(2049, 32, maxInterval(5), 32), 2048)
+  assert.equal(bounded(10000, 32, maxInterval(1), 32), 480)
+  assert.equal(bounded(0, 32, maxInterval(1), 32), 32)
+  for (let ms = 64; ms <= 60000; ms += 32) {
+    assert.equal(maxInterval(ms / 1000), Math.floor(ms / 64) * 32)
+  }
+})
+
+test('numeric widgets keep negative llama flags and native precision', () => {
+  assert.equal(bounded(-10, -2, 100), -2)
+  assert.equal(bounded(1.67, -2, 100), 2)
+  assert.equal(bounded(.035, .032, 3600, .001), .035)
+  assert.equal(bounded(.0001, .032, 3600, .001), .032)
+  assert.equal(bounded(.87006, 0, 1, .01), .87)
+})
+
+test('draft isolation extends to subtitle lines, prompt profiles and API overrides', () => {
+  const stored = { subtitle_mode: { lines: [{ color:'#FFFFFF' }] },
+    translation_prompts: { plamo3:'' }, models: [{ overrides:{ seed:123 } }] }
+  const draft = clone(stored)
+  draft.subtitle_mode.lines[0].color = '#ABABAB'
+  draft.translation_prompts.plamo3 = 'context'
+  draft.models[0].overrides.seed = 0
+  assert.equal(stored.subtitle_mode.lines[0].color, '#FFFFFF')
+  assert.equal(stored.translation_prompts.plamo3, '')
+  assert.equal(stored.models[0].overrides.seed, 123)
+})
+
+test('provider extra body cannot replace the message or streaming protocol', () => {
+  assert.equal(parseExtra('  '), null)
+  assert.deepEqual(parseExtra('{"thinking":{"type":"disabled"}}'), { thinking: {type:'disabled'} })
+  for (const json of ['null','[]','{','1','true','"foo"','{"messages":[]}', '{"stream":false}', '{"stream_options":null}']) {
+    assert.throws(() => parseExtra(json), Error)
+  }
+})
+
+test('API profile tracks explicit zero values and removes stale optional fields', () => {
+  const profile = { name:' Foo ', model:' bar ', api_base:' https://example.org/v1 ', api_key:'',
+    extra_body: { old:true }, thinking_style:'auto', context_turns:0,
+    json_response:false, overrides:{temperature:0,seed:0}, input_price:0, output_price:5 }
+  const saved = modelRecord(profile,'custom',' http://127.0.0.1:7890 ', null)
+  assert.deepEqual(saved,{ name:'Foo', model:'bar', api_base:'https://example.org/v1', api_key:'',
+    context_turns:0, proxy:'http://127.0.0.1:7890', overrides:{temperature:0,seed:0}, output_price:5 })
+  assert.equal(modelRecord(profile,'system','',null).proxy, 'system')
+  assert.equal(modelRecord(profile,'custom',' ',null).proxy, 'none')
+  assert.deepEqual(profile.extra_body, {old:true})
+})
+
+test('subtitle images inside the install folder remain portable', () => {
+  const root = 'D:\\LiveTranslate'
+  assert.equal(imagePath('d:\\livetranslate\\data\\字幕.png', root), 'data/字幕.png')
+  assert.equal(imagePath('D:/LiveTranslate/demo.jpg', root), 'demo.jpg')
+  for (const file of ['C:/backgrounds/pic.png', 'D:/LiveTranslate-backup/demo.png']) {
+    assert.equal(imagePath(file, root), file)
+  }
+})

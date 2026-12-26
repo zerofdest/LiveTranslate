@@ -1,5 +1,8 @@
 # Changelog
 
+## 2026-12-26
+- PyInstaller onedir builds now bundle Python and client dependencies. Start LiveTranslate.exe and keep the _internal and tools directories alongside it. Models and inference engines remain separate.
+
 ## 2026-12-23
 - Removed automatic transcript persistence, ASR input WAV/log saving, and the Transcripts settings tab. Existing files and manual overlay export are unchanged.
 

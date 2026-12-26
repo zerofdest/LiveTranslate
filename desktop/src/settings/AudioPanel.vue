@@ -1,0 +1,102 @@
+<script setup>
+import { computed, inject, watch } from 'vue'
+import { RefreshCw } from 'lucide-vue-next'
+import AssetPath from './AssetPath.vue'
+import NumberInput from './NumberInput.vue'
+import { maxInterval } from './fields.js'
+
+const { t, draft, meta, devices, refreshDevices, scanning } = inject('editor')
+const asr = draft.crispasr_local
+const mode = computed(() => asr.periodic_asr ? asr.periodic_asr_parameters : asr)
+const limit = computed(() => maxInterval(asr.periodic_asr_parameters.max_speech))
+watch(limit, max => {
+  const periodic = asr.periodic_asr_parameters
+  periodic.periodic_interval_ms = Math.min(periodic.periodic_interval_ms, max)
+}, { flush: 'sync' })
+function withSaved(list, saved, special) {
+  return saved && saved !== special && !list.includes(saved) ? [saved, ...list] : list
+}
+</script>
+
+<template>
+  <section class="group">
+    <h3>{{ t('group_asr_input') }}
+      <button class="ghost" :disabled="scanning" :title="t('label_audio')" :aria-label="t('label_audio')" @click="refreshDevices">
+        <RefreshCw :size="15" :class="{spinning:scanning}" />
+      </button>
+    </h3>
+    <div class="fields">
+      <label>{{ t('label_audio') }}
+        <select v-model="draft.audio_device">
+          <option :value="null">{{ t('system_default') }}</option>
+          <option value="__disabled__">{{ t('audio_disabled') }}</option>
+          <option v-for="device in withSaved(devices.outputs, draft.audio_device, '__disabled__')" :key="device">{{ device }}</option>
+        </select>
+      </label>
+      <label>{{ t('label_mic') }}
+        <select v-model="draft.mic_device">
+          <option :value="null">{{ t('mic_disabled') }}</option>
+          <option value="__default__">{{ t('system_default') }}</option>
+          <option v-for="device in withSaved(devices.inputs, draft.mic_device, '__default__')" :key="device">{{ device }}</option>
+        </select>
+      </label>
+      <label>{{ t('label_ui_lang') }}
+        <select v-model="draft.ui_lang">
+          <option v-for="[code, name] in meta.uiLanguages" :key="code" :value="code">{{ name }}</option>
+        </select>
+      </label>
+      <label>{{ t('label_ui_font') }}<input list="font-families" v-model.trim="draft.ui_font_family"></label>
+    </div>
+    <h4>{{ t('label_asr_language_models') }}</h4>
+    <div class="fields">
+      <label v-for="(models, group) in meta.languageModels" :key="group">{{ t('asr_language_model_' + group) }}
+        <select v-model="draft.asr_language_models[group]">
+          <option v-for="model in models" :key="model">{{ model }}</option>
+        </select>
+      </label>
+    </div>
+  </section>
+
+  <section class="group">
+    <h3>{{ t('group_crispasr_local') }}</h3>
+    <div class="fields">
+      <AssetPath group="crispasr" :label="t('crispasr_path')" />
+      <label>{{ t('crispasr_asr_model') }}
+        <select v-model="asr.asr_model">
+          <option v-for="model in meta.asrModels" :key="model">{{ model }}</option>
+        </select>
+      </label>
+      <label>{{ t('crispasr_vad_model') }}
+        <select v-model="asr.vad_model">
+          <option v-for="model in meta.vadModels" :key="model">{{ model }}</option>
+        </select>
+      </label>
+      <AssetPath group="asr" :label="t('local_model_path')" />
+      <AssetPath group="vad" :label="t('crispasr_vad_model_path')" />
+    </div>
+  </section>
+
+  <section class="group">
+    <h3>{{ t('crispasr_shared_parameters') }}</h3>
+    <div class="fields">
+      <label class="check wide"><input type="checkbox" v-model="asr.periodic_asr">{{ t('crispasr_periodic_asr') }}</label>
+      <label>{{ t('crispasr_max_speech') }}
+        <NumberInput v-model="mode.max_speech" :min="asr.periodic_asr ? .064 : .032" :max="3600" :step=".001" unit="s" />
+      </label>
+      <label v-if="asr.periodic_asr">{{ t('crispasr_periodic_interval') }}
+        <NumberInput v-model="mode.periodic_interval_ms" :min="32" :max="limit" :step="32" unit="ms" />
+        <small class="muted">32 – {{ limit }} ms · Δ 32 ms</small>
+      </label>
+      <label>--vad-min-silence-duration-ms<NumberInput v-model="mode.vad_min_silence_duration_ms" unit="ms" /></label>
+      <label>--vad-min-speech-duration-ms<NumberInput v-model="asr.vad_min_speech_duration_ms" unit="ms" /></label>
+      <label>--vad-threshold<NumberInput v-model="asr.vad_threshold" :max="1" :step=".01"/></label>
+      <label>--neg_threshold<NumberInput v-model="asr.neg_threshold" :max="1" :step=".01"/></label>
+      <div v-if="asr.neg_threshold > asr.vad_threshold" class="wide" role="alert">{{ t('crispasr_invalid_thresholds') }}</div>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.spinning { animation: checking 1s infinite linear; }
+@keyframes checking { to { transform: rotate(360deg); } }
+</style>

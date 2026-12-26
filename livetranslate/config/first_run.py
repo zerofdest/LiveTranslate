@@ -1,4 +1,4 @@
-"""Hardware detection and deterministic quick-setup plan (no Qt or native models)."""
+"""Hardware detection and deterministic quick-setup plan."""
 
 from dataclasses import dataclass
 from pathlib import Path

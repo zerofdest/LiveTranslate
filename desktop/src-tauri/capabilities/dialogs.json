@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "dialogs",
+  "description": "Native file pickers for models, glossary and background images",
+  "windows": ["main", "settings"],
+  "permissions": ["dialog:allow-open", "dialog:allow-message"]
+}

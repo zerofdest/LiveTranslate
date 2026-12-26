@@ -657,7 +657,7 @@ def test_hot_settings_keep_model_and_source_change_restarts_session():
     app._asr_generation = 7
     app._audio = Mock(source_revision=1)
     app._crispasr_audio_revision = 1
-    app._overlay = app._panel = None
+    app._overlay = None
     app._accept_asr_results = True
     app._start_crispasr_session = Mock()
     app._asr_queue = queue.Queue()
@@ -690,7 +690,7 @@ def test_preloaded_session_is_adopted_without_reloading(worker):
     app._asr = None
     app._asr_generation = 0
     app._audio = Mock(source_revision=2)
-    app._overlay = app._panel = None
+    app._overlay = None
     app._start_crispasr_session = Mock()
     app.adopt_preloaded(engine)
     with patch.object(ASRSettings, "from_settings", return_value=cfg):

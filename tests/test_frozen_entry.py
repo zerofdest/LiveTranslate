@@ -1,0 +1,82 @@
+"""Exercise onedir process roles and a relocated, writable application root."""
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import sys
+from unittest.mock import Mock
+
+import pytest
+
+from livetranslate import launch_entry, launcher, paths
+
+
+@pytest.fixture
+def frozen(monkeypatch, tmp_path):
+    root = tmp_path / "字幕 Portable"
+    root.mkdir()
+    exe = str(root / "LiveTranslate.exe")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", exe)
+    monkeypatch.chdir(tmp_path)
+    return exe
+
+
+def test_bundle_data_is_separate_from_resources(frozen):
+    root = Path(frozen).parent
+    package = root / "_internal" / "livetranslate"
+    package.mkdir(parents=True)
+    shutil.copyfile(paths.__file__, package / "paths.py")
+    shutil.copytree(paths.RESOURCE_DIR, package / "resources")
+    layout = runpy.run_path(str(package / "paths.py"))
+    layout["initialize_layout"]()
+    assert layout["SETTINGS_FILE"] == root / "data" / "user_settings.json"
+    assert layout["LOG_DIR"].is_dir() and layout["LOG_DIR"].parent == root / "data"
+    assert layout["MODEL_DIR"] == root / "models" and layout["MODEL_DIR"].is_dir()
+    assert layout["CRISPASR_DIR"] == root / "CrispASR"
+    assert layout["LLAMA_DIR"] == root / "llama.cpp"
+    assert layout["resolve_user_path"]("tools") == root / "tools"
+    assert (layout["LOCALE_DIR"] / "zh_TW.yaml").is_file()
+    assert (layout["CHANGELOG_DIR"] / "zh_TW.md").is_file()
+    assert not (root / "_internal" / "data").exists()
+
+
+def test_frozen_setup_and_gui_dispatch_preserve_exit_codes(frozen, monkeypatch):
+    from livetranslate import app, first_run
+
+    monkeypatch.setattr(first_run, "main", lambda: launch_entry.RESTART_EXIT_CODE)
+    monkeypatch.setattr(sys, "argv", launch_entry._python_module_command("livetranslate.first_run"))
+    assert sys.argv == [frozen, "--first-run"]
+    assert launch_entry.main() == launch_entry.RESTART_EXIT_CODE
+
+    monkeypatch.setattr(app, "main", lambda: sys.exit(launch_entry.RESTART_EXIT_CODE))
+    monkeypatch.setattr(sys, "argv", launch_entry._python_module_command("livetranslate.app"))
+    assert sys.argv == [frozen, "--app"]
+    with pytest.raises(SystemExit) as result:
+        launch_entry.main()
+    assert result.value.code == launch_entry.RESTART_EXIT_CODE
+
+
+@pytest.mark.parametrize(("mode", "handler"), [
+    ("--asr-log-tab", "_run_asr_log_tab"),
+    ("--server-tab", "_run_server_tab"),
+])
+def test_terminal_reuses_frozen_executable(frozen, monkeypatch, mode, handler):
+    from livetranslate import terminal_tabs
+
+    args = launcher._terminal_tab("wt.exe", "test", "diagnostics", mode, "1234", "secret")
+    command = args[args.index("--suppressApplicationTitle") + 1:]
+    assert command == [frozen, mode, "1234", "secret"]
+    monkeypatch.setattr(sys, "argv", command)
+    receive = Mock(return_value=0)
+    monkeypatch.setattr(terminal_tabs, handler, receive)
+    assert launch_entry.main() == 0
+    receive.assert_called_once_with(1234, "secret")
+
+
+def test_restart_reuses_frozen_executable(frozen, monkeypatch):
+    spawn = Mock()
+    monkeypatch.setattr(subprocess, "Popen", spawn)
+    launch_entry.restart_after_exit()
+    assert spawn.call_args.args[0] == [frozen, "--wait-for", str(os.getpid())]

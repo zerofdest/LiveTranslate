@@ -20,6 +20,11 @@ if errorlevel 1 (
     exit /b 1
 )
 
+if not exist "tools\livetranslate-ui.exe" (
+    echo [ERROR] Missing desktop executable. Run build_ui.bat first.
+    pause
+    exit /b 1
+)
 echo Starting LiveTranslate...
 .venv\Scripts\python.exe -X "pycache_prefix=%~dp0__pycache__" -m livetranslate
 if errorlevel 1 (

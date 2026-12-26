@@ -1,6 +1,5 @@
 """First-run gate and pinned automatic setup selection."""
 import json
-from copy import deepcopy
 from unittest.mock import Mock
 
 import pytest
@@ -115,87 +114,6 @@ def test_successful_setup_reloads_then_normalizes(tmp_path, monkeypatch):
     normal.assert_called_once_with(saved)
 
 
-@pytest.mark.parametrize("download_outcome", ["cancelled", "error", "ok"])
-def test_quick_setup_only_saves_after_download_success(qt, tmp_path, monkeypatch, download_outcome):
-    from livetranslate import first_run
-    from livetranslate.config import settings
-    path = tmp_path / "user_settings.json"
-    monkeypatch.setattr(first_run, "SETTINGS_FILE", path)
-    monkeypatch.setattr(settings, "SETTINGS_FILE", path)
-    monkeypatch.setattr(first_run.SilentMessageBox, "warning", Mock())
-    outcomes = iter([("ok", Hardware((13, 5), 4096)), (download_outcome, "test error")])
-    monkeypatch.setattr(first_run._SetupTask, "execute", lambda self: next(outcomes))
-    result = first_run._quick_setup()
-    if download_outcome == "ok":
-        assert result == first_run.RESTART_EXIT_CODE
-        saved = json.loads(path.read_text())
-        assert saved["crispasr_local"]["asr_model"] == "cohere-transcribe-2-nano"
-        assert saved["llama_cpp_local"]["model"] == "plamo-3-translate-2b-Q4_K_M.gguf"
-    else:
-        assert result is None
-        assert not path.exists()
-
-
-def test_unsupported_driver_exits_without_downloads(qt, tmp_path, monkeypatch):
-    from livetranslate import first_run
-    path = tmp_path / "user_settings.json"
-    path.write_text("{}")
-    monkeypatch.setattr(first_run, "SETTINGS_FILE", path)
-    monkeypatch.setattr(first_run.SilentMessageBox, "warning", Mock())
-    probe = Mock(return_value=("ok", Hardware((12, 3), 0)))
-    monkeypatch.setattr(first_run._SetupTask, "execute", probe)
-    assert first_run._quick_setup() == 0
-    probe.assert_called_once()
-    assert not path.exists()
-
-
-def test_setup_task_returns_worker_result(qt):
-    from livetranslate.first_run import _SetupTask
-    task = _SetupTask(lambda *_: 42, "test")
-    assert task.execute() == ("ok", 42)
-
-
-def test_custom_settings_geometry_cannot_create_file_and_confirm_can(qt, tmp_path, monkeypatch):
-    # The normal panel is used but there is no running capture/ASR pipeline.
-    from livetranslate.config.defaults import STARTUP_CONFIG
-    from livetranslate.config.service import SettingsService
-    from livetranslate.ui.settings.panel import ControlPanel
-    from livetranslate.ui.settings.crispasr_local import CrispASRLocalSettings
-    from livetranslate.ui.settings.translation_local import LocalTranslationSettings
-    from livetranslate.translation.local.config import LOCAL_BACKEND
-    from livetranslate.ui.message_box import SilentMessageBox
-
-    path = tmp_path / "user_settings.json"
-    cfg = deepcopy(STARTUP_CONFIG)
-    service = SettingsService(cfg, {}, path=path)
-    panel = ControlPanel(cfg, settings_service=service, first_run=True)
-    monkeypatch.setattr(CrispASRLocalSettings, "check_for_confirmation",
-                        lambda self: self.confirmation_checked.emit(True))
-    monkeypatch.setattr(LocalTranslationSettings, "check_for_confirmation",
-                        lambda self: self.confirmation_checked.emit(True))
-    monkeypatch.setattr(SilentMessageBox, "warning", Mock())
-    confirmed = Mock()
-    panel.setup_confirmed.connect(confirmed)
-    try:
-        panel.show()
-        qt.processEvents()
-        panel._pending_geometry = (100, 100, 500)
-        panel._save_window_geometry()
-        assert not path.exists()
-        panel.close()
-        assert not path.exists()
-        panel.show()
-        assert panel._translation_backend.currentData() == LOCAL_BACKEND
-        assert not path.exists()
-        panel._confirm_settings()
-        confirmed.assert_called_once()
-        assert json.loads(path.read_text())["translation_backend"] == LOCAL_BACKEND
-    finally:
-        panel.close()
-        panel.deleteLater()
-        qt.processEvents()
-
-
 @pytest.mark.parametrize("memory,asr,plamo", [
     (2049, "cohere-transcribe-2-nano", "0.8b"),
     (4095, "cohere-transcribe-2-nano", "0.8b"),
@@ -265,31 +183,3 @@ def test_mixed_gpu_keeps_nvidia_cuda_branch(monkeypatch):
     monkeypatch.setattr(first_run, "_detect_nvidia", lambda: Hardware((13, 5), 8192))
     monkeypatch.setattr(first_run, "vulkan_discrete_devices", Mock(side_effect=AssertionError("NVIDIA preferred")))
     assert detect_hardware() == Hardware((13, 5), 8192)
-
-
-def test_detection_failure_falls_directly_to_custom(qt, tmp_path, monkeypatch):
-    from livetranslate import first_run
-    path = tmp_path / "user_settings.json"
-    monkeypatch.setattr(first_run, "SETTINGS_FILE", path)
-    monkeypatch.setattr(first_run.SilentMessageBox, "warning", Mock())
-    probe = Mock(return_value=("error", "No eligible hardware"))
-    monkeypatch.setattr(first_run._SetupTask, "execute", probe)
-    assert first_run._quick_setup() is first_run._SetupOutcome.CUSTOM
-    probe.assert_called_once()
-    assert not path.exists()
-
-
-def test_vulkan_setup_writes_local_models_after_download(qt, tmp_path, monkeypatch):
-    from livetranslate import first_run
-    from livetranslate.config import settings
-    path = tmp_path / "user_settings.json"
-    monkeypatch.setattr(first_run, "SETTINGS_FILE", path)
-    monkeypatch.setattr(settings, "SETTINGS_FILE", path)
-    choose = Mock(side_effect=AssertionError("No CUDA selection for Vulkan"))
-    monkeypatch.setattr(first_run, "_choose", choose)
-    outcomes = iter([("ok", Hardware(None, 4096, "Intel Arc")), ("ok", None)])
-    monkeypatch.setattr(first_run._SetupTask, "execute", lambda self: next(outcomes))
-    assert first_run._quick_setup() == first_run.RESTART_EXIT_CODE
-    saved = json.loads(path.read_text())
-    assert saved["crispasr_local"]["asr_model"] == "cohere-transcribe-2-nano"
-    assert saved["llama_cpp_local"]["model"] == "plamo-3-translate-2b-Q4_K_M.gguf"

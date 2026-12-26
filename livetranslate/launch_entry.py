@@ -8,6 +8,16 @@ LAUNCHED_ENV = "LIVETRANSLATE_LAUNCHED"
 def _python_module_command(module, *args):
     import sys
 
+    if getattr(sys, "frozen", False):
+        # sys.executable is the onedir launcher. It only accepts application
+        # options, including the two dedicated GUI entry points below.
+        roles = {
+            "livetranslate": (),
+            "livetranslate.app": ("--app",),
+            "livetranslate.first_run": ("--first-run",),
+        }
+        return [sys.executable, *roles[module], *args]
+
     from livetranslate.paths import PYCACHE_DIR
 
     return [sys.executable, "-X", f"pycache_prefix={PYCACHE_DIR}", "-m", module, *args]
@@ -33,6 +43,10 @@ def main(entry_ns=None):
 
     parser = argparse.ArgumentParser(description="Start LiveTranslate and its Terminal tabs.")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check-bundle", action="store_true",
+                      help="Check the frozen runtime and bundled resources offline, then exit.")
+    mode.add_argument("--app", action="store_true", help=argparse.SUPPRESS)
+    mode.add_argument("--first-run", action="store_true", help=argparse.SUPPRESS)
     mode.add_argument("--window")
     mode.add_argument("--server-tab", nargs=2, metavar=("PORT", "TOKEN"))
     mode.add_argument("--asr-log-tab", nargs=2, metavar=("PORT", "TOKEN"))
@@ -40,7 +54,18 @@ def main(entry_ns=None):
     parser.add_argument("--bootstrap-port", type=int)
     parser.add_argument("--bootstrap-token")
     args = parser.parse_args()
+    if args.check_bundle:
+        from livetranslate.bundle_check import check_bundle
+        return check_bundle()
     try:
+        # Explicit lazy imports let PyInstaller discover both entry points
+        # without loading the application in the launcher or Terminal tabs.
+        if args.app:
+            from livetranslate.app import main as run_app
+            return run_app()
+        if args.first_run:
+            from livetranslate.first_run import main as run_setup
+            return run_setup()
         if args.asr_log_tab:
             from livetranslate.terminal_tabs import _run_asr_log_tab
             return _run_asr_log_tab(int(args.asr_log_tab[0]), args.asr_log_tab[1])

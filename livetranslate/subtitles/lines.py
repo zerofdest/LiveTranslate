@@ -1,4 +1,4 @@
-"""Subtitle line roles and translation selection, independent of Qt."""
+"""Subtitle line roles and translation selection."""
 
 from livetranslate.config.defaults import SUBTITLE_LINE_DEFAULTS
 

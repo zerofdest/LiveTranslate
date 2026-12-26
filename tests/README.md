@@ -3,33 +3,47 @@
 Run from the project root with the application's Python environment:
 
 ```powershell
-python -m pip install pytest
+python -m pip install -r requirements.txt pytest
 python -m pytest -q
 ```
 
-The application dependencies are required (NumPy, PyYAML, httpx (with socks support for SOCKS proxies), psutil,
-PyQt6, and PyAudioWPatch on Windows). No GPU, model files, API keys, real
+The application dependencies are required (NumPy, PyYAML, httpx (with socks support for SOCKS proxies), psutil and PyAudioWPatch). No GPU, model files, API keys, real
 audio device, or external server is required. Tests run real production code
 with deterministic substitutes only at external boundaries (native DLL,
-device, model endpoint and OS process); Qt uses an offscreen display. PLaMo
+device, model endpoint and OS process). PLaMo
 requests use a real local HTTP gateway and fake llama-server on ephemeral ports.
+
+## PyInstaller onedir
+
+Run `python -m pytest -q tests/test_frozen_entry.py` for process roles, restart arguments and portable paths. These tests simulate the frozen interpreter.
+
+On Windows, run `.\build_release.bat` to build in a temporary environment and execute the packaged self-check. Copy the resulting folder to another writable location with spaces and Unicode in its name. From an unrelated working directory, invoke the copied `LiveTranslate.exe --check-bundle` with the full path. It should succeed without a model, an audio device or a connection to the internet and leave user data untouched.
+
+Then start the copied executable on a machine without a Python installation. Confirm first-run cancellation, setup completion, log tabs and managed restart. Check that `data` and `models` appear beside the executable and that `_internal` stays unchanged. Repeat the device, inference and UI checks below. The self-check only verifies imports, packaged files and creation of the TLS and SOCKS client.
+
+## Desktop tests
+
+For focused tests, run
+`python -m pytest -q tests/test_desktop_host.py tests/test_desktop_runtime.py` to exercise the desktop bridge, setup, settings and runtime.
+
+Use `npm ci`, `npm run build` and `npm test` in `desktop/` for the renderer. On Windows run `cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml` from the project root after building the renderer. For browser integration install `playwright` in the Python environment, run `python -m playwright install chromium` and then `python desktop/tests/smoke.py`. Set CHROMIUM_PATH to use an existing browser executable. The test uses a temporary settings file and a native window shim.
 
 ## Core regression suite
 
 | File | Critical behavior |
 |---|---|
 | `test_audio_asr.py` | Audio source isolation, VAD endpoints and segmentation, concurrent ASR, live settings, native result lifetimes and session reuse |
-| `test_pipeline.py` | FIFO translation, filler filtering, shutdown drain and real subtitle/Overlay output |
+| `test_pipeline.py` | FIFO translation, filler filtering, shutdown drain and subtitle routing |
 | `test_translation.py` | OpenAI and both local gateways, Flusher, glossary/context snapshots, source history bounds/idempotency, request failure and readiness |
 | `test_glossary.py` | Unicode and longest non-overlapping matches, persistent index reuse and revision integrity |
-| `test_settings.py` | Validation, atomic commits/rollback, drafts, lazy UI/font loading, shared selectors, runtime validation and representative restart/quit paths |
+| `test_settings.py` | Validation, draft merge, atomic commits and glossary rollback |
 | `test_runtime.py` | Verified runtime installation, backend paths and port routing, authenticated bootstrap, recovery and llama readiness |
 | `test_startup_critical_path.py` | Lightweight imports, nonblocking startup diagnostics, failure reporting |
-| `test_overlay_layout_cache.py` | Cold/warm layout consistency, full/compact controls and invalidation on environment or file changes |
-| `test_monitor_bar.py` | Real glyph drawing/fallback, monitor and VAD values, text wrapping and visibility |
+| `test_desktop_host.py` | Desktop IPC, runtime validation, setup, transfer cancellation and caption state |
+| `test_desktop_runtime.py` | Managed restarts, language/model switching, ordered display events and monitor throttling |
 | `test_asr_log_routing.py` | Separation of recognition output from native diagnostics |
 
-Run the startup critical-path tests without Qt, pytest, or native models with
+Run the startup critical-path tests with unittest instead of pytest with
 `python -m unittest discover -s tests -p test_startup_critical_path.py -v`.
 
 Run a single area while developing, e.g.
@@ -68,7 +82,7 @@ or temporary testing when changed.
 
 Run on Windows with the actual native DLL (CPU-only and GPU-enabled releases), devices and translation models:
 
-1. Launch `_start.bat`; verify the GUI, capture device and selected native ASR/VAD
+1. Launch `LiveTranslate.exe` for onedir or `_start.bat` for source, then verify the GUI, capture device and selected native ASR/VAD
    model load. Speak both short and long segments.
 2. Switch audio devices, source language and VAD parameters; verify no stale audio
    or duplicate segments and the correct restart policy.
@@ -91,12 +105,12 @@ real DLL ABI compatibility, actual CPU/GPU inference or WASAPI device behavior.
   and llama.cpp. With an API model, verify only the first two. ASR/VAD remain
   threads in the GUI process; the extra tab is a log receiver.
 - Confirm early model/DLL validation and ASR/VAD worker events precede
-  QApplication/overlay/tray readiness. VAD native model initialization waits
+  the Tauri handshake and Vue mount. VAD native model initialization waits
   for ASR's backend registration. Check that only one ASR model load takes
   place on ordinary startup, including when the configured input differs
   from the default.
 - Check the sorted T+ trace and duration summary on the main tab. Inspect
-  GUI imports, Application font assignment, After translation client, Runtime
+  GUI imports, Tauri process handshake, WebView2 and Vue mount, and Runtime
   ASR configuration when comparing cold and warm launches.
   Loading
   llama.cpp must not count as ready until its private /health endpoint returns

@@ -1,4 +1,4 @@
-"""Subtitle layout defaults, independent of Qt."""
+"""Subtitle layout defaults."""
 
 from livetranslate.config.defaults import DEFAULT_SUBTITLE_WIN_SETTINGS, PERIODIC_ASR_KEY
 from livetranslate.asr.local_settings import CRISPASR_SETTINGS

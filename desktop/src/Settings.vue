@@ -1,0 +1,367 @@
+<script setup>
+import { computed, nextTick, onMounted, onUnmounted, provide, reactive, ref, watch } from 'vue'
+import {
+  AudioLines, Languages, Captions, Palette, ChartNoAxesCombined, History,
+  ExternalLink, Check, Download, Copy, CircleAlert, LoaderCircle,
+} from 'lucide-vue-next'
+import { rpc, t, download } from './bridge.js'
+import AudioPanel from './settings/AudioPanel.vue'
+import TranslationPanel from './settings/TranslationPanel.vue'
+import StylePanel from './settings/StylePanel.vue'
+import SubtitlePanel from './settings/SubtitlePanel.vue'
+import { clone } from './settings/fields.js'
+import { reportNames } from './settings/reports.js'
+
+const props = defineProps({ settings: Object, meta: Object, firstRun: Boolean, initialTab: String })
+const emit = defineEmits(['close','saved','ready'])
+const meta = props.meta
+const baseline = clone(props.settings)
+// Older profiles may only specify some line properties. Present effective values
+// for editing, keeping the same values in the baseline so untouched lines are not saved.
+baseline.subtitle_mode.lines = baseline.subtitle_mode.lines.map(line => ({ ...meta.lineDefaults, ...line }))
+const draft = reactive(clone(baseline))
+const tabs = [
+  ['vad_asr', AudioLines], ['translation', Languages], ['style', Palette],
+  ['subtitle', Captions], ['benchmark', ChartNoAxesCombined], ['changelog', History],
+]
+const tab = ref(tabs.some(([key]) => key === props.initialTab) ? props.initialTab : 'vad_asr')
+const scroller = ref()
+watch(tab, () => { if (scroller.value) scroller.value.scrollTop = 0 })
+async function navigate({language,glossary}) {
+  if (busy.value) return
+  if (language && meta.uiLanguages.some(([k])=>k===language)) {
+    tab.value='vad_asr'
+    draft.ui_lang=language
+  } else if (glossary) {
+    tab.value='translation'
+    await nextTick()
+    document.querySelector('#glossary')?.focus()
+    if (draft.llama_cpp_local.glossary_path) openPath(draft.llama_cpp_local.glossary_path,'glossary')
+  }
+}
+defineExpose({navigate})
+const resetPositions = ref(false)
+const busy = ref(false)
+const error = ref('')
+watch(() => draft.crispasr_local.neg_threshold <= draft.crispasr_local.vad_threshold, valid => {
+  if (valid && error.value === t('crispasr_invalid_thresholds')) error.value = ''
+})
+const status = reactive({})
+const fonts = ref([])
+const scanning = ref(false)
+const devices = ref({ inputs: [], outputs: [] })
+let closed = false
+const report = e => { error.value = e?.message || String(e) }
+const cancel = () => { if (!busy.value) emit('close') }
+const title = computed(() => t('tab_' + tab.value))
+
+// Preserve independent overlay/tray edits without rewriting the user's pending changes.
+watch(() => props.settings, current => {
+  if (!current) return
+  for (const field of ['target_language', 'asr_language', 'active_model']) {
+    if (field === 'active_model' && JSON.stringify(baseline.models) !== JSON.stringify(draft.models)) continue
+    if (draft[field] === baseline[field]) draft[field] = baseline[field] = current[field]
+  }
+  for (const field of ['click_through','enabled','window_x','window_y']) {
+    if (draft.subtitle_mode[field] === baseline.subtitle_mode[field]) {
+      draft.subtitle_mode[field] = baseline.subtitle_mode[field] = current.subtitle_mode[field]
+    }
+  }
+})
+
+async function refreshDevices() {
+  if (scanning.value) return
+  scanning.value = true
+  try { devices.value = await rpc('devices') }
+  catch (e) { report(e) }
+  finally { scanning.value = false }
+}
+async function openPath(path, kind) {
+  try { await rpc('open', { path, kind }) }
+  catch (e) { report(e) }
+}
+onMounted(() => {
+  refreshDevices()
+  emit('ready')
+  rpc('fonts').then(list => { fonts.value = list }).catch(report)
+})
+onUnmounted(() => { closed = true; finishChoice(false) })
+
+// Only send the fields needed to probe runtime and model paths. API credentials
+// never enter version-check, file, download or diagnostics calls.
+function probeSettings() {
+  const a = draft.crispasr_local, l = draft.llama_cpp_local
+  return {
+    translation_backend: draft.translation_backend,
+    crispasr_local: {
+      crispasr_path: a.crispasr_path, asr_model: a.asr_model, model_path: a.model_path,
+      vad_model: a.vad_model, vad_model_path: a.vad_model_path,
+    },
+    llama_cpp_local: { llama_path: l.llama_path, model: l.model, model_path: l.model_path },
+  }
+}
+const generations = {}
+function invalidate(group) {
+  generations[group] = (generations[group] || 0) + 1
+  delete status[group]
+  return generations[group]
+}
+async function check(group) {
+  const generation = invalidate(group)
+  const key = group === 'crispasr' ? 'crispasr_checking_version' : 'local_checking_version'
+  status[group] = { pending:true, message:meta.releases[group] ? t(key) : '…' }
+  try {
+    const result = await rpc('validate', { settings: probeSettings(), group })
+    if (!closed && generations[group] === generation) status[group] = result[group]
+  } catch (e) {
+    if (!closed && generations[group] === generation) status[group] = { ready:false, message:e.message || String(e) }
+  }
+}
+
+const choiceDialog = ref()
+const choice = ref(null)
+const copied = ref(false)
+const selected = computed(() => choice.value && meta.assets[choice.value.group][choice.value.key])
+let resolveChoice
+function finishChoice(ok) {
+  if (!resolveChoice) return
+  const resolve = resolveChoice
+  resolveChoice = undefined
+  choiceDialog.value?.close()
+  resolve(ok)
+}
+async function copyLink() {
+  try {
+    await navigator.clipboard.writeText(selected.value.url)
+    copied.value = true
+  } catch (e) { report(e) }
+}
+async function chooseDownload(group, confirming = false) {
+  if (closed || resolveChoice || (busy.value && !confirming)) return false
+  const a = draft.crispasr_local, l = draft.llama_cpp_local
+  const [path, key] = {
+    crispasr:[a.crispasr_path], llama:[l.llama_path], asr:[a.model_path,a.asr_model],
+    vad:[a.vad_model_path,a.vad_model], translation:[l.model_path,l.model],
+  }[group]
+  const directory = path?.trim() || meta.folders[group]
+  choice.value = { group, directory, key:key || Object.keys(meta.assets[group])[0], runtime:!key }
+  copied.value = false
+  await nextTick()
+  if (closed) return false
+  const ok = await new Promise(resolve => {
+    resolveChoice = resolve
+    choiceDialog.value.showModal()
+  })
+  if (!ok || closed) return false
+  busy.value = true
+  try {
+    const installed = await download(group, choice.value.key, directory)
+    if (!confirming && !closed) await check(group)
+    return installed !== false
+  } catch (e) {
+    report(e)
+    return false
+  } finally {
+    if (!confirming) busy.value = false
+  }
+}
+
+async function confirm() {
+  if (busy.value) return
+  document.activeElement?.blur()
+  error.value = ''
+  if (draft.crispasr_local.neg_threshold > draft.crispasr_local.vad_threshold) {
+    tab.value = 'vad_asr'
+    error.value = t('crispasr_invalid_thresholds')
+    await nextTick()
+    if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
+    return
+  }
+  busy.value = true
+  const attempted = new Set()
+  try {
+    while (!closed) {
+      const checks = await rpc('validate', { settings:probeSettings(), group:'all' })
+      if (closed) return
+      for (const [group, result] of Object.entries(checks)) {
+        invalidate(group)
+        status[group] = result
+      }
+      const missing = Object.keys(checks).find(key => !checks[key].ready)
+      if (!missing) break
+      error.value = checks[missing].message
+      tab.value = ['llama','translation'].includes(missing) ? 'translation' : 'vad_asr'
+      await nextTick()
+      document.getElementById('asset-' + missing)?.scrollIntoView({ block:'center' })
+      if (attempted.has(missing) || !await chooseDownload(missing, true)) return
+      attempted.add(missing)
+      error.value = ''
+    }
+    if (closed) return
+    const result = await rpc('commit', { settings:clone(draft), baseline, resetPositions:resetPositions.value })
+    if (closed && !result.restart) return
+    emit('saved', result)
+    if (!result.restart && !result.warning) emit('close')
+  } catch (e) { report(e) }
+  finally { busy.value = false }
+}
+provide('editor', {
+  t, meta, draft, status, check, invalidate, chooseDownload, openPath, report, resetPositions,
+  devices, scanning, refreshDevices,
+})
+
+const reports = computed(() => reportNames(draft.ui_lang))
+</script>
+
+<template>
+  <div class="editor" @keydown.esc.stop="cancel">
+    <div class="workspace" :inert="busy">
+      <nav :aria-label="t('settings')">
+        <button v-for="[key, icon] in tabs" :key="key" :title="t('tab_'+key)"
+                :aria-label="t('tab_'+key)" :aria-current="tab === key ? 'page' : null" @click="tab = key">
+          <component :is="icon" :size="17"/><span>{{ t('tab_' + key) }}</span>
+        </button>
+      </nav>
+      <div class="scroll" ref="scroller">
+        <div class="content">
+          <h2>{{ title }}</h2>
+          <p class="muted hint" v-if="firstRun && tab === 'vad_asr'">{{ t('setup_custom_hint') }}</p>
+          <AudioPanel v-if="tab === 'vad_asr'"/>
+          <TranslationPanel v-else-if="tab === 'translation'"/>
+          <StylePanel v-else-if="tab === 'style'"/>
+          <SubtitlePanel v-else-if="tab === 'subtitle'"/>
+          <template v-else-if="tab === 'benchmark'">
+            <section class="group">
+              <button @click="openPath(meta.benchmarkUrl)"><ExternalLink :size="15"/> GitHub · docs/benchmark</button>
+              <p class="muted">zh · zh-TW · en · ja</p>
+              <div v-for="report in reports" :key="report.file" class="benchmark">
+                <h4>{{ report.description }}</h4>
+                <code>{{ report.file }}</code>
+              </div>
+            </section>
+          </template>
+          <section v-else class="group notes">
+            <template v-for="(line,index) in meta.changelog.split(/\r?\n/)" :key="index">
+              <h3 v-if="line.startsWith('## ')">{{ line.slice(3) }}</h3>
+              <p v-else-if="line && !line.startsWith('# ')">{{ line.replace(/^- /, '• ').replaceAll('**', '') }}</p>
+            </template>
+          </section>
+        </div>
+      </div>
+      <datalist id="font-families"><option v-for="font in fonts" :key="font" :value="font"/></datalist>
+    </div>
+
+    <div class="editor-footer">
+      <span v-if="error" role="alert"><CircleAlert :size="15"/>{{ error }}</span>
+      <span v-else-if="busy" class="muted"><LoaderCircle class="spin" :size="17"/></span>
+      <div class="buttons">
+        <button :disabled="busy" @click="cancel">{{ t('local_cancel') }}</button>
+        <button class="primary" :disabled="busy" @click="confirm"><Check :size="16"/>{{ t('settings_confirm') }}</button>
+      </div>
+    </div>
+
+    <dialog ref="choiceDialog" aria-labelledby="install-title" @keydown.esc.stop @cancel.prevent="finishChoice(false)">
+      <template v-if="choice">
+        <h3 id="install-title">{{ t(choice.runtime ? 'local_download_update' : 'local_download') }}</h3>
+        <p v-if="!choice.runtime && status[choice.group]?.ready">{{ t('local_replace_model', {filename:selected.filename}) }}</p>
+        <p v-else-if="status[choice.group]">{{ status[choice.group].message }}</p>
+        <div class="fields">
+          <select v-if="choice.runtime" class="wide" v-model="choice.key" @change="copied = false" aria-labelledby="install-title">
+            <option v-for="(item,key) in meta.assets[choice.group]" :value="key" :key="key">
+              {{ item.filename }} · {{ item.size }}
+            </option>
+          </select>
+          <strong class="wide" v-else>{{ selected.filename }} {{ selected.size }}</strong>
+          <code class="wide">{{ t('local_download_destination',{path:choice.directory}) }}</code>
+          <input class="wide" readonly :value="selected.url" aria-label="URL" @click="$event.target.select()">
+          <button @click="copyLink"><Copy :size="15"/>{{ t(copied ? 'local_link_copied' : 'local_copy_link') }}</button>
+          <button v-if="choice.runtime" @click="openPath(meta.releases[choice.group])">
+            <ExternalLink :size="15"/>{{ t(choice.group === 'crispasr' ? 'crispasr_release_page' : 'local_release_page') }}
+          </button>
+        </div>
+        <div class="actions">
+          <button @click="finishChoice(false)">{{ t('local_cancel') }}</button>
+          <button class="primary" @click="finishChoice(true)"><Download :size="15"/>{{ t('local_auto_download') }}</button>
+        </div>
+      </template>
+    </dialog>
+  </div>
+</template>
+
+<style scoped>
+.editor {
+  display:flex; flex-direction:column; min-height:0; min-width:0; height:100%; flex:1;
+  background:var(--bg); color:var(--text); font-size:13px; line-height:1.45;
+}
+.workspace { display:flex; flex:1; min-height:0; }
+nav { width:172px; flex:none; padding:16px 10px; background:var(--panel); border-right:1px solid var(--border); overflow:auto; }
+nav button { justify-content:flex-start; gap:11px; width:100%; background:transparent; color:var(--muted); border:0; border-radius:8px; margin-bottom:3px; min-height:37px; padding:8px 12px; }
+nav button[aria-current], nav button[aria-current]:hover:not(:disabled) { background:color-mix(in srgb, var(--accent) 12%, transparent); color:var(--accent); font-weight:600; }
+nav button:not([aria-current]):hover { background-color:var(--raised); color:var(--text); }
+.scroll { flex:1; min-width:0; overflow:auto; scrollbar-gutter:stable; }
+.content { max-width:930px; margin:auto; padding:20px clamp(13px, 3vw, 32px) 28px; }
+h2 { font-size:21px; font-weight:620; line-height:1.25; letter-spacing:-.02em; margin:0 0 16px; }
+.editor-footer { display:flex; flex:none; gap:14px; align-items:center; padding:12px 20px; border-top:1px solid var(--border); background:var(--panel); }
+.editor-footer > span { display:flex; gap:6px; align-items:center; min-width:0; max-height:64px; overflow:auto; }
+.buttons { display:flex; gap:9px; margin-left:auto; }
+.buttons button { min-width:82px; min-height:34px; }
+.editor :deep(.group) { background:var(--panel); border:1px solid var(--border); padding:17px 19px 18px; margin-bottom:14px; border-radius:12px; }
+.editor :deep(h3) { margin:0 0 14px; font-size:15px; font-weight:620; display:flex; gap:10px; align-items:center; justify-content:space-between; }
+.editor :deep(h4) { margin:18px 0 10px; font-size:13px; }
+.editor :deep(button) { display:inline-flex; gap:6px; align-items:center; white-space:nowrap; }
+.editor :deep(svg) { flex:none; }
+.editor :deep(.fields) { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:15px 20px; align-items:start; }
+.editor :deep(.wide) { grid-column:1/-1; }
+.editor :deep(.fields > *), .editor :deep(label) { min-width:0; overflow-wrap:anywhere; }
+.editor :deep(.fields label:not(.check)) { display:grid; gap:6px; }
+.editor :deep(.check) { display:flex; gap:8px; align-items:center; align-self:center; min-height:29px; cursor:pointer; }
+.editor :deep(input:not([type="color"]):not([type="checkbox"]):not([type="radio"])), .editor :deep(select), .editor :deep(textarea) { width:100%; min-width:0; }
+.editor :deep(input[type="checkbox"]), .editor :deep(input[type="radio"]) { width:15px; height:15px; margin:0; flex:none; cursor:pointer; }
+.editor :deep(input) { accent-color:var(--accent); }
+.editor :deep(textarea) { resize:vertical; font-family:Consolas,monospace; line-height:1.5; }
+.editor :deep(code), .editor :deep([role=alert]) { overflow-wrap:anywhere; }
+.editor :deep([role=alert]) { color:var(--danger); font-size:12px; }
+.editor :deep(.path-row), .editor :deep(.range) { display:flex; gap:7px; align-items:center; }
+.editor :deep(.path-row input), .editor :deep(.path-row select), .editor :deep(.range input) { flex:1; width:0; }
+.editor :deep(.range) { min-height:31px; }
+.editor :deep(.range output) { min-width:40px; text-align:right; font-variant-numeric:tabular-nums; }
+.editor :deep(.actions) { display:flex; gap:8px; flex-wrap:wrap; align-items:center; justify-content:flex-end; margin-top:16px; }
+.editor :deep(details) { border-top:1px solid var(--border); }
+.editor :deep(summary) { cursor:pointer; padding:12px 0 0; font-weight:500; }
+.editor :deep(details[open] summary) { margin-bottom:12px; }
+.editor :deep(dialog) {
+  color:var(--text); background:var(--panel); border:1px solid var(--border); padding:22px;
+  max-width:min(94vw,680px); max-height:94vh; margin:auto; border-radius:14px;
+  overflow:auto; box-shadow:0 18px 80px #0006; white-space:normal;
+}
+.editor :deep(dialog::backdrop) { background:#050a126e; }
+.editor :deep(dialog:not([open])) { display:none; }
+.editor > dialog { width:min(94vw,570px); }
+.hint, .editor > dialog p { margin-bottom:14px; }
+.benchmark { border-top:1px solid var(--border); margin-top:14px; }
+.benchmark code { color:var(--muted); user-select:text; }
+.benchmark h4 { line-height:1.65; font-weight:500; }
+.notes p { line-height:1.7; user-select:text; overflow-wrap:anywhere; }
+.notes h3 { color:var(--accent); }
+.notes h3:not(:first-child) { margin-top:24px; }
+.spin { animation:spin 1s infinite linear; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (max-width:800px) {
+  nav { width:130px; padding-inline:7px; }
+  nav button { padding:7px; gap:7px; white-space:normal; text-align:left; }
+  .content { padding:16px 12px; }
+  .editor :deep(.group) { padding:14px; }
+}
+@media (max-width:660px) {
+  nav { width:51px; }
+  nav button { justify-content:center; }
+  nav span { display:none; }
+  .editor :deep(.fields) { gap:12px; }
+  .editor :deep(.path-row) { flex-wrap:wrap; }
+  .editor :deep(.path-row input), .editor :deep(.path-row select) { min-width:120px; }
+}
+@media (max-width:500px) {
+  .editor :deep(.fields) { grid-template-columns:minmax(0,1fr); }
+  .editor-footer { padding:10px; gap:8px; flex-wrap:wrap; }
+}
+</style>

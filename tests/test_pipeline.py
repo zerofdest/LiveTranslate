@@ -9,8 +9,6 @@ import pytest
 from livetranslate.asr.diagnostics import ASRLogFormatter
 from livetranslate.pipeline import controller
 from livetranslate.translation import history
-from livetranslate.ui.overlay import SubtitleOverlay
-from livetranslate.ui.subtitle_window import SubtitleWindow
 
 @pytest.fixture
 def pipeline(monkeypatch):
@@ -27,7 +25,6 @@ def pipeline(monkeypatch):
     app._audio.get_audio.return_value = None
     app._crispasr_audio_revision = 1
     app._asr = Mock()
-    app._panel = None
     app._config = {"asr": {"language": "ja"}}
     app._overlay = Mock()
     app._subwin = Mock()
@@ -38,7 +35,6 @@ def pipeline(monkeypatch):
                 "_input_price", "_output_price", "_msg_id"):
         setattr(app, key, 0)
     app._capture_thread = None
-    app._mem_periodic_timer = None
     return app
 
 
@@ -230,34 +226,6 @@ def test_periodic_previews_and_silence_replacement_in_fifo_history(pipeline):
     ]
     assert store.snapshot() == ("前の文。", final_text, "別の発話です。")
     assert [call.args[1] for call in app._translator.record_source.call_args_list] == [1, 3, 4, 5]
-
-
-def test_recognition_to_real_overlay_and_subtitle(pipeline, qt):
-    app = pipeline
-    overlay, subtitle = SubtitleOverlay(), SubtitleWindow()
-    app._overlay, app._subwin = overlay, subtitle
-    app._target_language = "zh-hant"
-    app._translator = Mock(uses_plamo_gateway=False, last_usage=(3, 2))
-    app._translator.translate.return_value = "繁體譯文"
-    try:
-        subtitle.show()
-        qt.processEvents()
-        app._process_segment_text("日本語", "ja")
-        app._translation_queue.put(None)
-        worker = threading.Thread(target=app._translation_loop, daemon=True)
-        worker.start()
-        worker.join(5)
-        assert not worker.is_alive()
-        qt.processEvents()
-        assert len(overlay._messages) == 1
-        message = overlay._messages[1]
-        assert (message._original, message._translated) == ("日本語", "繁體譯文")
-        assert subtitle._sentences == [("日本語", {"ja": "日本語", "zh-hant": "繁體譯文", "": "繁體譯文"})]
-        app._translator.with_target_language.assert_not_called()
-    finally:
-        overlay.close()
-        subtitle.close()
-        qt.processEvents()
 
 
 def test_model_switch_keeps_active_client_until_extra_languages_finish(pipeline):

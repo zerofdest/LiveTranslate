@@ -1,0 +1,26 @@
+[package]
+name = "livetranslate-ui"
+version = "0.1.0"
+description = "LiveTranslate desktop shell"
+edition = "2021"
+rust-version = "1.97"
+publish = false
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-dialog = "2"
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+opt-level = "s"
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]

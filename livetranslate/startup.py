@@ -19,20 +19,12 @@ DURATIONS = (
     ("Minimal bootstrap imports", "GUI process entry", "Minimal bootstrap imports completed"),
     ("GUI imports", "GUI imports started", "GUI imports completed"),
     ("GUI initialization", "GUI initialization started", "GUI ready"),
-    ("Qt language setup", "QApplication initialized", "Qt language configured"),
-    ("QApplication", "GUI initialization started", "QApplication initialized"),
-    ("Application font assignment", "Qt language configured", "Application font configured"),
-    ("Application icon", "Application font configured", "Application icon configured"),
-    ("Settings initialization", "Application icon configured", "Effective settings initialized"),
-    ("Settings panel shell", "Effective settings initialized", "Settings panel initialized"),
-    ("Overlay construction", "Settings panel initialized", "Overlay constructed"),
-    ("Overlay first show", "Overlay show called", "Overlay initialized"),
-    ("Subtitle window setup", "Overlay initialized", "Subtitle window initialized"),
-    ("Event loop to startup callback", "GUI event loop entered", "Startup callback entered"),
+    ("Tauri process handshake", "Tauri spawn requested", "Tauri IPC connected"),
+    ("WebView2 and Vue mount", "Tauri IPC connected", "GUI ready"),
+    ("Settings initialization", "GUI initialization started", "Effective settings initialized"),
     ("Initial settings publication", "Startup callback entered", "Initial settings published"),
     ("After translation client", "Translation client ready", "Initial settings published"),
-    ("Runtime overlay style", "Runtime settings received", "Runtime overlay style applied"),
-    ("Runtime audio selection", "Runtime overlay style applied", "Runtime audio settings applied"),
+    ("Runtime audio selection", "Runtime settings received", "Runtime audio settings applied"),
     ("Runtime ASR configuration", "Runtime audio settings applied", "Runtime ASR configured"),
     ("Runtime translator settings", "Runtime ASR configured", "Runtime translator settings applied"),
     ("Pipeline start call", "Initial settings published", "Pipeline start returned"),
@@ -179,7 +171,7 @@ def collect_gui_startup():
             try:
                 worker.start()
             except RuntimeError:
-                # A diagnostic failure must not interrupt the Qt slot.
+                # A diagnostic failure must not interrupt the startup callback.
                 return
             reporter = worker
 
@@ -218,7 +210,7 @@ def mark(event, at_ns=None):
 
 
 class TranslationReadiness:
-    """A GUI-side event mirror; never wait on the Qt thread."""
+    """Mirror launcher readiness for the translation worker."""
     def __init__(self, *, required):
         self.ready = threading.Event()
         self.failed = threading.Event()

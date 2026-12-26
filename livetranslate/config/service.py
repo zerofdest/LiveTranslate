@@ -3,8 +3,6 @@ from copy import deepcopy
 from dataclasses import dataclass
 import logging
 
-from PyQt6.QtCore import QObject, pyqtSignal
-
 from livetranslate.config import settings as store
 from livetranslate.config.defaults import API_MODEL_DEFAULTS, ASR_LANGUAGE_MODELS_KEY, USER_DEFAULTS
 from livetranslate.asr.local_settings import (
@@ -22,7 +20,7 @@ log = logging.getLogger("LiveTranslate.Settings")
 
 _RUNTIME_KEYS = {
     "asr_language", CRISPASR_SETTINGS, "audio_device", "mic_device", "timeout",
-    "style", "target_language",
+    "target_language",
 }
 
 
@@ -56,19 +54,30 @@ class CommitResult:
         return self.success
 
 
-class SettingsService(QObject):
-    """Own the effective committed snapshot. All calls are on the GUI thread
-    (or in the launcher before GUI startup); readers receive independent copies.
+class _Event:
+    """Direct callbacks. The desktop host serializes writes."""
+
+    def __init__(self):
+        self._listeners = []
+
+    def connect(self, callback):
+        self._listeners.append(callback)
+
+    def emit(self, *args):
+        for callback in tuple(self._listeners):
+            callback(*args)
+
+
+class SettingsService:
+    """Own the effective committed snapshot. Serialize commits on one thread.
+    Readers receive independent copies.
     """
-    persisted_changed = pyqtSignal(dict, bool, int)  # saved snapshot, restart, revision
-    committed = pyqtSignal(dict, dict, str)  # previous, current, origin
-    settings_changed = pyqtSignal(dict)
-    model_changed = pyqtSignal(dict)
-    restart_requested = pyqtSignal()
-    glossary_warning = pyqtSignal(str)
 
     def __init__(self, config=None, saved_settings=None, *, path=None, glossary_path=None):
-        super().__init__()
+        self.persisted_changed = _Event()
+        self.committed = _Event()
+        self.settings_changed = _Event()
+        self.model_changed = _Event()
         self._config = config
         self._path = path
         self._glossary_path = glossary_path or GLOSSARY_INDEX_FILE
@@ -103,15 +112,9 @@ class SettingsService(QObject):
     def revision(self):
         return self._revision
 
-    @property
-    def initialized(self):
-        return self._started
-
     def snapshot(self):
         """Mutable full copy for draft/edit transactions only."""
         return deepcopy(self._settings)
-
-    create_draft = snapshot
 
     def get(self, key, default=None):
         """Read only the requested field, protecting nested mutable values."""
@@ -240,8 +243,6 @@ class SettingsService(QObject):
         # A displayed draft may include resolved defaults, but Confirm without
         # edits does not persist them or trigger an IPC update.
         if proposed == previous and not force_write and not compile_glossary:
-            if restart:
-                self.restart_requested.emit()
             return CommitResult(True, restart)
         glossary_error = None
         try:
@@ -250,10 +251,6 @@ class SettingsService(QObject):
                 glossary_error = prepare_glossary_settings(
                     local, previous_local, output=output, force=force_glossary, backups=backups)
             if proposed == previous and not force_write:
-                if glossary_error:
-                    self.glossary_warning.emit(glossary_error)
-                if restart:
-                    self.restart_requested.emit()
                 return CommitResult(True, restart, glossary_error)
             if not store._save_settings(proposed, self._path):
                 raise OSError("Settings save failed")
@@ -272,10 +269,6 @@ class SettingsService(QObject):
         self.persisted_changed.emit(self.persisted_snapshot(), restart, self._revision)
         if proposed != previous:
             self._publish(previous, proposed, origin, restart)
-        if glossary_error:
-            self.glossary_warning.emit(glossary_error)
-        if restart:
-            self.restart_requested.emit()
         return CommitResult(True, restart, glossary_error)
 
     def _publish(self, previous, current, origin, restart, *, initial=False):

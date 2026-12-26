@@ -1,4 +1,4 @@
-"""Small immutable runtime settings, independent of persistence and Qt."""
+"""Small immutable runtime settings, independent of persistence and the interface."""
 from dataclasses import dataclass, field
 from threading import Lock
 

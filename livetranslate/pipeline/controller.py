@@ -11,18 +11,13 @@ import unicodedata
 from datetime import datetime
 
 import numpy as np
-from PyQt6.QtCore import QTimer
 
-from livetranslate.ui.message_box import SilentMessageBox
 from livetranslate.asr.crispasr import ASRSettings, CrispASREngine, SAMPLE_RATE
 from livetranslate.audio.capture import AudioCapture
 from livetranslate.config.languages import same_translation_language
 from livetranslate.translation.history import normalize_source
 from livetranslate.translation.translator import Translator, RepetitionError, APITranslationError
 from livetranslate.translation.prompts import OPENAI_PROFILE, translation_prompts
-from livetranslate.ui.overlay import SubtitleOverlay
-from livetranslate.ui.subtitle_window import SubtitleWindow
-from livetranslate.ui.settings.panel import ControlPanel
 from livetranslate.i18n import t, target_language_selection
 from livetranslate.asr.local_settings import CRISPASR_SETTINGS
 from livetranslate.startup import gui_step, mark
@@ -32,7 +27,7 @@ log = logging.getLogger("LiveTranslate")
 
 
 class LiveTranslateApp:
-    def __init__(self, config):
+    def __init__(self, config, *, warning=None):
         self._config = config
         self._running = False
         self._runtime_settings = {}
@@ -59,7 +54,7 @@ class LiveTranslateApp:
         self._active_translator = None
         self._overlay = None
         self._subwin = None
-        self._panel = None
+        self._warning = warning
         self._settings_service = None
         self._capture_thread = None
         self._asr_thread = None
@@ -73,7 +68,6 @@ class LiveTranslateApp:
         import psutil
         self._mem_proc = psutil.Process(os.getpid())
         self._mem_baseline_mb = self._mem_proc.memory_info().rss / 1024 / 1024
-        self._mem_periodic_timer = None
         self._mem_threshold_mb = 4096
         self._mem_warned = False
         self._mem_warning_callback = None
@@ -86,14 +80,11 @@ class LiveTranslateApp:
         self._output_price = 0.0
         self._msg_id = 0
 
-    def set_overlay(self, overlay: SubtitleOverlay):
+    def set_overlay(self, overlay):
         self._overlay = overlay
 
-    def set_subtitle_window(self, subwin: SubtitleWindow):
+    def set_subtitle_window(self, subwin):
         self._subwin = subwin
-
-    def set_panel(self, panel: ControlPanel):
-        self._panel = panel
 
     def adopt_preloaded(self, engine):
         # No PCM is fed before start(). The initial settings publication
@@ -112,9 +103,6 @@ class LiveTranslateApp:
             return key in settings and (key not in previous or previous[key] != settings[key])
 
         audio_changed = changed("audio_device") or changed("mic_device")
-        if changed("style") and self._overlay:
-            self._overlay.apply_style(settings["style"])
-        gui_step("Runtime overlay style applied")
         if changed("audio_device"):
             self._audio.set_device(settings["audio_device"])
         if changed("mic_device"):
@@ -192,9 +180,8 @@ class LiveTranslateApp:
             log.warning(f"CrispASR configuration error: {error}")
             if self._asr is None and self._overlay:
                 self._overlay.update_asr_device(t("crispasr_disconnected"))
-            SilentMessageBox.warning(
-                self._panel, t("error_title"), t("error_load_asr").format(error=error),
-            )
+            if self._warning is not None:
+                self._warning(t("error_load_asr").format(error=error))
 
     def _start_crispasr_session(self):
         with self._asr_lock:
@@ -495,11 +482,6 @@ class LiveTranslateApp:
                 ready = self._asr.model_ready
                 if ready is not None and ready.is_set():
                     mark("Active ASR/VAD session ready")
-        # Periodic memory snapshot every 30s
-        if self._mem_periodic_timer is None:
-            self._mem_periodic_timer = QTimer()
-            self._mem_periodic_timer.timeout.connect(self._log_mem_periodic)
-            self._mem_periodic_timer.start(30000)
         log.info("Pipeline started (capture + ASR + single FIFO translation worker)")
 
     def stop(self):
@@ -555,9 +537,6 @@ class LiveTranslateApp:
                 log.warning("Unable to clear managed source history: %s", error)
         if self._translator is not None:
             self._translator.close()
-        if self._mem_periodic_timer is not None:
-            self._mem_periodic_timer.stop()
-            self._mem_periodic_timer = None
         log.info("Pipeline stopped")
 
     def _process_segment_text(

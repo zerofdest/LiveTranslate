@@ -1,11 +1,14 @@
 """Canonical portable application paths."""
 
-from livetranslate.config.defaults import ASR_PATH_DEFAULTS, LOCAL_TRANSLATION_DEFAULTS
-
+import sys
 from pathlib import Path
 
+from livetranslate.config.defaults import ASR_PATH_DEFAULTS, LOCAL_TRANSLATION_DEFAULTS
+
+# In onedir builds __file__ is inside _internal/livetranslate. Only bundled
+# resources live there. User files, engines and tools move with the EXE.
 PACKAGE_DIR = Path(__file__).resolve().parent
-APP_DIR = PACKAGE_DIR.parent
+APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else PACKAGE_DIR.parent
 RESOURCE_DIR = PACKAGE_DIR / "resources"
 DATA_DIR = APP_DIR / "data"
 PYCACHE_DIR = APP_DIR / "__pycache__"
@@ -14,7 +17,6 @@ MODEL_DIR = APP_DIR / LOCAL_TRANSLATION_DEFAULTS["model_path"]
 LLAMA_DIR = APP_DIR / LOCAL_TRANSLATION_DEFAULTS["llama_path"]
 CRISPASR_DIR = APP_DIR / ASR_PATH_DEFAULTS["crispasr_path"]
 DEFAULT_LLAMA_DIR = LLAMA_DIR
-DEFAULT_CONFIG_FILE = PACKAGE_DIR / "config" / "defaults.py"
 LOCALE_DIR = RESOURCE_DIR / "locales"
 CHANGELOG_DIR = RESOURCE_DIR / "changelog"
 LOG_DIR = DATA_DIR / "logs"

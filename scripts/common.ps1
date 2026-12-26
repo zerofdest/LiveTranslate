@@ -1,5 +1,5 @@
 function Enable-SystemProxy {
-    # uv (Python download) and pip honor *_PROXY env vars but not the Windows
+    # pip honors *_PROXY env vars but not the Windows
     # registry system proxy; bridge it here. An already-set env proxy wins.
     if ($env:HTTPS_PROXY -or $env:HTTP_PROXY) {
         Write-Host "  Using proxy from environment" -ForegroundColor Gray
@@ -28,6 +28,6 @@ function Enable-SystemProxy {
         $env:HTTP_PROXY  = $http
         $env:HTTPS_PROXY = $https
         $env:ALL_PROXY   = $https
-        Write-Host "  Detected Windows system proxy: $https (applied to uv/pip)" -ForegroundColor Green
+        Write-Host "  Detected Windows system proxy: $https (applied to pip)" -ForegroundColor Green
     } catch {}
 }

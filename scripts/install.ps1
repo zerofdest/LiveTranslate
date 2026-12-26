@@ -1,4 +1,4 @@
-# LiveTranslate - One-click installer
+﻿# LiveTranslate - One-click installer
 # Usage: Double-click install.bat (or run: powershell -ExecutionPolicy Bypass -File scripts\install.ps1)
 
 param(
@@ -23,7 +23,7 @@ Write-Host "========================================" -ForegroundColor Magenta
 Write-Host "   LiveTranslate Installer" -ForegroundColor Magenta
 Write-Host "========================================" -ForegroundColor Magenta
 
-Write-Host "  Installation mode: CrispASR (client dependencies only)"
+Write-Host "  Installation mode: Vue 3 + Tauri 2 / Python / CrispASR"
 
 Enable-SystemProxy
 
@@ -47,7 +47,7 @@ function Test-SupportedPythonVersion {
 }
 
 function Find-Python {
-    foreach ($v in $SupportedPythonVersions) {
+    foreach ($v in @("3.12", "3.13", "3.14", "3.11")) {
         try {
             $exe = & py "-$v" -c "import sys; print(sys.executable)" 2>&1
             if ($LASTEXITCODE -eq 0 -and $exe -and (Test-Path $exe.Trim())) {
@@ -181,14 +181,9 @@ $Python = ".venv\Scripts\python.exe"
 # Do not mark an incomplete install as ready.
 Remove-Item -LiteralPath $ReadyMarker -Force -ErrorAction SilentlyContinue
 
-# Older portable environments created by uv may not contain pip.
+# Repair a source environment that is missing pip.
 if (-not (Test-Path $Pip)) {
-    $BundledUv = Join-Path $ProjectDir "tools\uv.exe"
-    if (Test-Path $BundledUv) {
-        & $BundledUv pip install --python $Python pip
-    } else {
-        & $Python -m ensurepip --upgrade
-    }
+    & $Python -m ensurepip --upgrade
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path $Pip)) {
         Write-Err "Failed to install pip"
         if (-not $NoPause) { Read-Host "Press Enter to exit" }
@@ -225,6 +220,17 @@ if ($LASTEXITCODE -ne 0) {
 }
 Write-Ok "Dependency check passed"
 
+if (-not (Test-Path -LiteralPath "tools\livetranslate-ui.exe" -PathType Leaf)) {
+    Write-Step "Building the desktop UI..."
+    & (Join-Path $ProjectDir "build_ui.bat")
+    if ($LASTEXITCODE -ne 0) {
+        Write-Err "Desktop build failed. See README.md."
+        if (-not $NoPause) { Read-Host "Press Enter to exit" }
+        exit 1
+    }
+}
+Write-Ok "Desktop executable found"
+
 Set-Content -LiteralPath $ReadyMarker -Value $Mode -Encoding ascii
 Write-Ok "Environment is ready"
 
@@ -237,9 +243,9 @@ Write-Host "   Installation complete!" -ForegroundColor Green
 Write-Host "========================================" -ForegroundColor Green
 Write-Host ""
 Write-Host "  To start LiveTranslate:" -ForegroundColor White
-Write-Host "    Double-click start.bat" -ForegroundColor Yellow
+Write-Host "    Double-click _start.bat" -ForegroundColor Yellow
 Write-Host "    or run: .venv\Scripts\python.exe -m livetranslate" -ForegroundColor Yellow
 Write-Host ""
-Write-Host "  CrispASR uses an external ASR server; no local ASR models are downloaded." -ForegroundColor White
+Write-Host "  Use Quick Setup or Custom on first launch to configure local models." -ForegroundColor White
 Write-Host ""
 if (-not $NoPause) { Read-Host "Press Enter to exit" }
