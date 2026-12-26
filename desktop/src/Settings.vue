@@ -132,7 +132,8 @@ function finishChoice(ok) {
 }
 async function copyLink() {
   try {
-    await navigator.clipboard.writeText(selected.value.url)
+    const files = selected.value.components || [selected.value]
+    await navigator.clipboard.writeText(files.map(file => file.url).join('\n'))
     copied.value = true
   } catch (e) { report(e) }
 }
@@ -271,9 +272,15 @@ const reports = computed(() => reportNames(draft.ui_lang))
               {{ item.filename }} · {{ item.size }}
             </option>
           </select>
-          <strong class="wide" v-else>{{ selected.filename }} {{ selected.size }}</strong>
+          <strong class="wide" v-else-if="!selected.components">{{ selected.filename }} {{ selected.size }}</strong>
           <code class="wide">{{ t('local_download_destination',{path:choice.directory}) }}</code>
-          <input class="wide" readonly :value="selected.url" aria-label="URL" @click="$event.target.select()">
+          <template v-if="selected.components">
+            <label class="wide" v-for="file in selected.components" :key="file.filename">
+              <strong>{{ file.filename }} {{ file.size }}</strong>
+              <input readonly :value="file.url" :aria-label="file.filename + ' URL'" @click="$event.target.select()">
+            </label>
+          </template>
+          <input v-else class="wide" readonly :value="selected.url" aria-label="URL" @click="$event.target.select()">
           <button @click="copyLink"><Copy :size="15"/>{{ t(copied ? 'local_link_copied' : 'local_copy_link') }}</button>
           <button v-if="choice.runtime" @click="openPath(meta.releases[choice.group])">
             <ExternalLink :size="15"/>{{ t(choice.group === 'crispasr' ? 'crispasr_release_page' : 'local_release_page') }}

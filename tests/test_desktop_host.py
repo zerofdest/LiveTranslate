@@ -137,6 +137,8 @@ def test_first_run_can_cancel_failed_download_then_retry_over_tcp(monkeypatch, t
         monkeypatch.setattr(module, "SETTINGS_FILE", path)
     monkeypatch.setattr(setup, "detect_hardware", lambda: Hardware((13, 2), 8192, "Test GPU"))
     calls = []
+    runtime_probe = Mock(return_value=(False, "silero+euphon is unavailable"))
+    monkeypatch.setattr(editor, "_probe", runtime_probe)
 
     def transfer(asset, directory, cancelled, progress, installing):
         calls.append(asset.filename)
@@ -159,6 +161,12 @@ def test_first_run_can_cancel_failed_download_then_retry_over_tcp(monkeypatch, t
         peer.send("main-1", "detect")
         hardware = peer.read()["result"]
         assert hardware["choice"] and hardware["cuda"] == "13.2"
+        peer.send("main-old-runtime", "install", cuda="12.4")
+        rejected, events = peer.until_reply("main-old-runtime")
+        assert "silero+euphon" in rejected["error"]
+        assert not events and not calls and not app.saved and not path.exists()
+        runtime_probe.assert_called_once_with("crispasr", setup.CRISPASR_DIR)
+        runtime_probe.return_value = (True, "current runtime")
         peer.send("main-2", "install", cuda="12.4")
         assert peer.read()["data"]["percent"] == -1
         assert peer.read()["data"]["percent"] == 5
@@ -175,7 +183,8 @@ def test_first_run_can_cancel_failed_download_then_retry_over_tcp(monkeypatch, t
         result, events = peer.until_reply("main-5")
         assert result["result"]["restart"] and app.saved
         assert sum(event["data"]["installing"] for event in events) == 5
-        assert "cuda-12.4" in calls[3]
+        assert "cuda-12.4" in calls[2]
+        assert all(not name.startswith("crispasr-") for name in calls)
         assert len(calls) == 7
         settings = json.loads(path.read_text(encoding="utf-8"))
         assert settings["crispasr_local"]["asr_model"] == ASR_DEFAULT
@@ -199,16 +208,36 @@ def test_validation_checks_dll_model_paths_versions_and_api_bypass(monkeypatch, 
                  editor.LLAMA_SERVER_EXECUTABLE, *native.REQUIRED_DLLS):
         (folder / name).touch()
     for group, key in (("asr", asr["asr_model"]), ("vad", asr["vad_model"]), ("translation", local["model"])):
-        (folder / editor.ASSETS[group][key].filename).touch()
+        item = editor.ASSETS[group][key]
+        for asset in item if isinstance(item, tuple) else (item,):
+            (folder / asset.filename).touch()
     versions = {editor.CRISPASR_EXECUTABLE: "version : 0.8.61", editor.LLAMA_EXECUTABLE: "build b13141"}
+    help_text = {"text": "--vad-model silero+euphon"}
 
     def probe(argv, **options):
-        assert argv[1:] == ["--version"] and Path(argv[0]).parent == folder
+        assert argv[1:] in (["--version"], ["--help"]) and Path(argv[0]).parent == folder
         assert options["timeout"] > 0 and options["cwd"] == folder
-        return SimpleNamespace(stdout=versions[Path(argv[0]).name])
+        return SimpleNamespace(stdout=help_text["text"] if argv[1] == "--help" else versions[Path(argv[0]).name])
 
     monkeypatch.setattr(editor.subprocess, "run", probe)
     assert all(status["ready"] for status in editor.validate(settings).values())
+    help_text["text"] = "--vad-model silero"
+    assert not editor.validate(settings, "crispasr")["crispasr"]["ready"]
+    help_text["text"] = "--vad-model silero+euphon"
+    assert editor.validate(settings, "crispasr")["crispasr"]["ready"]
+    euphon = folder / editor.ASSETS["vad"][asr["vad_model"]][1].filename
+    euphon.unlink()
+    status = editor.validate(settings, "vad")["vad"]
+    assert not status["ready"] and euphon.name in status["message"]
+    downloads = editor.Downloads(lambda *_: None)
+    transferred = []
+    def transfer(asset, directory, *callbacks):
+        transferred.append(asset.filename)
+        (directory / asset.filename).touch()
+    monkeypatch.setattr(editor, "download_asset", transfer)
+    assert downloads.asset("vad", asr["vad_model"], str(folder))
+    assert transferred == [asset.filename for asset in editor.ASSETS["vad"][asr["vad_model"]]]
+    assert editor.validate(settings, "vad")["vad"]["ready"]
     versions[editor.CRISPASR_EXECUTABLE] = "version : 0.7.0"
     assert not editor.validate(settings, "crispasr")["crispasr"]["ready"]
     versions[editor.CRISPASR_EXECUTABLE] = "version : 0.8.61"

@@ -8,7 +8,9 @@ import subprocess
 import threading
 import webbrowser
 
-from livetranslate.asr.local_settings import CRISPASR_EXECUTABLE, parse_crispasr_version, version_status
+from livetranslate.asr.local_settings import (
+    CRISPASR_EXECUTABLE, VAD_DEFAULT, parse_crispasr_version, version_status,
+)
 from livetranslate.config.defaults import SUBTITLE_LINE_DEFAULTS
 from livetranslate.desktop.metadata import ASSETS, BENCHMARK, FLUSHER, FOLDERS, RELEASES
 from livetranslate.i18n import t
@@ -44,7 +46,21 @@ def _probe(group, directory):
     if is_asr:
         version = parse_crispasr_version(output)
         key = version_status(version)
-        return key == "crispasr_version_ok", t(key).format(version=".".join(map(str, version or ())))
+        if key != "crispasr_version_ok":
+            return False, t(key).format(version=".".join(map(str, version or ())))
+        # Release v0.8.61 predates the pair; the version is not a feature test.
+        try:
+            help_output = subprocess.run(
+                [str(exe), "--help"], cwd=directory, check=True, timeout=5,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace",
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            ).stdout
+        except (subprocess.SubprocessError, OSError):
+            help_output = ""
+        if "silero+euphon" not in help_output:
+            return False, t("crispasr_ensemble_required")
+        return True, t(key).format(version=".".join(map(str, version)))
     match = re.search(r"\bbuild\s+b?(\d+)\b", output, re.I) or re.search(r"(?m)^\s*version:\s*(\d+)\s*\(", output)
     if not match:
         return False, t("local_version_failed")
@@ -58,7 +74,7 @@ def validate(settings, group="all"):
     targets = {
         "crispasr": (asr.get("crispasr_path"), None),
         "asr": (asr.get("model_path"), asr["asr_model"]),
-        "vad": (asr.get("vad_model_path"), asr["vad_model"]),
+        "vad": (asr.get("vad_model_path"), VAD_DEFAULT),
         "llama": (local.get("llama_path"), None),
         "translation": (local.get("model_path"), local["model"]),
     }
@@ -71,9 +87,12 @@ def validate(settings, group="all"):
         if model is None:
             ready, message = _probe(key, directory)
         else:
-            name = ASSETS[key][model].filename
-            ready = (directory / name).is_file()
-            message = t("local_model_found" if ready else "local_model_missing").format(filename=name)
+            asset = ASSETS[key][model]
+            assets = asset if isinstance(asset, tuple) else (asset,)
+            missing = [item.filename for item in assets if not (directory / item.filename).is_file()]
+            ready = not missing
+            names = missing if missing else [item.filename for item in assets]
+            message = t("local_model_found" if ready else "local_model_missing").format(filename=" + ".join(names))
         results[key] = {"ready": ready, "message": message}
     return results
 
@@ -165,4 +184,10 @@ class Downloads:
             self._lock.release()
 
     def asset(self, group, key, directory=""):
-        return self.install([(ASSETS[group][key], resolve_user_path(directory or FOLDERS[group]))])
+        if group == "crispasr":
+            # The pinned releases predate paired VAD. Preserve source builds.
+            raise ValueError(t("crispasr_ensemble_required"))
+        item = ASSETS[group][VAD_DEFAULT if group == "vad" else key]
+        assets = item if isinstance(item, tuple) else (item,)
+        folder = resolve_user_path(directory or FOLDERS[group])
+        return self.install([(asset, folder) for asset in assets])

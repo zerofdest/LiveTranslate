@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from livetranslate.asr.crispasr import ASRSettings, CrispASREngine, VADEndpointDetector, VADReading
-from livetranslate.asr.native import FRAME_SAMPLES as N, ASRModel, SileroVAD, OpenParams, VADContextParams
+from livetranslate.asr.native import FRAME_SAMPLES as N, ASRModel, SileroEuphonVAD, OpenParams, VADContextParams
 from livetranslate.asr.local_settings import CRISPASR_SETTINGS
 from livetranslate.audio import capture as audio_capture
 from livetranslate.pipeline.controller import LiveTranslateApp
@@ -19,23 +19,23 @@ from livetranslate.pipeline.controller import LiveTranslateApp
 def capture(monkeypatch):
     monkeypatch.setattr(audio_capture.pyaudio, "PyAudio", Mock())
     capture = audio_capture.AudioCapture()
-    assert capture.chunk_duration == 0.032
+    assert capture.chunk_duration == 0.020
     assert capture.sample_rate == 16000
     capture._native_rate = 48000
     capture._stream = Mock()
-    capture._stream.get_read_available.return_value = 1536
-    capture._stream.read.return_value = np.ones((1536, 2), dtype=np.float32).tobytes()
+    capture._stream.get_read_available.return_value = 960
+    capture._stream.read.return_value = np.ones((960, 2), dtype=np.float32).tobytes()
     capture._running = True
     return capture
 
 
 def test_source_change_discards_queued_and_in_flight_audio(capture):
-    capture.audio_queue.put((np.ones(512), None))
+    capture.audio_queue.put((np.ones(N), None))
 
     def resample(*args):
         capture.set_device("Headphones")
         capture._running = False
-        return np.ones(512)
+        return np.ones(N)
 
     capture._resample_to_mono = resample
     capture._read_loop()
@@ -50,21 +50,21 @@ def test_idle_loopback_keeps_periodic_vad_clock_running(capture):
     """Real playback gaps must not compress several minutes into one VAD round."""
     from types import SimpleNamespace
 
-    chunk = 0.032
-    resume_at = 17.048  # 15 s after a 2048 ms speech burst.
+    chunk = 0.020
+    resume_at = 17.0  # 15 s after a 2000 ms speech burst.
     now = 0.0
-    first_frames = 64
+    first_frames = 100
     # The loopback provides no packets (not even zeros) during the gap.
     ready_times = [(i + 1) * chunk for i in range(first_frames)]
-    ready_times += [resume_at + (i + 1) * chunk for i in range(250)]
+    ready_times += [resume_at + (i + 1) * chunk for i in range(400)]
     cursor = 0
 
     def available():
-        return 1536 if cursor < len(ready_times) and now >= ready_times[cursor] else 0
+        return 960 if cursor < len(ready_times) and now >= ready_times[cursor] else 0
 
     def read(count, **kwargs):
         nonlocal cursor
-        assert count == 1536 and available()
+        assert count == 960 and available()
         cursor += 1
         return np.ones((count, 2), dtype=np.float32).tobytes()
 
@@ -80,28 +80,32 @@ def test_idle_loopback_keeps_periodic_vad_clock_running(capture):
     detector = VADEndpointDetector(.6, .35, 1000, 8, periodic_asr=True)
     requests = []
     actual_frames = 0
+    pending = np.empty(0, dtype=np.float32)
 
     def consume(item):
-        nonlocal actual_frames
+        nonlocal actual_frames, pending
         pcm, mic_rms = item
-        assert len(pcm) == N and mic_rms is None
-        voiced = bool(np.any(pcm))
-        actual_frames += voiced
-        if request := detector.process(pcm, .8 if voiced else .1):
-            requests.append((now, request))
+        assert len(pcm) == N and mic_rms is None  # Capture and VAD both use 20 ms frames.
+        actual_frames += bool(np.any(pcm))
+        pending = np.concatenate((pending, pcm))
+        while len(pending) >= N:
+            vad_frame, pending = pending[:N], pending[N:]
+            voiced = bool(np.any(vad_frame))
+            if request := detector.process(vad_frame, .8 if voiced else .1):
+                requests.append((now, request))
 
     capture.audio_queue = Mock()
     capture.audio_queue.put_nowait.side_effect = consume
     with patch.object(audio_capture, "time", SimpleNamespace(monotonic=lambda: now, sleep=sleep)):
         capture._read_loop()
 
-    assert actual_frames == 314  # No real packet lost or replayed.
+    assert actual_frames == 500  # No real packet lost or replayed.
     assert requests[0][1].reason == "periodic"
-    assert requests[0][1].end == 2048 * 16
+    assert requests[0][1].end == 2000 * 16
     first_end, first_request = requests[1]
     assert first_request.reason == "silence"
-    assert 1.0 <= first_end - 2.048 < 1.15
-    assert first_request.end == (2048 + 33 * 32) * 16
+    assert 1.0 <= first_end - 2.0 < 1.15
+    assert first_request.end == 3020 * 16
     second_round = requests[2][1].speech
     assert second_round is not first_request.speech
     assert second_round.origin / 16000 > 16.9
@@ -115,8 +119,8 @@ def test_idle_loopback_preserves_partial_packet_and_mixes_microphone(capture):
 
     now = 0.0
     capture._device_name = "Test loopback"
-    capture._stream.get_read_available.return_value = 768  # 16 ms at 48 kHz
-    capture._stream.read.return_value = np.ones((768, 2), dtype=np.float32).tobytes()
+    capture._stream.get_read_available.return_value = 480  # Half a 20 ms frame at 48 kHz
+    capture._stream.read.return_value = np.ones((480, 2), dtype=np.float32).tobytes()
     capture._mic_buf = np.full(N, .25, dtype=np.float32)
 
     def sleep(seconds):
@@ -137,8 +141,8 @@ def test_idle_loopback_preserves_partial_packet_and_mixes_microphone(capture):
     with patch.object(audio_capture, "time", SimpleNamespace(monotonic=lambda: now, sleep=sleep)):
         capture._read_loop()
     capture.audio_queue.put_nowait.assert_called_once()
-    capture._stream.read.assert_called_once_with(768, exception_on_overflow=False)
-    assert .064 <= now < .075
+    capture._stream.read.assert_called_once_with(480, exception_on_overflow=False)
+    assert .040 <= now < .050
 
 
 def frame(i):
@@ -187,8 +191,9 @@ class FakeLibrary:
     def open_asr(self, *args):
         self.open_args = args
         return self.asr
-    def open_vad(self, path):
+    def open_vad(self, path, euphon_path):
         self.vad_path = path
+        self.euphon_path = euphon_path
         return self.vad
 
 
@@ -197,12 +202,15 @@ def worker(tmp_path, monkeypatch):
     active = []
 
     def start(probabilities, max_speech=5.0, min_speech_ms=0, *, periodic_asr=False,
-              asr=None, periodic_interval_ms=2048):
+              asr=None, periodic_interval_ms=2000):
         asr_path, vad_path = tmp_path / "speech.gguf", tmp_path / "vad.bin"
         asr_path.touch()
         vad_path.touch()
-        cfg = ASRSettings(tmp_path, asr_path, vad_path, "cohere_v2", "ja", .6, .35, 32,
-                          max_speech, min_speech_ms, periodic_asr, periodic_interval_ms)
+        euphon_path = tmp_path / "euphon.gguf"
+        euphon_path.touch()
+        cfg = ASRSettings(tmp_path, asr_path, vad_path, "cohere_v2", "ja", .6, .35, 20,
+                          max_speech, min_speech_ms, periodic_asr, periodic_interval_ms,
+                          euphon_path=euphon_path)
         lib = FakeLibrary(probabilities)
         if asr is not None:
             lib.asr = asr
@@ -249,11 +257,11 @@ def test_frames_and_workers_are_independent(worker):
         generation, text, elapsed, language, vad_ms = results.get(timeout=1)
         assert (generation, text, language) == (7, "認識結果", "ja")
         assert elapsed >= 0
-        assert vad_ms == 96
+        assert vad_ms == 60
 
 
 def test_max_speech_queues_while_previous_asr_is_running(worker):
-    engine, lib, results, _, cfg = worker([.8] * 9 + [.1, .1], .128)
+    engine, lib, results, _, cfg = worker([.8] * 9 + [.1, .1], .080)
     engine.feed_audio(np.concatenate([frame(i) for i in range(4)]))
     assert lib.asr.started.wait(3)
     assert engine.vad_status == "SPEECH"
@@ -265,7 +273,7 @@ def test_max_speech_queues_while_previous_asr_is_running(worker):
     assert len(lib.asr.audio) == results.qsize() == 3
     for segment, indices in zip(lib.asr.audio, [range(4), range(4, 8), range(8, 10)]):
         np.testing.assert_array_equal(segment, np.repeat(indices, N))
-        assert results.get(timeout=1)[4] == len(indices) * 32
+        assert results.get(timeout=1)[4] == len(indices) * 20
 
 
 def test_periodic_asr_keeps_pcm_prefix_when_native_text_drops_it(worker, caplog):
@@ -305,15 +313,15 @@ def test_periodic_asr_keeps_pcm_prefix_when_native_text_drops_it(worker, caplog)
     model = ASRModel(lib, "cohere.gguf", "cohere_v2", "ja")
     model.release = release
     caplog.set_level("INFO", logger="LiveTranslate.ASR.CrispASR")
-    probabilities = [.8] * 226 + [.1, .1]
-    engine, _, results, _, _ = worker(probabilities, max_speech=7.168, periodic_asr=True,
-                                     asr=model, periodic_interval_ms=1024)
+    probabilities = [.8] * 353 + [.1, .1]
+    engine, _, results, _, _ = worker(probabilities, max_speech=7.0, periodic_asr=True,
+                                     asr=model, periodic_interval_ms=1000)
     pcm = np.arange(len(probabilities) * N, dtype=np.float32)
     try:
-        engine.feed_audio(pcm[:64*N])
+        engine.feed_audio(pcm[:100*N])
         assert started.wait(3)
         # Non-frame-aligned capture chunks still preserve the request ends.
-        for start in range(64*N, len(pcm), 733):
+        for start in range(100*N, len(pcm), 733):
             engine.feed_audio(pcm[start:start+733])
         wait_until(lambda: engine._session.segments.qsize() == 6)
         assert results.empty()
@@ -323,8 +331,8 @@ def test_periodic_asr_keeps_pcm_prefix_when_native_text_drops_it(worker, caplog)
 
     cut = 216 * 160
     expected_ranges = [
-        (0, 64*N), (0, 96*N), (0, 128*N), (0, 160*N),
-        (cut, 192*N), (cut, 224*N), (224*N, 228*N),
+        (0, 100*N), (0, 150*N), (0, 200*N), (0, 250*N),
+        (cut, 300*N), (cut, 350*N), (350*N, 355*N),
     ]
     for actual, (start, end) in zip(audio, expected_ranges, strict=True):
         np.testing.assert_array_equal(actual, pcm[start:end])
@@ -345,40 +353,40 @@ def test_periodic_asr_keeps_pcm_prefix_when_native_text_drops_it(worker, caplog)
     assert all(record.vad_triggered_wall_time <= record.asr_completed_wall_time for record in reports)
     records = [record.getMessage() for record in reports]
     assert len(records) == 7
-    assert "periodic: 0–4096 ms" in records[2] and "PCM 65536 samples" in records[2]
+    assert "periodic: 0–4000 ms" in records[2] and "PCM 64000 samples" in records[2]
     assert "1 punctuation marks): keep start at 0 ms" in records[2]
-    assert "periodic: 0–5120 ms" in records[3]
+    assert "periodic: 0–5000 ms" in records[3]
     assert "配信にも映ってない。えっ何でそれ?" in records[3] and "next start 2160 ms" in records[3]
-    assert "periodic: 2160–6144 ms" in records[4]
-    assert "endpoint (max speech): 2160–7168 ms" in records[5]
-    assert "endpoint (silence): 0–128 ms" in records[6] and "round start 7168 ms" in records[6]
+    assert "periodic: 2160–6000 ms" in records[4]
+    assert "endpoint (max speech): 2160–7000 ms" in records[5]
+    assert "endpoint (silence): 0–100 ms" in records[6] and "round start 7000 ms" in records[6]
 
 
 def test_periodic_max_speech_ends_round_and_restarts_schedule():
     detector = VADEndpointDetector(.6, .35, 1000, 8, periodic_asr=True)
     requests = [
-        result for i in range(314)
+        result for i in range(514)
         if (result := detector.process(frame(i), .8)) is not None
     ]
     assert [(request.end // 16, request.final) for request in requests] == [
-        (2048, False), (4096, False), (6144, False), (8000, True), (2048, False),
+        (2000, False), (4000, False), (6000, False), (8000, True), (2000, False),
     ]
     assert requests[0].speech is requests[-2].speech
     assert requests[-1].speech is not requests[-2].speech
-    assert requests[-1].speech.frames[0][0] == 250
+    assert requests[-1].speech.frames[0][0] == 400
 
 
 def test_periodic_punctuation_cuts_reset_only_max_speech_clock():
     from livetranslate.asr.crispasr import _CaptureSession
 
     detector = VADEndpointDetector(.6, .35, 1000, 8, periodic_asr=True,
-                                   periodic_interval_ms=1024)
+                                   periodic_interval_ms=1000)
     session = _CaptureSession(Mock(), 7)
     model = Mock()
-    pcm = np.arange(450 * N, dtype=np.float32)
+    pcm = np.arange(650 * N, dtype=np.float32)
     requests = []
     starts = []
-    cuts = {3072: 2160 * 16, 5120: 4320 * 16}
+    cuts = {3000: 2160 * 16, 5000: 4320 * 16}
 
     def transcribe(audio, *, find_sentence_cut=False):
         end = requests[-1].end
@@ -391,7 +399,7 @@ def test_periodic_punctuation_cuts_reset_only_max_speech_clock():
         return "まだ続く。", None
 
     model.transcribe.side_effect = transcribe
-    for i in range(450):
+    for i in range(650):
         request = detector.process(pcm[i*N:(i+1)*N], .8)
         if request is None:
             continue
@@ -404,7 +412,7 @@ def test_periodic_punctuation_cuts_reset_only_max_speech_clock():
     # The original 8 s boundary is ignored. The latest cut (4.32 s)
     # extends it to 12.32 s, without shifting the periodic schedule.
     assert [(r.end // 16, r.reason) for r in requests] == [
-        (ms, "periodic") for ms in range(2048, 12320, 1024)
+        (ms, "periodic") for ms in range(2000, 12320, 1000)
     ] + [(12320, "max speech")]
     assert starts[:5] == [0, 0, 2160 * 16, 2160 * 16, 4320 * 16]
     assert starts[-1] == 4320 * 16
@@ -419,12 +427,12 @@ def test_periodic_punctuation_cuts_reset_only_max_speech_clock():
 def test_periodic_silence_reuses_the_previous_asr_start_after_two_splits():
     from livetranslate.asr.crispasr import _CaptureSession
 
-    detector = VADEndpointDetector(.6, .35, 32, 8, periodic_asr=True,
-                                   periodic_interval_ms=1024)
+    detector = VADEndpointDetector(.6, .35, 40, 8, periodic_asr=True,
+                                   periodic_interval_ms=1000)
     engine = Mock()
     session = _CaptureSession(engine, 7)
     model = Mock()
-    pcm = np.arange(102 * N, dtype=np.float32)
+    pcm = np.arange(163 * N, dtype=np.float32)
     first_cut, second_cut = 1350 * 16, 2600 * 16
     full_result = "新しい二文目です。最後まで話しました。"
     model.transcribe.side_effect = [
@@ -433,17 +441,17 @@ def test_periodic_silence_reuses_the_previous_asr_start_after_two_splits():
         full_result,
     ]
     requests = []
-    for i in range(102):
-        request = detector.process(pcm[i*N:(i+1)*N], .8 if i < 100 else .1)
+    for i in range(163):
+        request = detector.process(pcm[i*N:(i+1)*N], .8 if i < 160 else .1)
         if request is not None:
             requests.append(request)
             session._run_periodic_asr(model, request, "ja")
 
     assert [(request.reason, request.end) for request in requests] == [
-        ("periodic", 64*N), ("periodic", 96*N), ("silence", 102*N),
+        ("periodic", 100*N), ("periodic", 150*N), ("silence", 163*N),
     ]
     for call, (start, end) in zip(model.transcribe.call_args_list,
-                                 [(0, 64*N), (first_cut, 96*N), (first_cut, 102*N)], strict=True):
+                                 [(0, 100*N), (first_cut, 150*N), (first_cut, 163*N)], strict=True):
         np.testing.assert_array_equal(call.args[0], pcm[start:end])
     assert [call.args[5:] for call in engine.on_result.call_args_list] == [
         ("一文目です。", False), ("二文目です。", False), (full_result, True),
@@ -453,25 +461,27 @@ def test_periodic_silence_reuses_the_previous_asr_start_after_two_splits():
 
 
 def test_periodic_custom_interval_on_frame_grid_and_live_update():
-    detector = VADEndpointDetector(.6, .35, 1000, 8, periodic_asr=True, periodic_interval_ms=1024)
+    detector = VADEndpointDetector(.6, .35, 1000, 8, periodic_asr=True, periodic_interval_ms=1000)
+    with pytest.raises(ValueError):
+        detector.update_parameters(.6, .35, 1000, 8, 320, 1024)
     times = []
-    for i in range(220):
-        if i == 130:
-            detector.update_parameters(.6, .35, 1000, 8, 324, 2048)
-        elif i == 180:
-            detector.update_parameters(.6, .35, 1000, 8, 324, 1024)
+    for i in range(352):
+        if i == 208:
+            detector.update_parameters(.6, .35, 1000, 8, 320, 2000)
+        elif i == 288:
+            detector.update_parameters(.6, .35, 1000, 8, 320, 1000)
         request = detector.process(frame(i), .8)
         if request is not None:
             times.append(request.end // 16)
-    assert times == [2048, 3072, 4096, 5792, 6816]
+    assert times == [2000, 3000, 4000, 5780, 6780]
 
 
 def test_live_settings_preserve_workers_buffer_and_language(worker):
-    engine, lib, results, status, cfg = worker([.8] * 7 + [.5, .5, .1, .1], .128)
+    engine, lib, results, status, cfg = worker([.8] * 7 + [.5, .5, .1, .1], .080)
     session = engine._session
     engine.feed_audio(np.concatenate([frame(i) for i in range(4)]))
     assert lib.asr.started.wait(3)
-    live = replace(cfg, max_speech=.256, threshold=.7,
+    live = replace(cfg, max_speech=.160, threshold=.7,
                    neg_threshold=.6, min_silence_ms=0, language="en")
     engine.update_runtime_settings(live)
     assert engine._session is session
@@ -513,22 +523,22 @@ def test_vad_reading_tracks_native_frames_and_applied_thresholds(worker):
 
 def test_vad_confirms_silence_with_preroll_and_excludes_unconfirmed_tail():
     detector = VADEndpointDetector(.6, .35, 100, min_speech_ms=0)
-    probs = [.05, .2, .6, .9, .1, .2, .4, .2, .1]
+    probs = [.05, .2, .6, .9, .1, .2, .4, .2, .1, .1]
     output = [detector.process(frame(i), p) for i, p in enumerate(probs)]
     assert all(x is None for x in output[:-1])
     np.testing.assert_array_equal(output[-1], np.repeat([1, 2, 3, 4], N))
     assert not detector.in_speech
 
-    # 500 ms of low probability is not confirmed until the next 32 ms frame.
+    # Confirmation uses the first low frame as the endpoint, then waits 500 ms.
     detector = VADEndpointDetector(.6, .35, 500, min_speech_ms=0)
     detector.process(frame(0), .8)
-    for i in range(1, 17):
+    for i in range(1, 26):
         assert detector.process(frame(i), .1) is None
-    np.testing.assert_array_equal(detector.process(frame(17), .1), np.repeat([0, 1], N))
+    np.testing.assert_array_equal(detector.process(frame(26), .1), np.repeat([0, 1], N))
 
 
 def test_vad_cut_during_pending_silence_never_replays_or_emits_empty_audio():
-    detector = VADEndpointDetector(.6, .35, 96, max_speech=.128, min_speech_ms=0)
+    detector = VADEndpointDetector(.6, .35, 60, max_speech=.080, min_speech_ms=0)
     for i, p in enumerate([.8, .8, .1]):
         assert detector.process(frame(i), p) is None
     np.testing.assert_array_equal(detector.process(frame(3), .1), np.repeat(range(4), N))
@@ -540,7 +550,7 @@ def test_vad_cut_during_pending_silence_never_replays_or_emits_empty_audio():
     assert detector.last_end_sample == 4 * N
 
     # If natural confirmation and maximum duration occur together, prefer silence.
-    detector = VADEndpointDetector(.6, .35, 64, max_speech=.128, min_speech_ms=0)
+    detector = VADEndpointDetector(.6, .35, 40, max_speech=.080, min_speech_ms=0)
     for i, p in enumerate([.8, .1, .1]):
         assert detector.process(frame(i), p) is None
     np.testing.assert_array_equal(detector.process(frame(3), .1), np.repeat([0, 1], N))
@@ -548,21 +558,21 @@ def test_vad_cut_during_pending_silence_never_replays_or_emits_empty_audio():
 
 
 def test_min_speech_discards_short_confirmed_segment_and_keeps_next(worker):
-    # First endpoint length: 3 frames (96 ms); second: 8 frames (256 ms).
+    # First endpoint length: 3 frames (60 ms); second: 13 frames (260 ms).
     # Both are confirmed with one additional low-probability frame.
-    probs = [.1, .8, .1, .1, .1] + [.8] * 6 + [.1, .1]
+    probs = [.1, .8, .1, .1, .1] + [.8] * 11 + [.1, .1]
     engine, lib, results, _, _ = worker(probs, min_speech_ms=250)
     lib.asr.release.set()
     engine.feed_audio(np.concatenate([frame(i) for i in range(len(probs))]))
     engine.finish()
     assert len(lib.asr.audio) == results.qsize() == 1
-    np.testing.assert_array_equal(lib.asr.audio[0], np.repeat(range(4, 12), N))
+    np.testing.assert_array_equal(lib.asr.audio[0], np.repeat(range(4, 17), N))
 
 
-@pytest.mark.parametrize("min_ms,accepted", [(256, True), (257, False)])
+@pytest.mark.parametrize("min_ms,accepted", [(160, True), (161, False)])
 def test_min_speech_uses_endpoint_not_confirmation_time(min_ms, accepted):
     detector = VADEndpointDetector(.6, .35, 250, min_speech_ms=min_ms)
-    probs = [.8] * 7 + [.1] * 9  # 256 ms endpoint, then 256 ms confirmation.
+    probs = [.8] * 7 + [.1] * 14  # 160 ms endpoint, then 260 ms confirmation.
     output = [detector.process(frame(i), p) for i, p in enumerate(probs)]
     assert all(value is None for value in output[:-1])
     assert not detector.in_speech and detector.last_end_sample == 8 * N
@@ -574,17 +584,17 @@ def test_min_speech_uses_endpoint_not_confirmation_time(min_ms, accepted):
 
 
 def test_min_speech_hot_update_during_pending_silence_and_forced_cuts():
-    detector = VADEndpointDetector(.6, .35, 64, min_speech_ms=250)
+    detector = VADEndpointDetector(.6, .35, 40, min_speech_ms=250)
     for i, p in enumerate([.8, .1, .1]):
         assert detector.process(frame(i), p) is None
-    detector.update_parameters(.6, .35, 64, 5.0, 64)
+    detector.update_parameters(.6, .35, 40, 5.0, 40)
     np.testing.assert_array_equal(detector.process(frame(3), .1), np.repeat(range(2), N))
 
-    detector = VADEndpointDetector(.6, .35, 64, max_speech=.128)
+    detector = VADEndpointDetector(.6, .35, 40, max_speech=.080)
     for i in range(4):
         assert detector.process(frame(i), .8) is None
     assert detector.in_speech and detector.start_sample == detector.last_end_sample == 4 * N
-    detector.update_parameters(.6, .35, 64, .128, 128)
+    detector.update_parameters(.6, .35, 40, .080, 80)
     for i in range(4, 7):
         assert detector.process(frame(i), .8) is None
     np.testing.assert_array_equal(detector.process(frame(7), .8), np.repeat(range(4, 8), N))
@@ -601,16 +611,20 @@ def test_native_streaming_vad_keeps_context_and_frees_it():
     lib = Mock()
     lib.vad_defaults.return_value = VADContextParams(4, True, 0)
     lib.vad_init.return_value = 99
-    lib.vad_enable_context.return_value = True
     lib.vad_reset.return_value = lib.vad_continue.return_value = True
     lib.vad_count.return_value = 1
     lib.vad_probs.return_value = (C.c_float * 1)(.75)
-    vad = SileroVAD(lib, "vad.bin")
+    vad = SileroEuphonVAD(lib, "vad.bin", "euphon.gguf")
+    assert lib.vad_init.call_args.args[0] == b"vad.bin+euphon.gguf"
+    lib.vad_enable_context.assert_not_called()
     params = lib.vad_init.call_args.args[1]
     assert not params.use_gpu and params.n_threads == 1
     assert vad.probability(frame(0)) == vad.probability(frame(1)) == .75
     lib.vad_reset.assert_called_once()
     lib.vad_continue.assert_called_once()
+    assert lib.vad_reset.call_args.args[-1] == lib.vad_continue.call_args.args[-1] == 320
+    with pytest.raises(ValueError, match="320 samples"):
+        vad.probability(np.zeros(512, dtype=np.float32))
     vad.close()
     lib.vad_free.assert_called_once_with(99)
 
@@ -652,8 +666,9 @@ def test_hot_settings_keep_model_and_source_change_restarts_session():
     app = object.__new__(LiveTranslateApp)
     app._config = {"audio": {"sample_rate": 16000}, "asr": {"language": "ja"}}
     app._asr_lock = threading.RLock()
-    engine = app._asr = CrispASREngine(ASRSettings.from_settings({}, "ja"), Mock(), Mock())
-    app._asr_config_key = ({}, "ja")
+    legacy = {"periodic_asr": False}
+    engine = app._asr = CrispASREngine(ASRSettings.from_settings(legacy, "ja"), Mock(), Mock())
+    app._asr_config_key = (legacy, "ja")
     app._asr_generation = 7
     app._audio = Mock(source_revision=1)
     app._crispasr_audio_revision = 1
@@ -664,11 +679,12 @@ def test_hot_settings_keep_model_and_source_change_restarts_session():
     app._process_segment_text = Mock()
     app._on_crispasr_result(7, "old", 12, "ja", 320)
     app._configure_crispasr({"asr_language": "en", CRISPASR_SETTINGS: {
+        "periodic_asr": False,
         "max_speech": 2.5, "vad_threshold": .7, "neg_threshold": .2,
         "vad_min_silence_duration_ms": 100, "vad_min_speech_duration_ms": 320,
     }})
     assert app._asr is engine and app._asr_generation == 7
-    assert engine.settings.vad_parameters == (.7, .2, 100, 2.5, 320, 2048)
+    assert engine.settings.vad_parameters == (.7, .2, 100, 2.5, 320, 2000)
     app._start_crispasr_session.assert_not_called()
     app._on_crispasr_result(7, "new", 13, "en", 640)
     app._asr_queue.put(None)
@@ -676,7 +692,7 @@ def test_hot_settings_keep_model_and_source_change_restarts_session():
     assert [c.args for c in app._process_segment_text.call_args_list] == [
         ("old", "ja", 12, 320, None, None), ("new", "en", 13, 640, None, None)]
     app._audio.source_revision = 2
-    app._configure_crispasr({CRISPASR_SETTINGS: {"max_speech": 2.5}})
+    app._configure_crispasr({CRISPASR_SETTINGS: {"periodic_asr": False, "max_speech": 2.5}})
     app._start_crispasr_session.assert_called_once_with()
 
 

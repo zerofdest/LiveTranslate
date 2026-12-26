@@ -12,6 +12,12 @@ DEFAULT_UI_LANGUAGE = "en"
 DEFAULT_UI_FONT_FAMILY = "Segoe UI"
 DEFAULT_UI_FONT_SIZE = 9
 
+# One shared timing grid for capture, paired VAD and periodic ASR.
+ASR_SAMPLE_RATE = 16000
+ASR_VAD_FRAME_MS = 20
+ASR_VAD_FRAME_SAMPLES = ASR_SAMPLE_RATE * ASR_VAD_FRAME_MS // 1000
+PERIODIC_FIRST_TRIGGER_MS = 2000
+
 # ASR filler-only segments discarded before subtitles and translation.
 ASR_IGNORED_TEXTS = frozenset({"あっ", "うん", "その", "えっ", "あの", "Okay", "Ha", 
                                "Ah", "Yeah", "Oh", "おい", "はい", "はっ", "はね", 
@@ -22,8 +28,8 @@ ASR_IGNORED_TEXTS = frozenset({"あっ", "うん", "その", "えっ", "あの",
 STARTUP_CONFIG = {
     "audio": {
         "device": None,
-        "sample_rate": 16000,  # CrispASR native input requires 16 kHz
-        "chunk_duration": 0.032,  # seconds, one 512-sample VAD frame
+        "sample_rate": ASR_SAMPLE_RATE,
+        "chunk_duration": ASR_VAD_FRAME_MS / 1000,
     },
     "asr": {"language": DEFAULT_SOURCE_LANGUAGE},
     "translation": {
@@ -105,7 +111,7 @@ HAAS_ASR_MODEL = "haas-ja-v1.5"
 ASR_LANGUAGE_MODELS_KEY = "asr_language_models"
 DEFAULT_ASR_LANGUAGE_MODELS = {"ja": HAAS_ASR_MODEL, "other": ASR_DEFAULT}
 
-VAD_DEFAULT = "ggml-silero-v6.3.0"
+VAD_DEFAULT = "silero+euphon"
 
 ASR_PARAMETER_DEFAULTS = {
     "max_speech": 5.0,  # seconds
@@ -117,9 +123,10 @@ ASR_PARAMETER_DEFAULTS = {
 
 
 PERIODIC_ASR_KEY = "periodic_asr"
-PERIODIC_INTERVAL_STEP_MS = 32
+PERIODIC_ASR_DEFAULT = True
+PERIODIC_INTERVAL_STEP_MS = ASR_VAD_FRAME_MS
 PERIODIC_ASR_DEFAULTS = {
-    "periodic_interval_ms": 2048,
+    "periodic_interval_ms": PERIODIC_FIRST_TRIGGER_MS,
     "max_speech": 10.0,
     "vad_min_silence_duration_ms": 1000,
 }

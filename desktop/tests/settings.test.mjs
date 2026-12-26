@@ -2,24 +2,29 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { bounded, clone, imagePath, maxInterval, modelRecord, parseExtra } from '../src/settings/fields.js'
 
-test('periodic intervals use whole VAD frames up to half Max speech', () => {
-  assert.equal(maxInterval(.064), 32)
-  assert.equal(maxInterval(.576), 288)
-  assert.equal(maxInterval(10), 4992)
-  assert.equal(maxInterval(4.096), 2048)
-  assert.equal(bounded(2049, 32, maxInterval(5), 32), 2048)
-  assert.equal(bounded(10000, 32, maxInterval(1), 32), 480)
-  assert.equal(bounded(0, 32, maxInterval(1), 32), 32)
-  for (let ms = 64; ms <= 60000; ms += 32) {
-    assert.equal(maxInterval(ms / 1000), Math.floor(ms / 64) * 32)
+test('periodic intervals use the configured VAD frame step up to half Max speech', () => {
+  const step = 20
+  assert.equal(maxInterval(.04, step), 20)
+  assert.equal(maxInterval(.576, step), 280)
+  assert.equal(maxInterval(10, step), 5000)
+  assert.equal(maxInterval(4, step), 2000)
+  assert.equal(maxInterval(4.096, step), 2040)
+  assert.equal(bounded(2001, step, maxInterval(5, step), step), 2000)
+  assert.equal(bounded(2048, step, maxInterval(5, step), step), 2040)
+  assert.equal(bounded(10000, step, maxInterval(1, step), step), 500)
+  assert.equal(bounded(0, step, maxInterval(1, step), step), 20)
+  for (let ms = 40; ms <= 60000; ms += step) {
+    assert.equal(maxInterval(ms / 1000, step), Math.floor(ms / (2 * step)) * step)
   }
+  // The helper takes the backend timing metadata instead of embedding its own step.
+  assert.equal(maxInterval(1, 40), 480)
 })
 
 test('numeric widgets keep negative llama flags and native precision', () => {
   assert.equal(bounded(-10, -2, 100), -2)
   assert.equal(bounded(1.67, -2, 100), 2)
-  assert.equal(bounded(.035, .032, 3600, .001), .035)
-  assert.equal(bounded(.0001, .032, 3600, .001), .032)
+  assert.equal(bounded(.035, .020, 3600, .001), .035)
+  assert.equal(bounded(.0001, .020, 3600, .001), .020)
   assert.equal(bounded(.87006, 0, 1, .01), .87)
 })
 

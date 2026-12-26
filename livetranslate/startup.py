@@ -13,7 +13,7 @@ from contextlib import contextmanager
 
 from livetranslate.config.ipc import managed_request
 ORIGIN_ENV = "LIVETRANSLATE_STARTUP_ORIGIN_NS"
-REQUIRED = ("GUI ready", "Audio ready", "ASR model ready", "Silero VAD ready",
+REQUIRED = ("GUI ready", "Audio ready", "ASR model ready", "silero+euphon VAD ready",
             "Translation client ready", "Pipeline workers ready", "Active ASR/VAD session ready")
 DURATIONS = (
     ("Minimal bootstrap imports", "GUI process entry", "Minimal bootstrap imports completed"),
@@ -32,7 +32,7 @@ DURATIONS = (
     ("CrispASR DLL initialization", "CrispASR DLL initialization started", "CrispASR DLL loaded"),
     ("Audio initialization", "Audio initialization started", "Audio ready"),
     ("ASR model load", "ASR model load started", "ASR model ready"),
-    ("VAD model load", "VAD model load started", "Silero VAD ready"),
+    ("VAD model load", "VAD model load started", "silero+euphon VAD ready"),
     ("Translation model load", "llama.cpp model load started", "llama.cpp model ready"),
 )
 _local_trace = None
@@ -93,7 +93,7 @@ class StartupTrace:
             # Report as soon as each independent branch has resolved.
             gui = "GUI ready" in self.events or any(k.startswith("FAILED: GUI") for k in self.events)
             audio = "Audio ready" in self.events or any(k.startswith(("FAILED: Audio", "FAILED: GUI")) for k in self.events)
-            asr = "Silero VAD ready" in self.events or any(k.startswith(("FAILED: ASR", "FAILED: VAD")) for k in self.events)
+            asr = "silero+euphon VAD ready" in self.events or any(k.startswith(("FAILED: ASR", "FAILED: VAD")) for k in self.events)
             tl = not self.local_model or self.translation_ready.is_set() or self.translation_failed.is_set()
             if gui and audio and asr and tl:
                 self._report_locked()

@@ -3,6 +3,7 @@
 from livetranslate.config.defaults import (
     ASR_DEFAULT, HAAS_ASR_MODEL, VAD_DEFAULT, ASR_PARAMETER_DEFAULTS as DEFAULTS, PERIODIC_ASR_KEY,
     DEFAULT_ASR_LANGUAGE_MODELS, PERIODIC_ASR_DEFAULTS, PERIODIC_INTERVAL_STEP_MS,
+    ASR_VAD_FRAME_MS,
 )
 from decimal import Decimal
 import re
@@ -12,7 +13,11 @@ from livetranslate.paths import CRISPASR_DIR, MODEL_DIR, resolve_user_path
 
 CRISPASR_SETTINGS = "crispasr_local"
 CRISPASR_EXECUTABLE = "crispasr.exe"
-CRISPASR_VERSION = (0, 8, 60)  # Minimum supported runtime version.
+CRISPASR_VERSION = (0, 8, 60)  # Baseline ABI; --help must also advertise the ensemble.
+CRISPASR_REQUIRED_COMMIT = "13647155160146c922dca0176cde0a43e1b0ac52"
+CRISPASR_ADAPTED_COMMIT = "c8621443d678b8335fb980ce93697b904a3c345b"
+# No compatible prebuilt release is published yet. Keep the old catalog
+# for hardware/package metadata; setup must retain a verified current build.
 CRISPASR_RELEASE_URL = "https://github.com/CrispStrobe/CrispASR/releases/tag/v0.8.60"
 CRISPASR_DOWNLOAD_URL = "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.60"
 CRISPASR_PACKAGES = tuple(
@@ -45,16 +50,26 @@ ASR_MODELS[HAAS_ASR_MODEL] = Asset(
     "656 MB",
     "f28ef2fb29850a0b9994e7dbfecf180b45a44227f48b065db04d9a5669bb1c55",
 )
+# The VAD is one fixed ensemble with two independently downloaded files.
+# Tuple order matches the native "silero-path+euphon-path" model specification.
 VAD_MODELS = {
-    "ggml-silero-v6.3.0": Asset(
-        "ggml-silero-v6.3.0.bin",
-        "https://huggingface.co/cstr/silero-vad-GGUF/resolve/main/ggml-silero-v6.3.0.bin?download=true",
-        model_magic=(b"GGUF", b"ggml", b"lmgg"),
-    )
+    VAD_DEFAULT: (
+        Asset(
+            "ggml-silero-v6.3.0.bin",
+            "https://huggingface.co/cstr/silero-vad-GGUF/resolve/baa429e63d02402131ff3ed4369e9b40d4981627/ggml-silero-v6.3.0.bin?download=true",
+            "885 KB",
+            model_magic=(b"GGUF", b"ggml", b"lmgg"),
+        ),
+        Asset(
+            "euphon-vad-r-q8_0.gguf",
+            "https://huggingface.co/tetiai/euphon-vad-r-GGUF/resolve/b5aae6f9348292cd5b737601e8eedbc9fb87d5cc/euphon-vad-r-q8_0.gguf?download=true",
+            "7.17 MB",
+        ),
+    ),
 }
 # Shared by every ASR model. Keep overrides directly under crispasr_local,
 # not under a model name.
-MAX_SPEECH_MIN_S = 0.032
+MAX_SPEECH_MIN_S = ASR_VAD_FRAME_MS / 1000
 MAX_SPEECH_MAX_S = 3600.0
 PERIODIC_MAX_SPEECH_MIN_S = 2 * PERIODIC_INTERVAL_STEP_MS / 1000
 
@@ -112,6 +127,6 @@ def asr_restart_key(settings):
         resolve_user_path(local.get("crispasr_path") or CRISPASR_DIR).resolve(),
         local.get("asr_model") or ASR_DEFAULT,
         resolve_user_path(local.get("model_path") or MODEL_DIR).resolve(),
-        local.get("vad_model") or VAD_DEFAULT,
+        VAD_DEFAULT,
         resolve_user_path(local.get("vad_model_path") or MODEL_DIR).resolve(),
     )

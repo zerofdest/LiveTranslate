@@ -7,8 +7,10 @@ import { maxInterval } from './fields.js'
 
 const { t, draft, meta, devices, refreshDevices, scanning } = inject('editor')
 const asr = draft.crispasr_local
+const timing = meta.asrTiming
+const intervalStep = timing.periodicIntervalStepMs
 const mode = computed(() => asr.periodic_asr ? asr.periodic_asr_parameters : asr)
-const limit = computed(() => maxInterval(asr.periodic_asr_parameters.max_speech))
+const limit = computed(() => maxInterval(asr.periodic_asr_parameters.max_speech, intervalStep))
 watch(limit, max => {
   const periodic = asr.periodic_asr_parameters
   periodic.periodic_interval_ms = Math.min(periodic.periodic_interval_ms, max)
@@ -67,9 +69,7 @@ function withSaved(list, saved, special) {
         </select>
       </label>
       <label>{{ t('crispasr_vad_model') }}
-        <select v-model="asr.vad_model">
-          <option v-for="model in meta.vadModels" :key="model">{{ model }}</option>
-        </select>
+        <input value="silero+euphon" readonly aria-readonly="true" spellcheck="false">
       </label>
       <AssetPath group="asr" :label="t('local_model_path')" />
       <AssetPath group="vad" :label="t('crispasr_vad_model_path')" />
@@ -81,11 +81,11 @@ function withSaved(list, saved, special) {
     <div class="fields">
       <label class="check wide"><input type="checkbox" v-model="asr.periodic_asr">{{ t('crispasr_periodic_asr') }}</label>
       <label>{{ t('crispasr_max_speech') }}
-        <NumberInput v-model="mode.max_speech" :min="asr.periodic_asr ? .064 : .032" :max="3600" :step=".001" unit="s" />
+        <NumberInput v-model="mode.max_speech" :min="asr.periodic_asr ? timing.periodicMaxSpeechMinS : timing.maxSpeechMinS" :max="3600" :step=".001" unit="s" />
       </label>
       <label v-if="asr.periodic_asr">{{ t('crispasr_periodic_interval') }}
-        <NumberInput v-model="mode.periodic_interval_ms" :min="32" :max="limit" :step="32" unit="ms" />
-        <small class="muted">32 – {{ limit }} ms · Δ 32 ms</small>
+        <NumberInput v-model="mode.periodic_interval_ms" :min="intervalStep" :max="limit" :step="intervalStep" unit="ms" />
+        <small class="muted">{{ intervalStep }} – {{ limit }} ms · Δ {{ intervalStep }} ms</small>
       </label>
       <label>--vad-min-silence-duration-ms<NumberInput v-model="mode.vad_min_silence_duration_ms" unit="ms" /></label>
       <label>--vad-min-speech-duration-ms<NumberInput v-model="asr.vad_min_speech_duration_ms" unit="ms" /></label>

@@ -82,7 +82,7 @@ class SettingsService:
         self._path = path
         self._glossary_path = glossary_path or GLOSSARY_INDEX_FILE
         self._settings = deepcopy(saved_settings if saved_settings is not None else (store._load_saved_settings(path) or {}))
-        store._migrate_settings(self._settings)
+        store._migrate_settings(self._settings, migrate_periodic_timing=True)
         self._persisted = deepcopy(self._settings)
         self._startup_ui_lang = get_lang()
         self._started = False

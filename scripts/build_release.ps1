@@ -1,4 +1,4 @@
-# Build in an existing compatible virtual environment when available. Use a
+﻿# Build in an existing compatible virtual environment when available. Use a
 # temporary environment only when a global interpreter is selected. No settings,
 # downloaded engines, virtual environments or models go into the output.
 [CmdletBinding()]

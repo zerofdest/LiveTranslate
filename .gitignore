@@ -8,8 +8,10 @@ __pycache__/
 .tmp/
 models/
 logs/
-transcripts/
 data/
+node_modules/
+dist/
+*.log
 
 # IDE
 .vscode/
@@ -27,6 +29,5 @@ dist/
 build/
 release/
 *.egg-info/
-livetranslate/1.bat
 
 LiveTranslate.7z

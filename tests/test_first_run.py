@@ -59,7 +59,7 @@ def test_plan_matrix(version, choice, crisp, llama, memory, asr, plamo):
         f"llama-b13141-bin-win-cuda-{llama}-x64.zip",
         f"{asr}-q8_0.gguf",
         f"plamo-3-translate-{plamo}-Q4_K_M.gguf",
-        "ggml-silero-v6.3.0.bin",
+        "ggml-silero-v6.3.0.bin", "euphon-vad-r-q8_0.gguf",
     ]
     assert plan.targets[0].asset.sha256
     assert plan.targets[1].asset.sha256
@@ -129,7 +129,7 @@ def test_vulkan_plan_matrix(memory, asr, plamo):
         "crispasr-windows-x86_64-vulkan.zip",
         "llama-b13141-bin-win-vulkan-x64.zip",
         f"{asr}-q8_0.gguf", f"plamo-3-translate-{plamo}-Q4_K_M.gguf",
-        "ggml-silero-v6.3.0.bin",
+        "ggml-silero-v6.3.0.bin", "euphon-vad-r-q8_0.gguf",
     ]
     assert all(item.asset.sha256 for item in plan.targets[:2])
 

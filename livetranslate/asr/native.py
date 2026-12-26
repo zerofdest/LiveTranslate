@@ -7,6 +7,8 @@ import re
 from pathlib import Path
 import threading
 
+from livetranslate.config.defaults import ASR_SAMPLE_RATE, ASR_VAD_FRAME_SAMPLES
+
 log = logging.getLogger("LiveTranslate.ASR.Native")
 REQUIRED_DLLS = ("crispasr.dll", "ggml.dll", "ggml-base.dll", "ggml-cpu.dll")
 FLOAT_PTR = C.POINTER(C.c_float)
@@ -29,8 +31,8 @@ def _native_log(level, message, _):
     if severity < logging.WARNING and message.lstrip().startswith(b"whisper_vad_detect_speech_impl:"):
         return
     log.log(severity, "%s", message.decode("utf-8", "replace").rstrip())
-FRAME_SAMPLES = 512
-SAMPLE_RATE = 16000
+FRAME_SAMPLES = ASR_VAD_FRAME_SAMPLES
+SAMPLE_RATE = ASR_SAMPLE_RATE
 _SENTENCE_END = re.compile(r"\.+|[。！？!?]")
 
 
@@ -94,7 +96,6 @@ class CrispASRLibrary:
         self.vad_count = _bind(dll, "whisper_vad_n_probs", i, p)
         self.vad_probs = _bind(dll, "whisper_vad_probs", FLOAT_PTR, p)
         self.vad_free = _bind(dll, "whisper_vad_free", None, p)
-        self.vad_enable_context = _bind(dll, "crispasr_silero_enable_context", b, p)
         self.asr_open = _bind(dll, "crispasr_session_open_with_params", p, s, s, C.POINTER(OpenParams))
         self.asr_transcribe = _bind(dll, "crispasr_session_transcribe", p, p, FLOAT_PTR, i)
         self.asr_transcribe_lang = _bind(dll, "crispasr_session_transcribe_lang", p, p, FLOAT_PTR, i, s)
@@ -112,8 +113,8 @@ class CrispASRLibrary:
         self.asr_token_callback = _bind(dll, "crispasr_session_set_token_callback", None, p, TOKEN_CB, p)
         _bind(dll, "whisper_log_set", None, LOG_CB, p)(_native_log, None)
 
-    def open_vad(self, path):
-        return SileroVAD(self, path)
+    def open_vad(self, silero_path, euphon_path):
+        return SileroEuphonVAD(self, silero_path, euphon_path)
 
     def open_asr(self, path, backend, language):
         return ASRModel(self, path, backend, language)
@@ -135,38 +136,48 @@ def get_library(directory):
         return _library
 
 
-class SileroVAD:
-    def __init__(self, lib, path):
+class SileroEuphonVAD:
+    """Native pair on its 320-sample grid, with one uninterrupted stream state."""
+
+    def __init__(self, lib, silero_path, euphon_path):
         self.lib = lib
+        self.ctx = None
+        paths = (os.fspath(silero_path), os.fspath(euphon_path))
+        if any("+" in path for path in paths):
+            raise ValueError("CrispASR's paired VAD requires model paths without '+'")
+        # The native loader recognizes '+' and owns both model contexts. Its
+        # Euphon path uses a 320-sample hop and buffers Silero's 512-sample
+        # windows internally. Do not call crispasr_silero_enable_context on
+        # this paired context: that helper only accepts standalone Silero.
         vad_params = lib.vad_defaults()
         vad_params.use_gpu = False
         vad_params.n_threads = 1
-        self.ctx = lib.vad_init(os.fsencode(path), vad_params)
+        model_path = "+".join(paths)
+        self.ctx = lib.vad_init(os.fsencode(model_path), vad_params)
         if not self.ctx:
-            raise RuntimeError(f"Could not initialize Silero VAD: {path}")
-        # Silero v6 uses 64 samples of waveform context in addition to
-        # recurrent state. The native flag enables released-wrapper behavior.
-        if not lib.vad_enable_context(self.ctx):
-            self.close()
-            raise RuntimeError("Silero VAD must support 512-sample windows and 64-sample context")
+            raise RuntimeError(
+                f"Could not initialize silero+euphon VAD: {model_path}. "
+                "Use a CrispASR build containing commit 13647155 or newer (silero+euphon). "
+                "The v0.8.60/v0.8.61 release DLLs do not support this mode."
+            )
         self.first = True
 
     def probability(self, frame):
         frame = _pcm(frame)
         if len(frame) != FRAME_SAMPLES:
-            raise ValueError("Silero streaming expects exactly 512 samples")
+            raise ValueError("silero+euphon streaming expects exactly 320 samples (20 ms)")
         infer = self.lib.vad_reset if self.first else self.lib.vad_continue
         if not infer(self.ctx, frame.ctypes.data_as(FLOAT_PTR), len(frame)):
-            raise RuntimeError("Silero VAD inference failed")
+            raise RuntimeError("silero+euphon VAD inference failed")
         self.first = False
         if self.lib.vad_count(self.ctx) != 1:
-            raise RuntimeError("Silero VAD returned an unexpected probability count")
+            raise RuntimeError("silero+euphon VAD returned an unexpected probability count")
         probs = self.lib.vad_probs(self.ctx)
         if not probs:
-            raise RuntimeError("Silero VAD did not return probabilities")
+            raise RuntimeError("silero+euphon VAD did not return probabilities")
         probability = float(probs[0])
         if not math.isfinite(probability) or not 0 <= probability <= 1:
-            raise RuntimeError(f"Invalid Silero probability: {probability}")
+            raise RuntimeError(f"Invalid silero+euphon probability: {probability}")
         return probability
 
     def close(self):

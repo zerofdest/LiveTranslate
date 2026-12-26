@@ -60,6 +60,9 @@ fn show(app: &AppHandle, label: &str) -> tauri::Result<()> {
         if label == "settings" && !window.is_visible()? {
             app.emit_to("settings", "native", "open-settings")?;
         }
+        if label == "settings" {
+            window.set_always_on_top(false)?;
+        }
         window.show()?;
         if label == "settings" {
             window.unminimize()?;
@@ -70,7 +73,7 @@ fn show(app: &AppHandle, label: &str) -> tauri::Result<()> {
     if label == "settings" {
         editor(app, label)
             .title("LiveTranslate · Settings")
-            .always_on_top(true)
+            .always_on_top(false)
             .build()?;
     } else {
         builder(app, label)

@@ -2,8 +2,8 @@
 import os
 
 from livetranslate.asr.local_settings import (
-    ASR_MODELS, CRISPASR_PACKAGES, CRISPASR_RELEASE_URL, VAD_MODELS,
-    asr_models_for_language_group,
+    ASR_MODELS, CRISPASR_PACKAGES, CRISPASR_RELEASE_URL, VAD_DEFAULT, VAD_MODELS,
+    asr_models_for_language_group, MAX_SPEECH_MIN_S, PERIODIC_MAX_SPEECH_MIN_S,
 )
 from livetranslate.config import defaults
 from livetranslate.config.languages import (
@@ -42,6 +42,18 @@ def _changelog():
     return ""
 
 
+def _asset_metadata(item):
+    if isinstance(item, tuple):
+        components = [_asset_metadata(asset) for asset in item]
+        return {
+            "filename": " + ".join(asset["filename"] for asset in components),
+            "size": " + ".join(asset["size"] for asset in components if asset["size"]),
+            "url": "",
+            "components": components,
+        }
+    return {"filename": item.filename, "size": item.size, "url": item.url}
+
+
 def metadata():
     """Only static settings catalogs. Hardware and font probes are requested lazily."""
     return {
@@ -50,7 +62,14 @@ def metadata():
         "plamoTargets": list(PLAMO_TARGET_LANGUAGES),
         "uiLanguages": list(UI_LANGUAGES),
         "asrModels": list(ASR_MODELS),
-        "vadModels": list(VAD_MODELS),
+        "vadModel": VAD_DEFAULT,
+        "vadModels": [VAD_DEFAULT],
+        "asrTiming": {
+            "frameMs": defaults.ASR_VAD_FRAME_MS,
+            "periodicIntervalStepMs": defaults.PERIODIC_INTERVAL_STEP_MS,
+            "maxSpeechMinS": MAX_SPEECH_MIN_S,
+            "periodicMaxSpeechMinS": PERIODIC_MAX_SPEECH_MIN_S,
+        },
         "translationModels": list(MODEL_ASSETS),
         "plamoModels": sorted(PLAMO_MODELS),
         "languageModels": {
@@ -59,7 +78,7 @@ def metadata():
         },
         "assets": {
             group: {
-                key: {"filename": item.filename, "size": item.size, "url": item.url}
+                key: _asset_metadata(item)
                 for key, item in catalog.items()
             }
             for group, catalog in ASSETS.items()

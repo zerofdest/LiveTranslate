@@ -1,4 +1,4 @@
-"""Local Silero endpoint detection and independent CrispASR inference."""
+"""Local silero+euphon endpoint detection and independent CrispASR inference."""
 from dataclasses import dataclass, field
 import logging
 import math
@@ -13,7 +13,8 @@ from livetranslate.asr.local_settings import (
     periodic_asr_parameters, periodic_interval_max_ms, shared_asr_parameters,
 )
 from livetranslate.config.defaults import (
-    HAAS_ASR_MODEL, PERIODIC_ASR_DEFAULTS, PERIODIC_INTERVAL_STEP_MS,
+    HAAS_ASR_MODEL, PERIODIC_ASR_DEFAULT, PERIODIC_ASR_DEFAULTS,
+    PERIODIC_INTERVAL_STEP_MS, PERIODIC_FIRST_TRIGGER_MS,
 )
 from livetranslate.asr.native import FRAME_SAMPLES, SAMPLE_RATE, get_library, sentence_end_count
 from livetranslate.i18n import source_language_selection
@@ -27,7 +28,7 @@ BACKENDS = {"cohere-transcribe-2": "cohere_v2",
 # lifetimes across old/new capture sessions to avoid overlapping model loads.
 _ASR_SESSION_LOCK = threading.Lock()
 _STOP = object()
-_FIRST_PERIODIC_SAMPLES = 2048 * SAMPLE_RATE // 1000
+_FIRST_PERIODIC_SAMPLES = PERIODIC_FIRST_TRIGGER_MS * SAMPLE_RATE // 1000
 _DEFAULT_PERIODIC_INTERVAL_MS = PERIODIC_ASR_DEFAULTS["periodic_interval_ms"]
 
 
@@ -43,12 +44,13 @@ class ASRSettings:
     min_silence_ms: int
     max_speech: float = DEFAULTS["max_speech"]
     min_speech_ms: int = DEFAULTS["vad_min_speech_duration_ms"]
-    periodic_asr: bool = False
+    periodic_asr: bool = PERIODIC_ASR_DEFAULT
     periodic_interval_ms: int = _DEFAULT_PERIODIC_INTERVAL_MS
+    euphon_path: Path = field(kw_only=True)
 
     @property
     def model_key(self):
-        return self.runtime_dir, self.asr_path, self.vad_path, self.backend
+        return self.runtime_dir, self.asr_path, self.vad_path, self.euphon_path, self.backend
 
     @property
     def vad_parameters(self):
@@ -58,11 +60,10 @@ class ASRSettings:
     @classmethod
     def from_settings(cls, settings, language):
         asr_model = settings.get("asr_model") or ASR_DEFAULT
-        vad_model = settings.get("vad_model") or VAD_DEFAULT
-        if asr_model not in ASR_MODELS or vad_model not in VAD_MODELS:
+        if asr_model not in ASR_MODELS:
             raise ValueError("Unsupported CrispASR model selection")
         p = shared_asr_parameters(settings)
-        periodic = settings.get(PERIODIC_ASR_KEY) is True
+        periodic = settings.get(PERIODIC_ASR_KEY, PERIODIC_ASR_DEFAULT) is True
         if periodic:
             p.update(periodic_asr_parameters(settings))
         interval = p.get("periodic_interval_ms", _DEFAULT_PERIODIC_INTERVAL_MS)
@@ -73,21 +74,23 @@ class ASRSettings:
             raise ValueError("VAD minimum speech duration must be a nonnegative integer in milliseconds")
         max_speech = float(p["max_speech"])
         if not MAX_SPEECH_MIN_S <= max_speech <= MAX_SPEECH_MAX_S:
-            raise ValueError("Max speech must be between 0.032 and 3600 seconds")
+            raise ValueError(f"Max speech must be between {MAX_SPEECH_MIN_S:g} and {MAX_SPEECH_MAX_S:g} seconds")
         if periodic:
             if max_speech < PERIODIC_MAX_SPEECH_MIN_S:
-                raise ValueError("Periodic Max speech must be at least 0.064 seconds")
+                raise ValueError(f"Periodic Max speech must be at least {PERIODIC_MAX_SPEECH_MIN_S:g} seconds")
             if (type(interval) is not int or interval % PERIODIC_INTERVAL_STEP_MS
                     or not PERIODIC_INTERVAL_STEP_MS <= interval <= periodic_interval_max_ms(max_speech)):
-                raise ValueError("Periodic ASR interval must be a positive multiple of 32 ms, at most half of Max speech")
+                raise ValueError(f"Periodic ASR interval must be a positive multiple of {PERIODIC_INTERVAL_STEP_MS} ms, at most half of Max speech")
         if not (0 <= neg <= threshold <= 1) or not (0 <= silence <= 2**31 - 1):
             raise ValueError("VAD requires 0 <= neg_threshold <= threshold <= 1 and nonnegative silence duration")
+        vad_dir = resolve_user_path(settings.get("vad_model_path") or MODEL_DIR).resolve()
+        silero, euphon = VAD_MODELS[VAD_DEFAULT]
         return cls(
             resolve_user_path(settings.get("crispasr_path") or CRISPASR_DIR).resolve(),
             resolve_user_path(settings.get("model_path") or MODEL_DIR).resolve() / ASR_MODELS[asr_model].filename,
-            resolve_user_path(settings.get("vad_model_path") or MODEL_DIR).resolve() / VAD_MODELS[vad_model].filename,
+            vad_dir / silero.filename,
             BACKENDS[asr_model], source_language_selection(language, asr_model), threshold, neg, silence,
-            max_speech, speech, periodic, interval,
+            max_speech, speech, periodic, interval, euphon_path=vad_dir / euphon.filename,
         )
 
 
@@ -125,7 +128,7 @@ class _PeriodicRequest:
 
 
 class VADEndpointDetector:
-    """Own audio on the 512-sample grid; emit confirmed or length-limited segments."""
+    """Own audio on the 320-sample grid; emit confirmed or length-limited segments."""
 
     def __init__(self, threshold, neg_threshold, min_silence_ms, max_speech=DEFAULTS["max_speech"],
                  min_speech_ms=DEFAULTS["vad_min_speech_duration_ms"],
@@ -170,8 +173,8 @@ class VADEndpointDetector:
         if periodic_interval_ms is not None:
             if (type(periodic_interval_ms) is not int or periodic_interval_ms < PERIODIC_INTERVAL_STEP_MS
                     or periodic_interval_ms % PERIODIC_INTERVAL_STEP_MS):
-                raise ValueError("Periodic ASR interval must be a positive multiple of 32 ms")
-            interval_samples = periodic_interval_ms // PERIODIC_INTERVAL_STEP_MS * FRAME_SAMPLES
+                raise ValueError(f"Periodic ASR interval must be a positive multiple of {PERIODIC_INTERVAL_STEP_MS} ms")
+            interval_samples = periodic_interval_ms * SAMPLE_RATE // 1000
             if interval_samples != self._periodic_interval_samples:
                 self._periodic_interval_samples = interval_samples
                 if self._last_periodic is not None:
@@ -188,7 +191,7 @@ class VADEndpointDetector:
 
     def process(self, frame, probability):
         if len(frame) != FRAME_SAMPLES:
-            raise ValueError("VAD detector requires 512 samples")
+            raise ValueError("VAD detector requires 320 samples")
         frame_start = self.current_sample
         self.current_sample += FRAME_SAMPLES
         frame = frame.copy()
@@ -248,7 +251,9 @@ class VADEndpointDetector:
             self._clear_frames()
         elif self.periodic_asr and self.in_speech:
             elapsed = self.current_sample - self.start_sample
-            if elapsed == self._next_periodic:
+            # Deadlines use the shared 20 ms grid. A hot interval change can
+            # make one overdue; emit once, then preserve the sample cadence.
+            if elapsed >= self._next_periodic:
                 result = self._periodic_request("periodic")
                 self._last_periodic = elapsed
                 self._next_periodic += self._periodic_interval_samples
@@ -351,7 +356,7 @@ class _CaptureSession:
         self.finishing = False
         self.error = None
         self.asr_thread = threading.Thread(target=self._run_asr, name="CrispASR-ASR", daemon=True)
-        self.vad_thread = threading.Thread(target=self._run_vad, name="Silero-VAD-CPU", daemon=True)
+        self.vad_thread = threading.Thread(target=self._run_vad, name="Silero-Euphon-VAD-CPU", daemon=True)
 
     @property
     def alive(self):
@@ -554,8 +559,9 @@ class _CaptureSession:
         cfg = self.settings
         vad = None
         try:
-            if not cfg.vad_path.is_file():
-                raise FileNotFoundError(cfg.vad_path)
+            for path in (cfg.vad_path, cfg.euphon_path):
+                if not path.is_file():
+                    raise FileNotFoundError(path)
             mark("VAD model file validated")
             while not self.asr_ready.wait(0.1):
                 if self.cancelled.is_set():
@@ -563,7 +569,7 @@ class _CaptureSession:
             if self.cancelled.is_set():
                 return
             mark("VAD model load started")
-            vad = self.library.open_vad(cfg.vad_path)
+            vad = self.library.open_vad(cfg.vad_path, cfg.euphon_path)
             if self.cancelled.is_set():
                 return
             # Audio processing needs NumPy; model/DLL preload does not.
@@ -576,9 +582,9 @@ class _CaptureSession:
                 if self.cancelled.is_set():
                     return
                 self.ready.set()
-            mark("Silero VAD ready")
+            mark("silero+euphon VAD ready")
             self.engine.on_connection(self.generation, True)
-            log.info("Local streaming Silero ready: CPU, threshold=%s, neg_threshold=%s, silence=%sms, max_speech=%ss, min_speech=%sms",
+            log.info("Local streaming silero+euphon ready: CPU, threshold=%s, neg_threshold=%s, silence=%sms, max_speech=%ss, min_speech=%sms",
                      cfg.threshold, cfg.neg_threshold, cfg.min_silence_ms, cfg.max_speech, cfg.min_speech_ms)
             while not self.cancelled.is_set():
                 chunk = self.audio.get()

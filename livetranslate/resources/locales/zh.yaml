@@ -330,3 +330,5 @@ export_replace_confirm: "替换现有文件？\n{path}"
 crispasr_invalid_thresholds: "neg_threshold 不可大于 vad_threshold。"
 
 settings_sync_pending: "设置已保存，但尚未同步到启动器。将自动重试。"
+
+crispasr_ensemble_required: "silero+euphon 需要包含 13647155 或更新提交的 CrispASR。v0.8.60／v0.8.61 发行包不支持；请将新版可执行文件与 DLL 一起放入 CrispASR 文件夹。兼容发行包推出前暂不提供运行环境自动下载。"

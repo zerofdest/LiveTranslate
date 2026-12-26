@@ -6,10 +6,10 @@ from livetranslate.config.settings import _migrate_settings
 from livetranslate.config.defaults import (
     USER_DEFAULTS, DEFAULT_STYLE, DEFAULT_SUBTITLE_WIN_SETTINGS, STYLE_PRESETS,
     ASR_DEFAULT, VAD_DEFAULT, ASR_PARAMETER_DEFAULTS, SERVER_DEFAULTS, LOCAL_TRANSLATION_DEFAULTS,
-    PERIODIC_ASR_KEY, PERIODIC_ASR_DEFAULTS, PERIODIC_INTERVAL_STEP_MS,
+    PERIODIC_ASR_KEY, PERIODIC_ASR_DEFAULT, PERIODIC_ASR_DEFAULTS, PERIODIC_INTERVAL_STEP_MS,
 )
 from livetranslate.asr.local_settings import (
-    CRISPASR_SETTINGS, ASR_MODELS, VAD_MODELS, MAX_SPEECH_MIN_S, MAX_SPEECH_MAX_S,
+    CRISPASR_SETTINGS, ASR_MODELS, MAX_SPEECH_MIN_S, MAX_SPEECH_MAX_S,
     PERIODIC_MAX_SPEECH_MIN_S, periodic_asr_parameters, periodic_interval_max_ms,
 )
 from livetranslate.translation.local.config import LOCAL_BACKEND, selected_model, sampling_key, sampling_options
@@ -36,7 +36,7 @@ def ui_font_family(value):
 
 def startup_values(saved):
     """Return the effective settings; never write defaults back implicitly."""
-    result = _migrate_settings(deepcopy(saved))
+    result = _migrate_settings(deepcopy(saved), migrate_periodic_timing=True)
     for key, value in USER_DEFAULTS.items():
         result.setdefault(key, value)
     # Optional Settings-window geometry: discard malformed saved values.
@@ -50,7 +50,7 @@ def startup_values(saved):
     raw_asr = result.get(CRISPASR_SETTINGS)
     asr = dict(raw_asr) if isinstance(raw_asr, dict) else {}
     asr["asr_model"] = asr.get("asr_model") if asr.get("asr_model") in ASR_MODELS else ASR_DEFAULT
-    asr["vad_model"] = asr.get("vad_model") if asr.get("vad_model") in VAD_MODELS else VAD_DEFAULT
+    asr["vad_model"] = VAD_DEFAULT  # Fixed ensemble, including legacy saved selections.
     for key, default in (("crispasr_path", CRISPASR_DIR), ("model_path", MODEL_DIR), ("vad_model_path", MODEL_DIR)):
         asr[key] = _path(asr.get(key), default)
     asr_ranges = {
@@ -61,7 +61,7 @@ def startup_values(saved):
     }
     for key, (low, high, integer) in asr_ranges.items():
         asr[key] = _bounded(asr.get(key), ASR_PARAMETER_DEFAULTS[key], low, high, integer=integer)
-    asr[PERIODIC_ASR_KEY] = asr.get(PERIODIC_ASR_KEY) is True
+    asr[PERIODIC_ASR_KEY] = asr.get(PERIODIC_ASR_KEY, PERIODIC_ASR_DEFAULT) is True
     periodic = periodic_asr_parameters(asr)
     periodic["max_speech"] = _bounded(
         periodic["max_speech"], PERIODIC_ASR_DEFAULTS["max_speech"],

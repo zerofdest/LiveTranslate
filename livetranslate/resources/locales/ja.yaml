@@ -308,3 +308,5 @@ export_replace_confirm: "既存のファイルを置き換えますか？\n{path
 crispasr_invalid_thresholds: "neg_threshold は vad_threshold 以下にしてください。"
 
 settings_sync_pending: "設定は保存されましたが、ランチャーとの同期が保留されています。自動的に再試行します。"
+
+crispasr_ensemble_required: "silero+euphon にはコミット 13647155 以降を含む CrispASR が必要です。v0.8.60／v0.8.61 の配布版は非対応です。最新の実行ファイルと DLL をまとめて CrispASR フォルダーに配置してください。対応版の公開まではランタイムの自動ダウンロードを利用できません。"

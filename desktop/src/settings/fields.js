@@ -3,12 +3,12 @@ export const clone = value => JSON.parse(JSON.stringify(value))
 
 export function bounded(value, min, max, step = 1) {
   const v = Math.max(min, Math.min(max, value))
-  if (step === 32) return Math.floor(v / 32) * 32
+  if (Number.isInteger(step) && step > 1) return Math.floor(v / step) * step
   return step === 1 ? Math.round(v) : Number(v.toFixed(3))
 }
 
-export function maxInterval(seconds) {
-  return Math.max(32, Math.floor((seconds * 500 + 1e-8) / 32) * 32)
+export function maxInterval(seconds, step) {
+  return Math.max(step, Math.floor((seconds * 500 + 1e-8) / step) * step)
 }
 
 export function parseExtra(text) {

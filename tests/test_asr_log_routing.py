@@ -12,7 +12,7 @@ class ASRLogRoutingTests(unittest.TestCase):
     def test_periodic_report_prefixes_vad_and_result_only(self):
         formatter = ASRLogFormatter()
         formatter.converter = time.gmtime
-        for vad_line in ("VAD ASR periodic: 0–2048 ms", "VAD ASR endpoint (max speech): 1200–8000 ms"):
+        for vad_line in ("VAD ASR periodic: 0–2000 ms", "VAD ASR endpoint (max speech): 1200–8000 ms"):
             with self.subTest(vad_line=vad_line):
                 result = "CrispASR [ja] (179ms): ロルが出る。"
                 decision = "VAD ASR decision (1 punctuation marks): submit entire result to history"
@@ -50,8 +50,8 @@ class ASRLogRoutingTests(unittest.TestCase):
             ("LiveTranslate", "CrispASR [ja] (12ms): recognized text"),
             ("LiveTranslate", "configuration warning"),
             ("LiveTranslate.ASR.CrispASR", "VAD segment: 1000 ms"),
-            ("LiveTranslate.ASR.CrispASR", "VAD ASR periodic: 0–2048 ms"),
-            ("LiveTranslate.ASR.CrispASR", "VAD ASR endpoint: 590–3072 ms"),
+            ("LiveTranslate.ASR.CrispASR", "VAD ASR periodic: 0–2000 ms"),
+            ("LiveTranslate.ASR.CrispASR", "VAD ASR endpoint: 590–3000 ms"),
             ("LiveTranslate.ASR.Native", "native callback"),
             ("LiveTranslate", "startup trace"),
         ]
@@ -66,12 +66,12 @@ class ASRLogRoutingTests(unittest.TestCase):
 
         self.assertEqual(main_stream.getvalue().splitlines(), [
             "VAD segment: 1000 ms", "CrispASR [ja] (12ms): recognized text",
-            "configuration warning", "VAD ASR periodic: 0–2048 ms",
-            "VAD ASR endpoint: 590–3072 ms", "startup trace",
+            "configuration warning", "VAD ASR periodic: 0–2000 ms",
+            "VAD ASR endpoint: 590–3000 ms", "startup trace",
         ])
         self.assertEqual([call.args[0] for call in relay.submit.call_args_list], [
-            "VAD segment: 1000 ms", "VAD ASR periodic: 0–2048 ms",
-            "VAD ASR endpoint: 590–3072 ms", "native callback",
+            "VAD segment: 1000 ms", "VAD ASR periodic: 0–2000 ms",
+            "VAD ASR endpoint: 590–3000 ms", "native callback",
         ])
         self.assertEqual([call.kwargs["fallback"] for call in relay.submit.call_args_list],
                          [True, False, False, True])

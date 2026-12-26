@@ -141,7 +141,7 @@ def build_plan(hardware, llama_cuda=None):
             InstallTarget(llama, LLAMA_DIR),
             InstallTarget(ASR_MODELS[asr_model], MODEL_DIR),
             InstallTarget(MODEL_ASSETS[translation_model], MODEL_DIR),
-            InstallTarget(VAD_MODELS[VAD_DEFAULT], MODEL_DIR),
+            *(InstallTarget(asset, MODEL_DIR) for asset in VAD_MODELS[VAD_DEFAULT]),
         ),
         asr_model, translation_model,
     )

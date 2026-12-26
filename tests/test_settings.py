@@ -57,11 +57,14 @@ def test_haas_source_language_is_normalized_in_committed_settings(service):
 
     svc, path, writes = service
     saved = svc.snapshot()
-    saved[CRISPASR_SETTINGS] = {"asr_model": "haas-ja-v1.0", "model_path": "custom-models"}
+    saved[CRISPASR_SETTINGS] = {"asr_model": "haas-ja-v1.0", "model_path": "custom-models",
+                              "vad_model": "ggml-silero-v6.3.0", "vad_model_path": "custom-vad"}
     saved["asr_language"] = "en"
     effective = startup_values(saved)[CRISPASR_SETTINGS]
     assert effective["asr_model"] == "haas-ja-v1.5"
     assert effective["model_path"] == "custom-models"
+    assert effective["vad_model"] == "silero+euphon"
+    assert effective["vad_model_path"] == "custom-vad"
     restored = SettingsService(deepcopy(STARTUP_CONFIG), saved, path=path)
     assert restored.snapshot()["asr_language"] == "ja"
 
@@ -74,6 +77,8 @@ def test_haas_source_language_is_normalized_in_committed_settings(service):
     assert svc.commit_changes({CRISPASR_SETTINGS: {"asr_model": "cohere-transcribe-2"},
                                "asr_language": "en"})
     assert svc.snapshot()["asr_language"] == "en"
+    assert svc.commit_changes({CRISPASR_SETTINGS: {"vad_model": "ggml-silero-v6.3.0"}})
+    assert svc.snapshot()[CRISPASR_SETTINGS]["vad_model"] == "silero+euphon"
 
 
 def test_failed_save_does_not_publish_or_mutate(service):
@@ -163,22 +168,41 @@ def test_startup_constructs_only_committed_translator(monkeypatch, local_model):
         assert app._translator._context_turns == 5
 
 
-def test_periodic_interval_settings_are_frame_aligned_and_bounded():
+def test_periodic_interval_settings_are_frame_aligned_and_bounded(service):
     from livetranslate.asr.crispasr import ASRSettings
     from livetranslate.config.normalize import startup_values
 
-    for max_speech, interval, expected in [(8, 2048, 2048), (3, 2048, 1472),
-                                          (8, 1000, 992), (.032, 2048, 32)]:
+    for max_speech, interval, expected in [(8, 2048, 2000), (3, 2048, 1500),
+                                          (8, 1024, 1020), (8, 1000, 1000),
+                                          (8, 1001, 1000), (.020, 2048, 20)]:
         raw = {"periodic_asr": True, "periodic_asr_parameters": {
             "max_speech": max_speech, "periodic_interval_ms": interval,
         }}
         normalized = startup_values({CRISPASR_SETTINGS: raw})[CRISPASR_SETTINGS]
         cfg = ASRSettings.from_settings(normalized, "ja")
         assert cfg.periodic_interval_ms == expected
-        assert cfg.max_speech >= .064
+        assert cfg.max_speech >= .040
         if expected != interval:
             with pytest.raises(ValueError):
                 ASRSettings.from_settings(raw, "ja")
+
+    svc, path, _ = service
+    saved = svc.snapshot()
+    saved[CRISPASR_SETTINGS] = {"periodic_asr": True, "periodic_asr_parameters": {
+        "max_speech": 10.0, "periodic_interval_ms": 2048,
+    }}
+    path.write_text(json.dumps(saved))
+    restored = SettingsService(deepcopy(STARTUP_CONFIG), store._load_saved_settings(path), path=path)
+    restored.initialize_effective()
+    assert restored.get(CRISPASR_SETTINGS)["periodic_asr_parameters"]["periodic_interval_ms"] == 2000
+    assert restored.commit_changes({CRISPASR_SETTINGS: {"periodic_asr": True,
+        "periodic_asr_parameters": {"periodic_interval_ms": 1020}}})
+    assert json.loads(path.read_text())[CRISPASR_SETTINGS]["periodic_asr_parameters"]["periodic_interval_ms"] == 1020
+    before = path.read_bytes()
+    for interval in (1001, 1024, 2048):
+        assert not restored.commit_changes({CRISPASR_SETTINGS: {
+            "periodic_asr_parameters": {"periodic_interval_ms": interval}}})
+    assert path.read_bytes() == before
 
 
 def test_glossary_refresh_and_rollback(service, tmp_path, monkeypatch):
