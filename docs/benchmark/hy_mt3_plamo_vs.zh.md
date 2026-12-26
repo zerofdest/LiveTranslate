@@ -1,5 +1,7 @@
 # Hy-MT3-1.8B 与 PLaMo 3 Translate 2B 翻译实测比较报告
 
+[English (Main)](./hy_mt3_plamo_vs.en.md) | [日本語](./hy_mt3_plamo_vs.ja.md) | **简体中文** | [繁體中文](./hy_mt3_plamo_vs.zh-TW.md)
+
 **日语 → 繁体中文｜直播 ASR 片段｜Source-only History = 3**
 
 测试资料日期：2026-12-23

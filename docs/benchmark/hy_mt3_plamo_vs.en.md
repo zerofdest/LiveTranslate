@@ -1,5 +1,7 @@
 # Hy-MT3-1.8B vs. PLaMo 3 Translate 2B: Translation Benchmark Report
 
+**English (Main)** | [日本語](./hy_mt3_plamo_vs.ja.md) | [简体中文](./hy_mt3_plamo_vs.zh.md) | [繁體中文](./hy_mt3_plamo_vs.zh-TW.md)
+
 **Japanese → Traditional Chinese | Live-stream ASR segments | Source-only history = 3**
 
 Test data date: 2026-12-23

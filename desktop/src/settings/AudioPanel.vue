@@ -2,6 +2,7 @@
 import { computed, inject, watch } from 'vue'
 import { RefreshCw } from '@lucide/vue'
 import AssetPath from './AssetPath.vue'
+import FontPicker from './FontPicker.vue'
 import NumberInput from './NumberInput.vue'
 import { maxInterval } from './fields.js'
 
@@ -47,7 +48,7 @@ function withSaved(list, saved, special) {
           <option v-for="[code, name] in meta.uiLanguages" :key="code" :value="code">{{ name }}</option>
         </select>
       </label>
-      <label>{{ t('label_ui_font') }}<input list="font-families" v-model.trim="draft.ui_font_family"></label>
+      <FontPicker :label="t('label_ui_font')" v-model="draft.ui_font_family"/>
     </div>
     <h4>{{ t('label_asr_language_models') }}</h4>
     <div class="fields">

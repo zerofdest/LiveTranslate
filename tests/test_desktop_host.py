@@ -85,6 +85,27 @@ def _connected(monkeypatch, tmp_path, desktop, app, *, first_run=False, exit_cod
             child.poll.return_value = 0
 
 
+def test_font_discovery_only_for_settings_or_custom_setup(monkeypatch):
+    probe = Mock(return_value=["Segoe UI"])
+    monkeypatch.setattr(editor, "fonts", probe)
+    desktop = host.Desktop()
+    desktop.runtime = setup.Setup()
+    desktop.runtime.config_status = Mock(return_value={})
+    desktop.setup = False
+    for view in ("main", "settings"):
+        desktop.dispatch(view, "bootstrap", {})
+    for view in ("main", "subtitle"):
+        with pytest.raises(ValueError):
+            desktop.dispatch(view, "fonts", {})
+    probe.assert_not_called()
+    assert desktop.dispatch("settings", "fonts", {}) == ["Segoe UI"]
+    desktop.setup = True
+    desktop.dispatch("main", "bootstrap", {})
+    probe.assert_called_once_with()
+    assert desktop.dispatch("main", "fonts", {}) == ["Segoe UI"]
+    assert probe.call_count == 2
+
+
 def test_loopback_routes_settings_and_redacts_overlay_events(monkeypatch, tmp_path):
     path = tmp_path / "settings.json"
     monkeypatch.setattr(store, "SETTINGS_FILE", path)

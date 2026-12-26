@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, provide, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, provide, reactive, ref, shallowRef, watch } from 'vue'
 import {
   AudioLines, Languages, Captions, Palette, ChartNoAxesCombined, History,
   ExternalLink, Check, Download, Copy, CircleAlert, LoaderCircle,
@@ -55,7 +55,8 @@ watch(() => draft.crispasr_local.neg_threshold <= draft.crispasr_local.vad_thres
   if (valid && error.value === t('crispasr_invalid_thresholds')) error.value = ''
 })
 const status = reactive({})
-const fonts = ref([])
+const fonts = shallowRef([])
+const loadingFonts = ref(false)
 const scanning = ref(false)
 const devices = ref({ inputs: [], outputs: [] })
 let closed = false
@@ -88,10 +89,18 @@ async function openPath(path, kind) {
   try { await rpc('open', { path, kind }) }
   catch (e) { report(e) }
 }
+async function ensureFonts() {
+  if (closed || loadingFonts.value || fonts.value.length) return
+  loadingFonts.value = true
+  try { fonts.value = await rpc('fonts') }
+  catch (e) { if (!closed) report(e) }
+  finally { loadingFonts.value = false }
+}
 onMounted(() => {
+  // The editor mounts for both user actions and automatic recovery.
+  ensureFonts()
   refreshDevices()
   emit('ready')
-  rpc('fonts').then(list => { fonts.value = list }).catch(report)
 })
 onUnmounted(() => { closed = true; finishChoice(false) })
 
@@ -230,7 +239,7 @@ async function confirm() {
 }
 provide('editor', {
   t, meta, draft, status, check, invalidate, chooseDownload, openPath, report, resetPositions,
-  devices, scanning, refreshDevices,
+  devices, scanning, refreshDevices, fonts, loadingFonts, ensureFonts,
 })
 
 const config = computed(() => session.configStatus)
@@ -272,7 +281,6 @@ const reports = computed(() => reportNames(draft.ui_lang))
           </section>
         </div>
       </div>
-      <datalist id="font-families"><option v-for="font in fonts" :key="font" :value="font"/></datalist>
     </div>
 
     <div class="editor-footer">

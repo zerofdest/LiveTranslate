@@ -153,8 +153,8 @@ PLAMO_OPTIONS = {
 }
 
 SERVER_DEFAULTS = {
-    "ctx_size": 192,
-    "n_predict": 64,
+    "ctx_size": 768,
+    "n_predict": 384,
     "parallel": 1,
     "port": 9999,
     "cache_ram": 0,

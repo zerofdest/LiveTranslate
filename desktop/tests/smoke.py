@@ -101,6 +101,9 @@ def run(url, browser, tmp):
         p.goto(url)
         return p
 
+    def font_requests(page):
+        return page.evaluate("calls.filter(c=>c.p?.method==='fonts').length")
+
     def shot(page, name):
         if target := os.environ.get("SMOKE_SHOTS"):
             page.screenshot(path=str(Path(target)/(name+'.png')))
@@ -109,6 +112,7 @@ def run(url, browser, tmp):
     main.wait_for_function("calls.some(x=>x.p?.method==='ready')")
     main.wait_for_timeout(120)
     assert app.start.call_count == 1, errors
+    assert font_requests(main) == 0
 
     def tray():
         return main.evaluate("calls.findLast(c=>c.cmd==='tray_choices').p")
@@ -159,6 +163,10 @@ def run(url, browser, tmp):
     main.evaluate("signal('editor-visibility',true)")
     main.wait_for_function("calls.some(x=>x.p?.event==='editor-intent' && x.p.payload.device==='mic_device')")
     main.locator('[role=dialog] button').click()
+    main.evaluate("signal('editor-visibility',false)")
+    main.evaluate("backend('configStatus',{written:0,acknowledged:0,running:null,failed:true})")
+    main.wait_for_function("calls.filter(c=>c.cmd==='open_window' && c.p.label==='settings').length===2")
+    assert font_requests(main) == 0
     main.set_viewport_size({'width':390, 'height':260})
     main.wait_for_timeout(80)
     shot(main,'small')
@@ -197,12 +205,15 @@ def run(url, browser, tmp):
     sub.evaluate("backend('clear',{})")
     sub.evaluate("backend('subtitle',{id:2,text:'テスト',update:true,translations:{'':'stale'}})")
     assert sub.locator('p').all_text_contents() == ['', '']
+    assert font_requests(sub) == 0
     sub.close()
     check_style_tabs(open_view)
     settings=open_view('settings',1040,740)
     settings.wait_for_selector('.editor')
     settings.wait_for_timeout(300)
     shot(settings,'settings')
+    # Any editor mount, including automatic recovery, probes once before interaction.
+    assert font_requests(settings) == 1
     settings.evaluate("signal('editor-intent',{language:'ja'})")
     settings.wait_for_function("document.querySelectorAll('.editor select')[2].value==='ja'")
     assert app.settings()['ui_lang']=='zh_TW'
@@ -218,10 +229,14 @@ def run(url, browser, tmp):
     settings.locator('.editor input[type=checkbox]').first.uncheck()
     settings.locator('nav button').nth(3).click()
     assert sentences.is_enabled() and sentences.input_value() == '4'
+    assert font_requests(settings) == 1
     settings.evaluate("signal('native','close-settings')")
     settings.wait_for_selector('.editor',state='detached')
     settings.evaluate("signal('native','open-settings')")
     settings.wait_for_selector('.editor')
+    assert font_requests(settings) == 2
+    check_font_pickers(settings)
+    assert font_requests(settings) == 2
     # Failed starts offer a deliberate restart, while normal saves display
     # the three revisions independently.
     settings.evaluate("backend('configStatus',{written:4,acknowledged:3,running:2,failed:false})")
@@ -265,6 +280,11 @@ def run(url, browser, tmp):
         popup.get_by_text('停用術語表').click()
         settings.wait_for_selector('.editor', state='detached')
     assert app.settings()['llama_cpp_local']['glossary_path'] == ''
+    saved = app.settings()
+    assert saved['ui_font_family'] == 'Arial'
+    assert saved['style']['original_font_family'] == 'Consolas'
+    assert saved['style']['translation_font_family'] == 'Yu Gothic UI'
+    assert [line['font_family'] for line in saved['subtitle_mode']['lines']] == ['Arial', '測試字型']
     assert source.read_text(encoding='utf-8') == 'invalid'
     settings.close()
     engine.setup=True
@@ -272,14 +292,18 @@ def run(url, browser, tmp):
     first=open_view('main',1040,740)
     first.wait_for_selector('.routes')
     shot(first,'first')
+    assert font_requests(first) == 0
     first.locator('.routes button').last.click()
     first.wait_for_selector('.editor')
+    assert font_requests(first) == 1
+    first.locator('.font-picker input').click()
+    first.get_by_role('listbox').get_by_role('option', name='Arial', exact=True).click()
     first.locator('.editor-footer .buttons button').first.click()
     first.wait_for_selector('.routes')
     first.close()
     app.close()
     assert not errors,errors
-    print('PASS · bootstrap, overlay, 203 rows, hot edit, logs, subtitle drag, settings, proxy validation, glossary recovery, setup')
+    print('PASS · bootstrap, overlay, 203 rows, hot edit, logs, subtitle drag, settings, font pickers, proxy validation, glossary recovery, setup')
 
 
 def check_status(page):
@@ -293,6 +317,52 @@ def check_status(page):
     assert abs(model['x'] - vad['x']) < 1
     assert model['y'] + model['height'] < vad['y']
     assert model['x'] + model['width'] <= clear['x']
+
+
+def check_font_pickers(page):
+    fields = page.locator('.font-picker input[role=combobox]')
+    menu = page.get_by_role('listbox')
+
+    def choose(name):
+        menu.get_by_role('option', name=name, exact=True).click()
+        menu.wait_for(state='hidden')
+
+    # A prefilled name must not filter the list until the user types.
+    original = fields.input_value()
+    assert original
+    fields.click()
+    menu.get_by_role('option', name='Arial', exact=True).wait_for()
+    menu.get_by_role('option', name='Consolas', exact=True).wait_for()
+    fields.fill('aRiA')
+    menu.get_by_role('option', name='Arial', exact=True).wait_for()
+    assert menu.get_by_role('option', name='Consolas', exact=True).count() == 0
+    fields.press('Escape')
+    menu.wait_for(state='hidden')
+    assert fields.input_value() == original
+    fields.click()
+    page.keyboard.type('cOnSoLaS')
+    fields.press('Enter')
+    assert fields.input_value() == 'Consolas'
+    page.locator('.font-picker button').click()
+    choose('Arial')
+
+    page.locator('nav button').nth(2).click()
+    fields.first.click()
+    choose('Consolas')
+    assert page.locator('.editor select').first.input_value() == 'custom'
+    fields.last.press('ArrowDown')
+    choose('Yu Gothic UI')
+
+    page.locator('nav button').nth(3).click()
+    fields.click()
+    choose('Arial')
+    layers = page.locator('.layers button')
+    layers.nth(1).click()
+    fields.fill('  測試字型  ')
+    layers.first.click()
+    assert fields.input_value() == 'Arial'
+    layers.nth(1).click()
+    assert fields.input_value() == '測試字型'
 
 
 def check_style_tabs(open_view):

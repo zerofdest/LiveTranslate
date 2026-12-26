@@ -25,7 +25,7 @@ def check_bundle():
         raise RuntimeError("Resources outside the bundled runtime")
     for file in (UI_EXE, UI_EXE.with_name("WebView2Loader.dll"), APP_DIR / "THIRD-PARTY-NOTICES.txt",
                  RESOURCE_DIR / "obs" / "overlay.html", RESOURCE_DIR / "obs" / "overlay.js",
-                 *(CHANGELOG_DIR / f"{lang}.md" for lang in ("en", "zh", "zh_TW"))):
+                 *(CHANGELOG_DIR / f"{lang}.md" for lang, _ in i18n.UI_LANGUAGES)):
         if not file.is_file() or not file.stat().st_size:
             raise FileNotFoundError(str(file))
     for lang, _ in i18n.UI_LANGUAGES:

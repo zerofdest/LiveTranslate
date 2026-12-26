@@ -1,238 +1,118 @@
-# LiveTranslate — CrispASR 分支
+# LiveTranslate
+> [CrispASR](https://github.com/CrispStrobe/CrispASR) 分支
+**One C++ binary, 154 backends — 73 of them TTS engines — plus multilingual text translation, zero Python dependencies.**
 
-[English](README.md) | **繁體中文** | [简体中文](README.zh.md) | [日本語](README.ja.md)
+[English](README.md) · **繁體中文** · [简体中文](README.zh.md) · [日本語](README.ja.md)
 
-適用於 Windows 的即時語音辨識與字幕翻譯工具，透過 [CrispASR](https://github.com/CrispStrobe/CrispASR) 及 OpenAI 相容翻譯 API 實現。
+LiveTranslate 可擷取 Windows 的系統播放音訊、麥克風音訊，或同時擷取兩者，在本機辨識語音，再把原文與譯文顯示在桌面或 OBS 場景中。
 
-擷取直播、影片、遊戲或語音聊天的音訊，交由獨立運行的 ASR 服務進行辨識，再將譯文顯示於置頂字幕視窗。不需要修改播放器，也不需要虛擬音訊線。語音辨識與翻譯均可在本地部署。
+## 主要特點
 
-![Windows](https://img.shields.io/badge/Platform-Windows-0078d4)
-![Python](https://img.shields.io/badge/Python-3.11--3.14-blue)
-![ASR](https://img.shields.io/badge/ASR-CrispASR-orange)
-![License](https://img.shields.io/badge/License-MIT-green)
+- **約 3 秒啟動。** 完成首次設定後，日常啟動約需 3 秒。
+- **最前沿模型，本機語音辨識與翻譯一條龍。** 
+  - 藉由 CrispASR 內置所有vad與asr相關模型，理論上另有執40多種backend可接入。
+  - VAD採用 Silero VAD 6.3 + Euphon VAD-R 平均streaming，Cohere 2 一模型多語識別，日語特化另Haas-ja v1.5
+  - 藉由 llama.cpp 自帶啓動翻譯模型，PLaMo 3 Translate 2B 解決主要語言互譯， Hy-MT3 1.8B 擴展冷門多語種 
+  - 翻譯模型一鍵啓動兼容主流openai接口，適配絕大多數外部翻譯項目工具。特別適配[YoutubeLiveChatFlusher](https://github.com/ys-j/YoutubeLiveChatFlusher)，直翻直播現有文本
+- **不依賴沈默間隔的 Periodic 模式斷句** 不必像streaming asr那樣降低準確率的同時、多人說話不斷仍能保障斷句與跟上節奏。
+- **支持麥克風輸入與obs直播推流** 
 
-本分支基於 [TheDeathDragon/LiveTranslate](https://github.com/TheDeathDragon/LiveTranslate) [shiwandehongbai/LiveTranslate](https://github.com/shiwandehongbai/LiveTranslate)，新增輕量化 CrispASR 用戶端。
+## 支援語言
 
-現已可藉由CrispASR直接接入最新最熱的[cohere-transcribe-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)與[cohere-transcribe-2.0-nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)
-## 為什麼使用 CrispASR？
-[CrispASR](https://github.com/CrispStrobe/CrispASR)
-One C++ binary, 148 backends — 71 of them TTS engines — plus multilingual text translation, zero Python dependencies.
-- **CrispASR 用戶端無須 PyTorch。** 全新安裝時僅需 `requirements.txt` 中的依賴，極大壓縮下載體積，模型外requirements下載大小小於1G（包括CrispASR）。
-- **獨立的 ASR 推理服務。** 模型載入、CPU / GPU 推理及語音活動偵測（VAD）由 CrispASR 負責，LiveTranslate 則專注於音訊擷取、翻譯與字幕呈現。主程式無須等待本地 ASR 權重載入。
-- **大量 ASR 後端隨時接入各種模型** 可使用相容的 CrispASR 語音辨識後端，包括但不限於cohere、phonon、whisper、parakeet等40多種。只要是支援 Realtime WebSocket、Server VAD 與 commit-only 辨識的後端均可兼容
-- **伺服器端斷句。** FireRedVAD 負責偵測語音起止；持續說話時，LiveTranslate 可依可調整的最長語音時長主動發送 commit。
-- 缺點：自定義化程度高，傻瓜化較低
+語音辨識與翻譯在 LiveTranslate 中各有獨立的語言選單。
 
-
-## 功能特性
-![LiveTranslate](docs/screenshot/zh.png)
-- Windows WASAPI loopback 擷取預設或指定輸出裝置的音訊，支援麥克風混音及僅麥克風模式。
-- 可自訂的透明懸浮字幕與獨立字幕視窗，支援原文、譯文、置頂及滑鼠穿透等選項。
-- 翻譯模型獨立設定：ASR 原文歷史上下文、JSON 輸出、提示詞範本、供應商專用思考模式控制與進階 API 參數。
-- 右鍵點選紀錄可複製原文、譯文或兩者。
-- 支援英文、簡中、繁中及日文四語言程式介面。
-
-## 系統架構
-
-```text
-Windows 音訊 / 可選麥克風
-        │  16 kHz PCM, WebSocket
-        ▼
-CrispASR Realtime API
-        ├─ FireRedVAD（語音起止偵測）
-        └─ ASR 模型（commit-only 辨識）
-        │  最終辨識結果
-        ▼
-LiveTranslate ──── OpenAI 相容翻譯 API
-        │                    │
-        └────────── 原文與譯文
-                          │
-                懸浮字幕 / 獨立字幕 / 轉錄稿
-```
-
-音訊持續擷取並以 Base64 編碼的 16-bit little-endian 有號 PCM 透過 WebSocket 傳輸。僅最終辨識事件會進入翻譯管線。CrispASR 可在同一台電腦或可連線的受信任主機上運行。
-
-## 系統要求
-
-| 項目 | 要求 |
+| 模型 | LiveTranslate 可選語言 |
 | --- | --- |
-| 作業系統 | Windows 10/11 |
-| Python | 3.11–3.14；安裝程式可透過 winget 提供 Python 3.12 安裝選項 |
-| ASR 服務 | 支援 Realtime WebSocket、Server VAD 及相容 commit-only ASR 後端的 CrispASR 版本 |
-| 模型 | 相容的 ASR GGUF 及 FireRedVAD 模型 |
-| 翻譯 | 本地或遠端 OpenAI 相容 API |
-| GPU | 用戶端無須 GPU；推理硬體及執行環境取決於 ASR 與翻譯服務 |
+| **Cohere Transcribe 2／2 Nano** · 14 種辨識語言 | 日語 `ja`、英語 `en`、中文 `zh`、韓語 `ko`、法語 `fr`、德語 `de`、西班牙語 `es`、葡萄牙語 `pt`、義大利語 `it`、荷蘭語 `nl`、波蘭語 `pl`、希臘語 `el`、阿拉伯語 `ar`、越南語 `vi`。另可選自動偵測 `auto`。 |
+| **Haas-ja v1.5** · 1 種辨識語言 | 日語 `ja`。 |
+| **PLaMo 3 Translate** · 15 個翻譯目標 | 日語 `ja`、英語 `en`、簡體中文 `zh-hans`、繁體中文 `zh-hant`、韓語 `ko`、阿拉伯語 `ar`、德語 `de`、西班牙語 `es`、法語 `fr`、印尼語 `id`、義大利語 `it`、荷蘭語 `nl`、俄語 `ru`、泰語 `th`、越南語 `vi`。 |
+| **Hy-MT3** · 33 個翻譯目標 | 簡體中文 `zh-hans`、繁體中文 `zh-hant`、英語 `en`、日語 `ja`、韓語 `ko`、法語 `fr`、德語 `de`、義大利語 `it`、西班牙語 `es`、葡萄牙語 `pt`、俄語 `ru`、波蘭語 `pl`、捷克語 `cs`、荷蘭語 `nl`、烏克蘭語 `uk`、阿拉伯語 `ar`、波斯語 `fa`、土耳其語 `tr`、希伯來語 `he`、印地語 `hi`、孟加拉語 `bn`、烏爾都語 `ur`、古吉拉特語 `gu`、泰米爾語 `ta`、泰盧固語 `te`、馬拉地語 `mr`、越南語 `vi`、泰語 `th`、馬來語 `ms`、印尼語 `id`、菲律賓語 `tl`、高棉語 `km`、緬甸語 `my`。 |
+
+- **語音辨識。** Cohere 對普通話、希臘語、阿拉伯語和荷蘭語的辨識表現相對較弱。Haas-ja v1.5 的日語辨識表現尤其好。
+- **PLaMo 3 Translate。** 本項目內建語言選項只保留了效果較好者。中文、日語和英語之間的互譯表現良好，涉及俄語的翻譯仍相對較弱。
+- **Hy-MT3。** 涉及泰米爾語 `ta`、馬拉地語 `mr`、烏爾都語 `ur`、緬甸語 `my`、高棉語 `km`、泰盧固語 `te` 的翻譯相對較弱。
 
 ## 快速開始
 
-### 1. 安裝 LiveTranslate
+1. 從 [Releases](https://github.com/zerofdest/LiveTranslate/releases) 下載並解壓縮 `Livetranslate-Windows-x64.zip`，執行 `LiveTranslate.exe`。若從原始碼執行，請見[原始碼啟動方式](docs/INSTALLATION.md#run-from-source)。
+2. 初次啟動時選擇**快速設定**，等待 GPU 偵測完成後按**下載**。LiveTranslate 會依硬體選擇 CrispASR v0.8.62、llama.cpp b13141 和模型，並下載 Silero 與 Euphon。要沿用既有的執行環境，或使用外部翻譯服務，請選擇 **Custom（自訂）**。
+3. 若選擇自訂，請在**設定 → VAD / ASR** 指定 CrispASR 目錄、ASR 模型，以及存放兩個 VAD 模型檔的目錄。接著選擇播放裝置、麥克風，或同時使用兩者。
+4. 若要手動設定本機翻譯，請在**設定 → 翻譯**選擇 **llama.cpp Local**，指定 llama.cpp 與 GGUF 模型的目錄。若已有翻譯服務，選擇 **OpenAI-compatible API**，填入 API 基礎網址、模型 ID，以及服務要求的 API 金鑰。選擇原文與目標語言後按下**確認**，再播放音訊或對麥克風說話以確認字幕。
 
-取得本分支的原始碼並開啟專案目錄，執行 `install.bat`。
+## Custom
+### Windows x64 執行套件怎麼選
 
-安裝程式會偵測 Python、建立或重用 `.venv`、安裝輕量用戶端依賴並寫入安裝完成標記。CrispASR 模式會跳過 GPU 偵測與 PyTorch 安裝，但不會代為安裝 CrispASR 或模型。
+**先看顯卡型號，再看驅動版本。CrispASR 和 llama.cpp 可以各選不同的後端。** CrispASR 的 `cuda13.zip` 使用 CUDA 13.0，llama.cpp b13141 的 CUDA 13 套件使用 13.5。NVIDIA 使用者可執行 `nvidia-smi`，查看顯卡型號及 `CUDA Version`（新版顯示 `CUDA UMD Version`）。這個欄位顯示驅動所支援的 CUDA 版本。
 
-<details>
-<summary>使用 PowerShell 安裝</summary>
+下表列的是檔名後綴。CrispASR 的 Windows x64 ZIP 以 `crispasr-windows-x86_64-` 開頭。llama.cpp 以 `llama-b13141-bin-win-` 開頭。CrispASR 請選含v0.8.62及以後的版本（這個版本才支持haas-ja-v1.5與Silero VAD 6.3 + Euphon VAD-R 平均）。
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Mode crispasr
-```
+#### NVIDIA 顯卡
 
-請使用 `install.bat` 或上述安裝程式，而非僅執行 `pip install`，因為 `start.bat` 會檢查安裝完成標記。
+**一般如果驅動版本低於13.0就推薦更新，一個是版本新，其二cu13的發行包體積較小**
+| 顯卡與驅動 | CrispASR 首選 | llama.cpp 首選 |
+| --- | --- | --- |
+| **RTX 50 系列**，例如 5060、5070 Ti、5090，驅動支援 **CUDA 13.5 以上** | `cuda13.zip` | `cuda-13.5-x64.zip` |
+| **RTX 50 系列**，驅動目前只能用 **CUDA 13.0–13.4** | `cuda13.zip` | 無法更新驅動時先用 `vulkan-x64.zip`。想用 CUDA，可實測 13.5 套件的次版本相容性。 |
+| **RTX 50 系列**，驅動仍在 **CUDA 12.8–12.9** | `cuda.zip`，內含 CUDA 12.8，支援 Blackwell | `vulkan-x64.zip`。更新至支援 CUDA 13.5 的驅動後，再選 CUDA 13.5 套件。 |
+| **GTX 16／RTX 20、30、40 系列**，驅動支援 **CUDA 13.5 以上** | `cuda13.zip` | `cuda-13.5-x64.zip`。已穩定使用 12.4 的電腦可繼續沿用。 |
+| **同上**，驅動支援 **CUDA 13.0–13.4** | `cuda13.zip` | `cuda-12.4-x64.zip` 是穩妥的起點。想用 13.5，可在相同驅動下實測。 |
+| **同上**，驅動仍在 **CUDA 12.x** | **12.8 起**選 `cuda.zip`。**12.6 至低於 12.8** 選 `cuda126.zip`。**12.4–12.5** 且無法更新時，先選 `vulkan.zip`。 | 驅動支援 **12.4 以上**選 `cuda-12.4-x64.zip`。更舊且無法更新時，先用 `vulkan-x64.zip`。 |
+| **GTX 10 系列（Pascal）或 TITAN V（Volta）** | 驅動支援 **12.8 以上**選 `cuda.zip`，支援 **12.6 至低於 12.8** 選 `cuda126.zip`。更舊的驅動可先試 Vulkan。 | `cuda-12.4-x64.zip`，確認能在顯卡上完成推論。失敗就改用 `vulkan-x64.zip`。 |
+| **GTX 750 Ti、GTX 960 等 Maxwell 顯卡** | 顯示驅動能提供 Vulkan 運算時選 `vulkan.zip`，否則用 CPU。CrispASR 的 Windows CUDA 12 預編譯套件從 Pascal 起算。 | 先用 `vulkan-x64.zip`，Vulkan 不可用時用 `cpu-x64.zip`。 |
 
-</details>
+**CUDA 13.0–13.4 的驅動有機會執行 13.5 套件。** NVIDIA 將 CUDA 13.5 對應到 **R620**，並允許 **R580 起**的 13.x 驅動在一定條件下執行較新的同代程式。若程式需要新版驅動功能，或需要由舊驅動即時編譯較新的 PTX，仍可能失敗。RTX 50 的情況也要看 GPU 架構。CUDA 12.4 無法原生編譯 Blackwell 核心，是否能靠相容 PTX 執行取決於該套件的建置方式，所以在 RTX 50 上優先選 CUDA 13.5 或 Vulkan。GTX 10 等舊卡即使顯示 CUDA 13，也應沿用支援該架構的 CUDA 12 套件。
 
-### 2. 下載 CrispASR 及模型
+> **CrispASR CUDA。** 第一次安裝選 `cuda.zip`、`cuda126.zip` 或 `cuda13.zip` 的完整版本，內附對應的 CUDA 執行階段 DLL。`-non-cuda.zip` 是省略這些 DLL 的精簡包，適合已備妥同版配套 DLL 的使用者。CUDA 12.6 與 12.8 的 DLL 檔名相同，請各自搭配對應套件。
+#### AMD、Intel 與純 CPU 電腦
 
-從 [CrispASR Releases](https://github.com/CrispStrobe/CrispASR/releases/latest) 下載適用的執行檔及相應 GGUF 模型（包括 FireRedVAD）。許多已轉換的模型可在 [CrispStrobe 的 Hugging Face 頁面](https://huggingface.co/cstr) 取得。
+| 常見硬體 | CrispASR 首選 | llama.cpp 首選 |
+| --- | --- | --- |
+| **AMD RX 6600／6700 XT／6800 XT** | `vulkan.zip`，使用 AMD 顯示驅動 | `vulkan-x64.zip` |
+| **AMD RX 7800 XT／7900 XTX／9070 XT** | `vulkan.zip` | 先用 `vulkan-x64.zip`。若該顯卡和驅動可用 `rocm-10.0-x64.zip`，可用實際要跑的翻譯模型比較延遲。 |
+| **Intel Arc A750／A770／B580** | `vulkan.zip`，使用 Intel 顯示驅動 | 先用 `vulkan-x64.zip`。Windows 11 上可比較 `sycl-x64.zip`，尤其是 Vulkan 有相容性或速度問題時。 |
+| **只有新款內顯**，例如 Radeon 780M／890M、Core Ultra 內建 Arc | 可先用 `vulkan.zip`。共享記憶體吃緊時，讓 ASR 使用 CPU。 | 先用 `vulkan-x64.zip` 搭配較小的翻譯模型。若內顯推論延遲較高，改用 `cpu-x64.zip`。 |
+| **舊 Intel UHD、無可用 GPU，或只想用 CPU** | 有 AVX2、FMA 的 CPU 用 `cpu.zip`。舊 CPU 選 `cpu-legacy.zip`。兩者都要搭配下方的同版 DLL。 | `cpu-x64.zip` |
 
-| ASR 模型 | 參數量 | note | 
-| --- | ---: | --- |
-| [Haas-ja-v1.0](https://huggingface.co/cstr/Haas-ja-v1.0-GGUF) | 0.6B | 低延遲日語最強(30-200ms,一般都100ms-) |
-| [Cohere Transcribe 2.0 Nano](https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF) | 0.5B | 低延遲日語之外多語言最強 |
-| [Cohere Transcribe 2](https://huggingface.co/cstr/cohere-transcribe-2.0-GGUF) | 2B | 目前中高延遲多語言最高準確率(100ms-400ms,主要在100ms與200ms，長句延遲不穩定) |
+對 AMD 和 Intel，**Vulkan 是容易部署的起點**。ROCm 與 SYCL 的表現會隨驅動、模型和量化而變。若要比較，使用同一個 GGUF，測 LiveTranslate 實際翻譯短句的延遲。Intel 的 `openvino-2026.5-x64.zip` 預設使用 CPU，有確認目標模型與 GPU／NPU 相容後再選。
 
-Q8 量化優先。
+## OBS 與 YouTubeLiveChatFlusher
 
-### 3. 啟動 ASR 服務
+- **OBS。** 在**設定 → 字幕**啟用 OBS 字幕並套用設定。在 OBS 新增**瀏覽器來源**，貼上 LiveTranslate 顯示的本機網址（預設 `http://127.0.0.1:8765/`），來源尺寸可先設成 **1920 × 300**。把字幕來源放在影片來源上方。隱藏桌面字幕視窗時，OBS 字幕仍可獨立運作。
+- **YouTubeLiveChatFlusher。** 啟動內建本機翻譯模型後，到**設定 → 翻譯**複製完整的 Chat Completions 網址。在 Flusher 選擇 **POST**、**OpenAI-compatible API** 與 **OpenAI** 回應格式，貼上網址並用 `flusher` 作為 API 金鑰。若工具要求模型 ID，就填入已選用的模型。在 LiveTranslate 設定翻譯語言。其他 OpenAI 相容工具可使用以 `/v1` 結尾的基礎網址，以及 `GET /v1/models` 列出的模型 ID。Hy-MT3 的閘道連接埠可能在重啟後變動，屆時請重新複製網址。[詳細設定](docs/INSTALLATION.md)
+  - **接入ytflusher或者多翻譯項目的話，建議將`--parallel`設爲4**
 
-以下為使用 Haas-ja 辨識日語的 PowerShell 範例，請將執行檔及模型路徑替換為自己的實際路徑：
+## 模型測評與 benchmark
 
-```powershell
-& "C:\CrispASR\crispasr.exe" --server --backend haas -m "C:\CrispASR\models\haas-ja-v1.0-q8_0.gguf" --vad --vad-model "C:\CrispASR\models\firered-vad.gguf" -vt 0.6 -vsd 300 --port 8080 --ws-port 8081
-```
+專案報告涵蓋 **PLaMo 3 Translate 2B 與 Hy-MT3 1.8B 對比**、**歷史上下文的格式**，以及使用 **0、3、6 或 8 段歷史原文**的差異。在專案的日語直播轉繁體中文測試中，PLaMo 3 2B 的譯文較穩定。若用 PLaMo 翻譯同類內容，可從前 3 段原文開始。[Benchmark 索引](docs/benchmark/README.md) 
 
-使用 `--backend cohere_v2` 的多語言範例見 [`_start.multi.bat`](_start.multi.bat)。請確認所使用的 CrispASR 版本支援對應後端與啟動參數。
-
+## 參數設定
+除非你知道自己在做什麼，不要更改Periodic 模式下的最短靜音
 | 參數 | 用途 |
 | --- | --- |
-| `--vad --vad-model ...` | 啟用伺服器端 FireRedVAD |
-| `-vt 0.6` | 語音偵測閾值；誤判多則調高，漏判多則調低 |
-| `-vsd 300` | 最短靜音時長（ms）；過早斷句則調高，需要更快斷句則調低 |
-| `--port 8080` | 此範例的 HTTP 服務連接埠 |
-| `--ws-port 8081` | WebSocket 基礎連接埠；Realtime 端點使用 **8082** |
+| VAD 正／負閾值 | 達到正閾值時進入語音狀態，低於負閾值時開始檢查是否結束。預設分別為 0.50／0.35。 |
+| 最短語音／最短靜音 | 過濾短暫聲響，並在靜音持續足夠時間後確認語音結束。預設最短語音 320 ms，Periodic 模式最短靜音 1000 ms，依靜音結束分段的模式為 250 ms。 |
+| Periodic ASR／間隔／Max speech | 新一輪語音開始後 2 秒首次檢查，之後按設定間隔檢查（預設 2000 ms）。Max speech 限制目前視窗長度，Periodic 模式預設 10 秒，依靜音結束分段的模式為 5 秒。 |
+| 依語言指定 ASR 模型 | 日語預設選用 Haas-ja v1.5。其他語言與自動辨識使用指定的多語模型。Cohere Nano 的模型檔較小。 |
+| Context size／Max generation／Parallel | 分別控制 llama.cpp 的上下文預算、每次請求的最大生成 token 數及伺服器並行槽位。本機預設 768 tokens、384 tokens、1 個槽位。 |
+| Port／Cache RAM／Timeout | 設定本機連接埠、供 llama.cpp 提示詞快取使用的主記憶體上限，以及翻譯請求等待時間。PLaMo 閘道預設為 9999。Hy-MT3 的設定值用於推論伺服器，閘道另用一個連接埠。 |
+| 歷史原文／詞彙表／提示詞／採樣 | 控制前文、用語、翻譯指令及輸出變化程度。內建本機翻譯預設使用前 3 段原文（[評測見](docs\benchmark\plamo_history_values.en.md)）。可用選項取決於後端和模型。 |
+| 字幕圖層與樣式 | 選擇原文和譯文圖層、附加目標語言、字型、版面、顯示時間與 OBS 輸出。 |
 
-### 4. 啟動 LiveTranslate 並連線
+完整欄位、預設值與可調範圍請見[參數設定參考](docs/SETTINGS.md)。
 
-執行 `start.bat` 連線至 CrispASR。首次啟動時，LiveTranslate 會提示設定翻譯 API。
+## 技術文件
 
-在 **Settings → VAD / ASR（設定 → VAD / 語音辨識）** 中確認：
-
-| 欄位 | 設定值 |
-| --- | --- |
-| WebSocket URL | `ws://127.0.0.1:8082/v1/realtime` |
-| Max speech | `8.0 s`（預設） |
-
-> 此啟動方式的 Realtime API 連接埠為 `--ws-port + 1`。請使用 `/v1/realtime`，不要填入 HTTP 端點或 8081。
-
-選擇系統預設或指定音訊輸出裝置（亦可停用系統音訊、單獨使用麥克風）、來源語言提示及翻譯目標，視需要開始或恢復擷取。ASR 狀態會顯示連線中、已連線（FireRedVAD）或已斷線。
-
-### 5. 設定翻譯 API
-
-在 **Settings → Translation（設定 → 翻譯）** 中新增或編輯模型設定，再將其選為作用中的模型。
-
-| 欄位 | 範例 |
-| --- | --- |
-| API Base | `http://127.0.0.1:1234/v1` |
-| API Key | 服務使用的金鑰（本地服務可填入其接受的佔位值） |
-| Model | 翻譯服務提供的模型 ID |
-| Proxy | `none`、`system` 或自訂代理網址 |
-
-翻譯服務須獨立啟動。
-
-本地部署的翻譯模型推薦:
-- [plamo-3-translate-2b-Q4_K_M](https://huggingface.co/pfnet/plamo-3-translate-2b-GGUF/blob/main/plamo-3-translate-2b-Q4_K_M.gguf) 
-日與其他互譯顯然無腦plamo-3。英譯中亦建議plamo-3，其他翻譯情況未經測試。已知歐洲語言適配較差
-- [plamo-3-translate-0.8b-Q4_K_M](https://huggingface.co/pfnet/plamo-3-translate-0.8b-GGUF/resolve/main/plamo-3-translate-0.8b-Q4_K_M.gguf?download=true) — 與 2B 使用相同的本機設定預設值的小型模型。
-- [plamo-3-translate-8b-Q4_K_M](https://huggingface.co/pfnet/plamo-3-translate-8b-GGUF/resolve/main/plamo-3-translate-8b-Q4_K_M.gguf?download=true) — 與 2B 使用相同的本機設定預設值的大型模型。
-- [Hy-MT3-1.8B-Q8_0](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/blob/main/Hy-MT3-1.8B-Q8_0.gguf)
-在plamo-3遇到翻譯效果較差的語種時用於補強
-- [Hy-MT3-1.8B-Q4_K_M](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/main/Hy-MT3-1.8B-Q4_K_M.gguf?download=true)
-- [Hy-MT3-7B-Q8_0](https://huggingface.co/tencent/Hy-MT3-7B-GGUF/resolve/main/Hy-MT3-7B-Q8_0.gguf?download=true)
-- [Hy-MT3-7B-Q4_K_M](https://huggingface.co/tencent/Hy-MT3-7B-GGUF/resolve/main/Hy-MT3-7B-Q4_K_M.gguf?download=true)
-
-四款 Hy-MT3 共用相同的提示詞設定與預設採樣參數。同參數量的 Q8_0 與 Q4_K_M 共用採樣設定，1.8B 與 7B 獨立儲存。
-
-須使用能提供相容 Chat Completions API 並遵循模型提示詞格式的推理服務或轉接程式。
-
-**隱私與安全：** 本地推理端點應限制於受信任的網路；使用遠端 ASR 時會傳送音訊，使用遠端翻譯時則會傳送文字及設定的上下文。請替換範例 API 金鑰，勿將真實金鑰公開於設定檔或原始碼。
-
-### 一鍵啟動（推薦）
-
-[`_start.ja.bat`](_start.ja.bat) 與 [`_start.multi.bat`](_start.multi.bat) 為日語及多語言配置的 Windows Terminal 啟動範例，會在獨立分頁啟動 LiveTranslate、CrispASR 及外部翻譯轉接服務。使用前須修改執行檔路徑、模型檔案與翻譯啟動命令；Windows Terminal 及腳本引用的外部翻譯轉接程式並未隨專案附帶。不使用這些腳本時，可手動啟動各項服務。
-## 語音分段與辨識機制
-
-CrispASR 在伺服器端偵測語音起止，並依靜音區間斷句。
-
-**Max speech（最長語音時長）**：在 `Settings → VAD / ASR → Timing` 中調整，預設 `8.0 s`，範圍 `2.0–30.0 s`，可在運行期間按下 Confirm 套用。未按 Confirm 就關閉 Settings 時，所有未確認的設定變更均會捨棄。收到 `speech_started` 事件後，用戶端依已傳送的音訊長度計算當前語音片段時長。若先偵測到自然語音結束，則由伺服器提交片段；若持續說話直至達到上限，LiveTranslate 會主動發送 `input_audio_buffer.commit`。此參數控制斷句，而非保證端到端延遲。
-
-**字幕顯示**　收到辨識結果後，已啟用的原文行會立即顯示。每種語言翻譯完成後，會更新對應的譯文行。
-
-**來源語言**：懸浮窗選擇的來源語言僅作為翻譯提示，不會傳入 CrispASR，也不會用來篩選 ASR 結果。辨識語言須透過伺服器或模型本身的設定控制。用戶端不會讀取伺服器辨識出的語言標籤；若選擇的來源與目標語言相同，可能直接跳過翻譯。
-
-## 字幕顯示時間
-
-獨立字幕視窗根據譯文長度動態決定最短顯示時間，以避免短時間內連續收到辨識及翻譯結果時，字幕切換過快而影響閱讀。
-
-預設設定如下：
-
-| 譯文長度 | 最短顯示時間 |
-|---|---:|
-| 短句（少於 5 字元） | 500 ms |
-| 中句（5–29 字元） | 2000 ms |
-| 長句（30 字元及以上） | 4500 ms |
-
-- **長度判定**：以已啟用的譯文行中最長的譯文為準，包含空格及標點符號，而非原文長度。
-- **延遲切換**：當前字幕未達最短顯示時間時，延遲顯示下一句字幕。
-- **防止積壓**：等待期間若收到更新的字幕，則以最新字幕取代尚未顯示的字幕，避免因連續排隊造成延遲累積。
-- **自動隱藏**：預設在最後一次字幕更新後 5 秒自動隱藏，淡出動畫時長為 300 ms。設為 0 可停用自動隱藏。
-- **自訂設定**：可於**控制面板的字幕設定**中調整兩級譯文長度閾值、三段最短顯示時間、自動隱藏時間及動畫效果。
-
-最短顯示時間僅限制字幕切換，不會阻塞 ASR 或翻譯流程。被跳過的字幕不會因此從轉錄歷史中刪除。若自動隱藏時間短於最短顯示時間，字幕仍可能提前隱藏。
-## 音訊擷取與字幕輸出
-
-- **系統音訊**：在 `Settings → VAD / ASR → Audio` 中選擇系統預設或指定輸出裝置，透過 WASAPI loopback 擷取該裝置的混合音訊。
-- **麥克風**：可獨立選擇系統預設或指定輸入裝置，與系統音訊混合；若僅需麥克風，將 Audio 設為 Disabled（停用）並啟用麥克風。
-- **音源切換**：支援運行期間切換音訊裝置，切換時清除舊音源的待處理音訊佇列。
-- 字幕視窗與 OBS 依訊息 ID 回填譯文或顯示錯誤。Periodic 模式固定顯示 1 句。
-
-> 從舊版升級時，請重新確認音訊裝置設定。已不支援的舊音源識別值若仍被使用，可能回退至其他 WASAPI loopback 裝置；請勿在確認音源前開始擷取。
-
-## 常見問題
-
-| 問題 | 排查方式 |
-| --- | --- |
-| 找不到虛擬環境或安裝未完成 | 執行 `install.bat`。 |
-| CrispASR 持續顯示斷線 | 啟動伺服器，確認主機、Realtime 連接埠及 `/v1/realtime` 路徑。 |
-| Server VAD 未啟用或偵測失敗 | 啟用 `--vad`，確認 FireRedVAD 模型路徑及伺服器日誌。 |
-| Partial transcription 被拒絕 | 選擇相容的 commit-only 後端或伺服器設定。 |
-| 斷句過多或過慢 | 調整 `-vt`、`-vsd` 與 `Max speech`，分別觀察 ASR 與翻譯延遲。 |
-| 有原文但翻譯失敗 | 確認翻譯 API、金鑰、模型 ID、提示詞及 token 預算。 |
-| 辨識語言錯誤 | 檢查伺服器或模型的語言設定，懸浮窗的來源語言不會限制 CrispASR 辨識。 |
-| 推理過慢導致音訊遺失或重連 | 檢查伺服器日誌與模型速度；待傳音訊佇列超過 12 秒時，用戶端會重連。連線異常期間的緩衝音訊可能被丟棄。 |
-
-## 文件與開發
-
-- [項目結構與升級指南](docs/project_structure.md)。
-- 原有更新日誌：[English](livetranslate/resources/changelog/en.md) · [中文](livetranslate/resources/changelog/zh.md)
-- 主要模組：`livetranslate/asr/crispasr.py`（WebSocket 用戶端）、`livetranslate/audio/capture.py`（WASAPI）、`livetranslate/pipeline/controller.py`（管線）、`livetranslate/translation/translator.py`（翻譯）、`livetranslate/ui/overlay.py` / `livetranslate/ui/subtitle_window.py`（字幕介面）、`livetranslate/storage/transcripts.py`（持續儲存）。
-
-安裝用戶端依賴及 pytest 後，可執行針對 CrispASR 的回歸測試：
-
-```powershell
-.\.venv\Scripts\python.exe -m pip install pytest
-.\.venv\Scripts\python.exe -m pytest tests/integration/test_crispasr.py
-```
+- [架構與程式流程](docs/ARCHITECTURE.md)說明音訊擷取、原生推論、Periodic 分段、翻譯路由、設定套用及字幕同步。
+- [安裝與整合](docs/INSTALLATION.md)說明執行套件選擇、從原始碼啟動、翻譯閘道，以及 Flusher 和 OBS 的設定方式。
+- [參數設定參考](docs/SETTINGS.md)逐項說明 VAD、ASR、本機模型、API、詞彙表及顯示選項。
 
 ## 致謝
 
-- [TheDeathDragon/LiveTranslate](https://github.com/TheDeathDragon/LiveTranslate) — 原始專案（MIT）。
-- [CrispASR](https://github.com/CrispStrobe/CrispASR) — ASR 與 VAD 推理框架（MIT）。
+
+- [CrispASR](https://github.com/CrispStrobe/CrispASR) 提供原生辨識和 VAD。專案使用 [Cohere Transcribe 2](https://huggingface.co/cstr/cohere-transcribe-2.0-GGUF)、[Haas-ja](https://huggingface.co/cstr/Haas-ja-v1.5-GGUF)、[Silero VAD](https://github.com/snakers4/silero-vad) 及 [Euphon VAD-R](https://huggingface.co/tetiai/euphon-vad-r-GGUF)。
+- [llama.cpp](https://github.com/ggml-org/llama.cpp) 執行 [Preferred Networks 的 PLaMo 3 Translate](https://huggingface.co/pfnet/plamo-3-translate-2b-GGUF) 與 [Tencent Hunyuan 的 Hy-MT3](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF)。
+- 桌面介面使用 [Tauri](https://tauri.app/) 和 [Vue](https://vuejs.org/)。音訊使用 [PyAudioWPatch](https://github.com/s0d3s/PyAudioWPatch) 及參考 [SpeexDSP](https://github.com/xiph/speexdsp) 實作的重取樣器。字幕與文字翻譯分別可整合 [OBS Studio](https://obsproject.com/) 和 [YouTubeLiveChatFlusher](https://github.com/ys-j/YoutubeLiveChatFlusher)。
 
 ## 授權
 
-LiveTranslate 採用 [MIT License](LICENSE)。
-
-可選下載的第三方元件各自適用其授權：CrispASR 與 Silero VAD v6.3（MIT）；Hy-MT3、Cohere Transcribe 2、Cohere Transcribe 2 Nano 與 Haas-ja-v1.0（Apache-2.0）；PLaMo 3 Translate（PLaMo Community License，商業使用另有條件）。
-
-上游專案歸屬、模型來源及授權詳情請參閱 [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)。LiveTranslate 的 MIT 授權不取代第三方元件的授權或使用條款。
+LiveTranslate 採用 [BSD 3-Clause License](LICENSE)。第三方執行環境、函式庫與模型權重適用[各自的授權](THIRD-PARTY-NOTICES.txt)。

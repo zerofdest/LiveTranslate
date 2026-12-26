@@ -1,5 +1,7 @@
 ## Source-only history = 0、3、6、8 の比較
 
+[English (Main)](./plamo_history_values.en.md) | **日本語** | [简体中文](./plamo_history_values.zh.md) | [繁體中文](./plamo_history_values.zh-TW.md)
+
 ### 1. 目的と実験条件
 
 本実験では、ライブ配信の日中（繁体字）逐次翻訳において、PLaMo 3 の Source-only history の長さ（H0、H3、H6、H8）が翻訳品質と推論遅延に与える影響を比較する。4 グループは同一の原文、モデル、生成パラメータ、PFML3 形式を使用し、過去の原文セグメント数のみを変更する。過去の訳文は使用しない。

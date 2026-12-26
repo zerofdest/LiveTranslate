@@ -1,94 +1,122 @@
-# LiveTranslate 桌面版
+# LiveTranslate
+> [CrispASR](https://github.com/CrispStrobe/CrispASR) branch  
+> **One C++ binary, 154 backends — 73 of them TTS engines — plus multilingual text translation, zero Python dependencies.**
 
-Windows x64 版以 Vue 3 顯示介面，Tauri 2 管理原生視窗、系統匣及檔案對話框。Python 繼續處理音訊、VAD、CrispASR、翻譯、設定與模型管理。
+**English** · [繁體中文](README.zh_hant.md) · [简体中文](README.zh.md) · [日本語](README.ja.md)
 
-## 啟動
+LiveTranslate captures Windows system playback, microphone audio, or both. It recognizes speech locally and displays the transcript and translation on the desktop or in an OBS scene.
 
-將整個資料夾放在可寫入的位置。系統需有 Microsoft Edge WebView2 Runtime，使用本機 llama.cpp 時也需要 Windows Terminal（`wt.exe`）。
+## Key features
 
-| 使用情境 | 操作 |
+- **Starts in about 3 seconds.** After initial setup, routine launches take about 3 seconds.
+- **State-of-the-art models for local speech recognition and translation.**
+  - CrispASR provides the built-in VAD and ASR models, with more than 40 additional backends that could be integrated.
+  - Voice activity detection averages the streaming output of Silero VAD 6.3 and Euphon VAD-R. Cohere 2 handles multilingual recognition, and Haas-ja v1.5 is specialized for Japanese.
+  - The built-in launcher uses llama.cpp to run translation models. PLaMo 3 Translate 2B handles translation between major languages, and Hy-MT3 1.8B extends coverage to less widely supported languages.
+  - Start a translation model with one click and use its OpenAI-compatible API with most external translation tools. [YouTubeLiveChatFlusher](https://github.com/ys-j/YoutubeLiveChatFlusher) integration lets you translate existing live chat messages directly.
+- **Periodic segmentation works through continuous speech.** Periodic mode preserves recognition accuracy and keeps captions segmented and on pace even when several people speak continuously and there are no silent gaps.
+- **Microphone input and OBS livestreaming support.**
+
+## Supported languages
+
+LiveTranslate has separate language menus for speech recognition and translation.
+
+| Model | Languages available in LiveTranslate |
 | --- | --- |
-| 執行已打包的程式 | 雙擊根目錄的 `LiveTranslate.exe`。請保留同層的 `_internal` 和 `tools`。Python 與依賴已隨附。 |
-| 從原始碼直接執行 | 建議安裝 x64 Python 3.12。初次使用先執行 `install.bat`，套用本次更新後執行 `build_ui.bat`，再用 `_start.bat` 啟動。 |
-| 從原始碼製作發行目錄 | 在專案根目錄執行 `build_release.bat`。本次更新涉及 Vue 介面與 Rust 系統匣，請加上 `-RebuildUI` 參數。 |
+| **Cohere Transcribe 2 / 2 Nano** · 14 recognition languages | Japanese `ja`, English `en`, Chinese `zh`, Korean `ko`, French `fr`, German `de`, Spanish `es`, Portuguese `pt`, Italian `it`, Dutch `nl`, Polish `pl`, Greek `el`, Arabic `ar`, Vietnamese `vi`. Automatic detection `auto` is also available. |
+| **Haas-ja v1.5** · 1 recognition language | Japanese `ja`. |
+| **PLaMo 3 Translate** · 15 translation targets | Japanese `ja`, English `en`, Simplified Chinese `zh-hans`, Traditional Chinese `zh-hant`, Korean `ko`, Arabic `ar`, German `de`, Spanish `es`, French `fr`, Indonesian `id`, Italian `it`, Dutch `nl`, Russian `ru`, Thai `th`, Vietnamese `vi`. |
+| **Hy-MT3** · 33 translation targets | Simplified Chinese `zh-hans`, Traditional Chinese `zh-hant`, English `en`, Japanese `ja`, Korean `ko`, French `fr`, German `de`, Italian `it`, Spanish `es`, Portuguese `pt`, Russian `ru`, Polish `pl`, Czech `cs`, Dutch `nl`, Ukrainian `uk`, Arabic `ar`, Persian `fa`, Turkish `tr`, Hebrew `he`, Hindi `hi`, Bengali `bn`, Urdu `ur`, Gujarati `gu`, Tamil `ta`, Telugu `te`, Marathi `mr`, Vietnamese `vi`, Thai `th`, Malay `ms`, Indonesian `id`, Filipino `tl`, Khmer `km`, Burmese `my`. |
 
-由後端建立工作階段並啟動介面。單獨執行 `tools/livetranslate-ui.exe` 會因缺少連線資訊而結束。此原始碼快照未附編譯完成的介面執行檔。
+- **Speech recognition.** Cohere performs less well on Mandarin, Greek, Arabic, and Dutch. Haas-ja v1.5 performs particularly well on Japanese.
+- **PLaMo 3 Translate.** The built-in menu includes the better-performing languages. Translation between Chinese, Japanese, and English works well. Translation involving Russian is relatively weaker.
+- **Hy-MT3.** Translation involving Tamil `ta`, Marathi `mr`, Urdu `ur`, Burmese `my`, Khmer `km`, and Telugu `te` is relatively weaker.
 
-- **沿用設定**　結束舊版並備份 `data`，把整個資料夾複製到新版啟動檔旁。設定在 `data/user_settings.json`，其中可能包含 API 金鑰。可一併複製 `models`、`CrispASR`、`llama.cpp`，或在設定中指向現有目錄。若有自訂絕對路徑，請確認仍然有效。
-- **首次設定**　發行目錄不含模型與推論引擎。可依 GPU 偵測結果進行快速設定，或在自訂設定中指定已有的檔案、模型與遠端翻譯 API。快速設定會直接下載指定版本的 CrispASR、llama.cpp、ASR 模型、翻譯模型及兩個 VAD 模型，可能覆蓋已安裝的引擎。快速設定不會在安裝前執行 CrispASR 版本或功能檢查。
-- **模型驗證**　程式固定每個內建模型的下載版本和 SHA-256，下載期間逐塊計算檢查碼，完整驗證通過才替換同名檔案。設定頁與快速切換會核對既有模型。大型檔案首次驗證需要一些時間，同次執行期間會重用未變更檔案的驗證結果。若自行更換了同名檔案，請先備份再決定是否重新下載。
-- **排查啟動問題**　在發行目錄開啟 PowerShell，執行 `.\LiveTranslate.exe --check-bundle` 檢查打包內容。自檢不會連網、啟動介面、開啟音訊裝置或寫入設定。若一般啟動後看不到視窗，請確認 WebView2 已安裝，左鍵點擊系統匣圖示，並查看 `data/logs`。
+## Quick start
 
-## 從原始碼打包 PyInstaller onedir
+1. Download `Livetranslate-Windows-x64.zip` from [Releases](https://github.com/zerofdest/LiveTranslate/releases), extract it, and run `LiveTranslate.exe`. To run the project from source, see [Run from source](docs/INSTALLATION.md#run-from-source).
+2. On first launch, select **Quick Setup**, wait for GPU detection to finish, and click **Download**. LiveTranslate selects the appropriate CrispASR v0.8.62 and llama.cpp b13141 packages and models for your hardware, and downloads Silero and Euphon. Select **Custom** to use an existing runtime or an external translation service.
+3. For custom setup, open **Settings → VAD / ASR** and specify the CrispASR directory, the ASR model, and the directory containing both VAD model files. Then select your playback device, microphone, or both.
+4. To configure local translation manually, go to **Settings → Translation**, select **llama.cpp Local**, and specify the llama.cpp and GGUF model directories. For an existing translation service, select **OpenAI-compatible API** and enter the API base URL, model ID, and any API key the service requires. Select the source and target languages, click **Confirm**, and play audio or speak into the microphone to check the captions.
 
-在 Windows x64 上安裝標準 x64 CPython（建議 3.12，支援 3.11～3.14）。請將第三方聲明檔 `THIRD-PARTY-NOTICES.txt` 放在專案根目錄，與 `LiveTranslate.spec` 同層。打包時會將它複製到發行目錄根層。更新介面後執行以下命令。
+## Custom
 
-```powershell
-.\build_release.bat -RebuildUI
-```
+### Choosing Windows x64 packages
 
-腳本建立臨時建置環境，通常需連網安裝 `requirements-build.txt` 中的相依套件。它使用 `LiveTranslate.spec` 收集 Python 執行階段、擴充模組、語言檔和更新記錄，並保留獨立的 Tauri 介面。建置完成會自動執行離線自檢，通過後才將成品移入發行目錄。開發用的 `.venv` 不受影響。
+**Check your GPU model first, then your driver version. You can choose a different backend for CrispASR and llama.cpp.** The CrispASR `cuda13.zip` package uses CUDA 13.0. The llama.cpp b13141 CUDA 13 package uses CUDA 13.5. NVIDIA users can run `nvidia-smi` to check the GPU model and the `CUDA Version` field (shown as `CUDA UMD Version` in newer releases). This field reports the CUDA version supported by the driver.
 
-首次輸出為 `release\LiveTranslate\LiveTranslate.exe`。若目錄已存在，新目錄名稱會加上時間，避免覆蓋舊版設定與模型。腳本會顯示實際路徑。分發時請複製整個輸出資料夾。發行目錄內的 `data` 和 `models` 會在一般啟動時建立。
+The tables show filename suffixes. CrispASR Windows x64 ZIPs begin with `crispasr-windows-x86_64-`, and llama.cpp ZIPs begin with `llama-b13141-bin-win-`. Use CrispASR v0.8.62 or later to run Haas-ja v1.5 and average the outputs of Silero VAD 6.3 and Euphon VAD-R.
 
-| 選項 | 用途 |
+#### NVIDIA GPUs
+
+**If your NVIDIA driver reports a CUDA version below 13.0, updating it is generally recommended. You get a newer driver, and the CUDA 13 release packages are smaller.**
+
+| GPU and driver | Recommended CrispASR package | Recommended llama.cpp package |
+| --- | --- | --- |
+| **RTX 50 series** such as the 5060, 5070 Ti, or 5090, with driver support for **CUDA 13.5 or later** | `cuda13.zip` | `cuda-13.5-x64.zip` |
+| **RTX 50 series** with driver support for **CUDA 13.0–13.4** | `cuda13.zip` | Start with `vulkan-x64.zip` if you cannot update the driver. To use CUDA, you can test whether the 13.5 package runs with minor-version compatibility. |
+| **RTX 50 series** with driver support for **CUDA 12.8–12.9** | `cuda.zip`, which includes CUDA 12.8 and supports Blackwell | `vulkan-x64.zip`. Use the CUDA 13.5 package after updating to a driver that supports CUDA 13.5. |
+| **GTX 16 / RTX 20, 30, and 40 series** with driver support for **CUDA 13.5 or later** | `cuda13.zip` | `cuda-13.5-x64.zip`. If CUDA 12.4 is already working reliably, you can keep using it. |
+| **Same series** with driver support for **CUDA 13.0–13.4** | `cuda13.zip` | `cuda-12.4-x64.zip` is a reliable starting point. To use 13.5, test it with your current driver. |
+| **Same series** with driver support for **CUDA 12.x** | Use `cuda.zip` for **12.8 or later** and `cuda126.zip` for **12.6 to below 12.8**. For **12.4–12.5**, start with `vulkan.zip` if you cannot update the driver. | Use `cuda-12.4-x64.zip` if the driver supports **12.4 or later**. For an older driver you cannot update, start with `vulkan-x64.zip`. |
+| **GTX 10 series (Pascal) or TITAN V (Volta)** | Use `cuda.zip` if the driver supports **12.8 or later** and `cuda126.zip` for **12.6 to below 12.8**. Try Vulkan first with older drivers. | Use `cuda-12.4-x64.zip` and confirm that inference completes on the GPU. Switch to `vulkan-x64.zip` if it fails. |
+| **Maxwell GPUs** such as the GTX 750 Ti or GTX 960 | Use `vulkan.zip` if the graphics driver supports Vulkan compute, or use the CPU package otherwise. CrispASR's prebuilt Windows CUDA 12 packages target Pascal and newer GPUs. | Start with `vulkan-x64.zip`. Use `cpu-x64.zip` if Vulkan is unavailable. |
+
+**Drivers that report CUDA 13.0–13.4 may be able to run the 13.5 package.** NVIDIA pairs CUDA 13.5 with **R620** and allows 13.x drivers starting at **R580** to run applications built with newer 13.x toolkits under certain conditions. An application can still fail if it requires a newer driver feature or if the older driver has to compile newer PTX at runtime. GPU architecture is another factor for the RTX 50 series. CUDA 12.4 cannot compile native Blackwell kernels, and whether compatible PTX can run depends on how the package was built. Use CUDA 13.5 or Vulkan first on RTX 50 GPUs. Older GPUs such as the GTX 10 series should use a CUDA 12 package that supports their architecture, even if the driver reports CUDA 13.
+
+> **CrispASR CUDA.** For a first-time installation, choose the full `cuda.zip`, `cuda126.zip`, or `cuda13.zip` package, which includes the corresponding CUDA runtime DLLs. The smaller `-non-cuda.zip` packages omit these DLLs and are suitable if you already have the matching DLLs. CUDA 12.6 and 12.8 use the same DLL filenames. Use the DLLs that match your package version.
+
+#### AMD, Intel, and CPU-only computers
+
+| Common hardware | Recommended CrispASR package | Recommended llama.cpp package |
+| --- | --- | --- |
+| **AMD RX 6600 / 6700 XT / 6800 XT** | `vulkan.zip` with the AMD graphics driver | `vulkan-x64.zip` |
+| **AMD RX 7800 XT / 7900 XTX / 9070 XT** | `vulkan.zip` | Start with `vulkan-x64.zip`. If your GPU and driver can run `rocm-10.0-x64.zip`, compare latency using the translation model you plan to run. |
+| **Intel Arc A750 / A770 / B580** | `vulkan.zip` with the Intel graphics driver | Start with `vulkan-x64.zip`. On Windows 11, compare with `sycl-x64.zip`, especially if you run into Vulkan compatibility or performance issues. |
+| **Recent integrated GPUs**, such as Radeon 780M / 890M or integrated Arc on Core Ultra | Start with `vulkan.zip`. Run ASR on the CPU if shared memory is limited. | Start with `vulkan-x64.zip` and a smaller translation model. Use `cpu-x64.zip` if inference is slower on the integrated GPU. |
+| **Older Intel UHD, no usable GPU, or CPU-only preference** | Use `cpu.zip` for CPUs with AVX2 and FMA, and `cpu-legacy.zip` for older CPUs. Both require matching DLLs. | `cpu-x64.zip` |
+
+For AMD and Intel, **Vulkan is an easy starting point**. ROCm and SYCL performance varies by driver, model, and quantization. To compare them, use the same GGUF model and measure how long LiveTranslate takes to translate short sentences. Intel's `openvino-2026.5-x64.zip` uses the CPU by default. Choose it after confirming that your target model works with the GPU or NPU.
+
+## OBS and YouTubeLiveChatFlusher
+
+- **OBS.** Enable OBS captions under **Settings → Captions** and apply the settings. Add a **Browser Source** in OBS and paste the local URL shown by LiveTranslate (default `http://127.0.0.1:8765/`). Start with a source size of **1920 × 300** and place the caption source above the video source. OBS captions keep running when the desktop caption window is hidden.
+- **YouTubeLiveChatFlusher.** Start the built-in local translation model and copy the full Chat Completions URL from **Settings → Translation**. In Flusher, select **POST**, **OpenAI-compatible API**, and the **OpenAI** response format. Paste the URL and use `flusher` as the API key. If Flusher asks for a model ID, enter the one for your selected model. Set the translation languages in LiveTranslate. Other OpenAI-compatible tools can use the base URL ending in `/v1` and a model ID returned by `GET /v1/models`. The Hy-MT3 gateway port may change after a restart. If it changes, copy the URL again. [Setup details](docs/INSTALLATION.md)
+  - **Set `--parallel` to 4 when connecting YouTubeLiveChatFlusher or multiple translation tools.**
+
+## Model comparisons and benchmarks
+
+The project reports **compare PLaMo 3 Translate 2B with Hy-MT3 1.8B**, examine the **history context format**, and compare using **0, 3, 6, or 8 previous source segments**. PLaMo 3 2B produced more consistent translations in the project's Japanese livestream-to-Traditional-Chinese tests. If you use PLaMo for similar content, start with the previous three source segments. [Benchmark index](docs/benchmark/README.md)
+
+## Settings
+
+Keep the default minimum silence in Periodic mode unless you know how the change will affect segmentation.
+
+| Setting | Purpose |
 | --- | --- |
-| `.\build_release.bat -RebuildUI` | 修改 Vue 或 Rust 後先重建介面，再打包。 |
-| `.\build_release.bat -PythonVersion 3.12` | 指定已安裝的 Python 次版本。 |
-| `.\build_release.bat -PythonExe "D:\Python312\python.exe"` | 使用指定的 x64 Python。 |
-| `.\build_release.bat -Version v1.0` | 輸出到 `release\LiveTranslate-v1.0`。若有同名目錄，建置會停止。 |
+| VAD positive and negative thresholds | Speech starts when the positive threshold is reached. Once the score falls below the negative threshold, the VAD starts checking for the end of speech. The defaults are 0.50 and 0.35 respectively. |
+| Minimum speech and minimum silence | Filter out brief sounds and confirm the end of speech after enough silence. Minimum speech defaults to 320 ms. Minimum silence defaults to 1000 ms in Periodic mode and 250 ms in modes that split on silence. |
+| Periodic ASR / Interval / Max speech | The first check runs 2 seconds after speech starts, followed by checks at the configured interval (default 2000 ms). Max speech caps the current window at 10 seconds by default in Periodic mode and 5 seconds in modes that split on silence. |
+| ASR model by language | Japanese uses Haas-ja v1.5 by default. Other languages and automatic detection use the selected multilingual model. Cohere Nano has a smaller model file. |
+| Context size / Max generation / Parallel | Set the llama.cpp context budget, the maximum number of tokens generated per request, and the number of server slots. The local defaults are 768 tokens, 384 tokens, and 1 slot. |
+| Port / Cache RAM / Timeout | Set the local port, the RAM limit for the llama.cpp prompt cache, and how long a translation request can wait. The PLaMo gateway defaults to port 9999. For Hy-MT3, the configured port is used by the inference server, and the gateway uses a separate port. |
+| Source history / Glossary / Prompt / Sampling | Control the preceding text, terminology, translation instructions, and output variation. Built-in local translation uses the previous three source segments by default ([benchmark](docs/benchmark/plamo_history_values.en.md)). Available options depend on the backend and model. |
+| Caption layers and styling | Choose source and translation layers, additional target languages, fonts, layout, display duration, and OBS output. |
 
-也可執行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_release.ps1`，使用相同選項。修改 Python 程式碼後，重新執行打包命令即可。若缺少 `tools/livetranslate-ui.exe`，腳本會自動建置介面。
+See the [settings reference](docs/SETTINGS.md) for all fields, default values, and valid ranges.
 
-## 設定與翻譯
+## Technical documentation
 
-- **設定檔讀取失敗**　程式會停止寫入。選「否」可退出並自行修復原檔。若檔案能完整讀取但格式損壞，選「是」會先把原檔移至同目錄的時間戳記 `.bak` 備份，再進入首次設定。備份可能包含金鑰，請妥善保管。無法讀取或備份時會保留原檔並退出。
-- **API 用戶端**　儲存前會檢查端點、代理協定、相依套件和參數，先建立候選用戶端。此步驟不會發出推論請求，也無法確認遠端服務是否可用或金鑰是否正確。建構或寫入失敗時會保留原設定。
-- **設定版本**　設定頁底部列出本次啟動以來的版本號。「已寫入」代表設定檔已更新，「啟動器已確認」代表啟動器已收到設定，「執行中」代表目前工作程序使用的版本。等待確認時會繼續使用舊用戶端並自動重試。若工作程序啟動失敗，修正後按「儲存並重新啟動」。
-- **術語表**　編譯失敗不會自動停用術語表。「編輯術語表」會保留草稿並開啟原始檔，修正後再次確認。「停用術語表」會清除設定中的路徑並儲存其餘變更，保留原始檔。
-- **PLaMo 逾時**　第一次輸出空譯文而觸發重試時，LiveTranslate 會從重試開始重新等待一個完整的逾時週期。一般請求仍沿用原時限。
-- **Token 費用**　各 API 模型請用相同幣別填寫每百萬 token 的輸入與輸出單價。每次請求的費用為（輸入 token × 輸入單價 ＋ 輸出 token × 輸出單價）÷ 1,000,000。主翻譯、附加語言、重試及失敗請求均按當次模型回報的用量累加。切換模型會保留先前金額。缺少用量的部分不估算，費用不含供應商另計的折扣或附加費。
+- [Architecture and program flow](docs/ARCHITECTURE.md) covers audio capture, native inference, Periodic segmentation, translation routing, applying settings, and caption synchronization.
+- [Installation and integration](docs/INSTALLATION.md) covers choosing runtime packages, running from source, the translation gateway, and setting up Flusher and OBS.
+- [Settings reference](docs/SETTINGS.md) covers the VAD, ASR, local model, API, glossary, and display options.
 
-## 操作與 OBS
+## Acknowledgments
 
-- 浮窗可以切換來源語言、目標語言、ASR 及翻譯模型。按 `Ctrl` + `,` 開啟設定。右鍵點選紀錄可複製原文、譯文或兩者。
-- 左鍵點擊系統匣圖示會將可見的浮窗最小化。若浮窗已隱藏或最小化，再點一次會還原浮窗並解除穿透。右鍵選單的勾選記號顯示在文字左側，反映已套用的語言、模型與字幕視窗狀態。
-- 浮窗穿透時標題列仍可操作。用圖釘切換置頂，從 ⋯ 選單調整滑鼠穿透、自動捲動和工作列圖示，或清除翻譯紀錄。標題列的減號可隱藏視窗，叉號會結束程式。
-- 在字幕視窗上按住滑鼠中鍵即可拖曳，放開時儲存位置。開啟字幕視窗的滑鼠穿透會停用拖曳，可在設定或浮窗的 ⋯ 選單解除。
-- 字幕可分別調整原文、主譯文和附加譯文。背景圖支援 PNG、JPEG、WebP、BMP，每張上限 10 MiB。日誌在浮窗內檢視。監控列的 CPU 與記憶體數值只涵蓋 Python 程序，評估整體資源時還要計入 Tauri、WebView2 和推論引擎。
+- [CrispASR](https://github.com/CrispStrobe/CrispASR) provides native speech recognition and VAD. The project uses [Cohere Transcribe 2](https://huggingface.co/cstr/cohere-transcribe-2.0-GGUF), [Haas-ja](https://huggingface.co/cstr/Haas-ja-v1.5-GGUF), [Silero VAD](https://github.com/snakers4/silero-vad), and [Euphon VAD-R](https://huggingface.co/tetiai/euphon-vad-r-GGUF).
+- [llama.cpp](https://github.com/ggml-org/llama.cpp) runs [PLaMo 3 Translate from Preferred Networks](https://huggingface.co/pfnet/plamo-3-translate-2b-GGUF) and [Hy-MT3 from Tencent Hunyuan](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF).
+- The desktop interface uses [Tauri](https://tauri.app/) and [Vue](https://vuejs.org/). Audio uses [PyAudioWPatch](https://github.com/s0d3s/PyAudioWPatch) and a resampler based on [SpeexDSP](https://github.com/xiph/speexdsp). Captions integrate with [OBS Studio](https://obsproject.com/), and text translation integrates with [YouTubeLiveChatFlusher](https://github.com/ys-j/YoutubeLiveChatFlusher).
 
-主浮窗會立即顯示辨識原文。字幕視窗與 OBS 會等主譯文和已啟用的附加語言都有結果後，一次顯示同一句的原文與譯文。翻譯失敗時，對應的譯文行會顯示錯誤訊息。空白譯文顯示 `[error: empty translation]`，PLaMo 重試後仍無結果則顯示重試失敗的原因。若清除紀錄，仍在翻譯或排隊的舊句也不會再出現。Periodic 模式固定顯示 1 句，停用時會恢復一般模式的句數與最短顯示時間。
+## License
 
-### 音源與辨識
-
-- 明確指定的輸出裝置或麥克風無法使用時，程式會暫停整組擷取，彈出錯誤並開啟設定。請改選可用裝置、停用缺失的來源，或重新連接原裝置後按「確認」。只有選擇「系統預設」才會跟隨 Windows 切換。
-- 純麥克風模式每累積 320 個 16 kHz 樣本就送出一幀。降採樣採用參考 [SpeexDSP Q5](https://github.com/xiph/speexdsp/blob/master/libspeexdsp/resample.c) 濾波設計的 NumPy 串流實作。每個音源都有獨立的相位和濾波狀態，無須另外安裝 SpeexDSP。
-- 切換音源時保留已載入的 ASR、VAD 模型，清空舊音訊和待辨識工作，重設 VAD 串流狀態。VAD 送往 ASR 的分段佇列不設上限。長時間辨識速度跟不上輸入時，記憶體用量及延遲會增加。
-- Periodic 找到有效的標點切分位置後，先保留前綴。若下一次 ASR 由靜音收尾觸發，會捨棄前綴，再以完整的收尾結果更新翻譯上下文。若下一次是週期辨識或 Max speech，會在翻譯該次結果前提交前綴。沒有後續觸發的前綴不會寫入。
-
-### OBS 瀏覽器來源
-
-從原始碼更新時，先執行 `build_ui.bat` 重建設定介面。
-
-1. 在 LiveTranslate 的 **設定 → 字幕 → OBS 瀏覽器來源** 勾選 **啟用 OBS 字幕** 並儲存。預設網址是 `http://127.0.0.1:8765/`，同一部電腦的 OBS 可直接使用。
-2. 在 OBS 新增 **瀏覽器** 來源，貼上網址。1920×1080 畫布可先將來源設為 **1920 × 300**，再將來源放到畫面底部。字幕會靠齊來源底部。使用較大的字型或多行字幕時，可增加來源高度。
-3. 保持 **不可見時關閉來源** 及 **場景啟用時重新整理瀏覽器** 未勾選。若 OBS 在 LiveTranslate 啟用前已載入該網址，請重新整理該來源一次。已載入的字幕頁會在斷線時清空畫面並重新連接。
-
-OBS 字幕可單獨開啟，沿用字幕分層、字型、顏色、背景和顯示時間設定。OBS 會將字幕疊加到直播及錄影畫面中。若新埠被佔用，舊服務會繼續運作，設定頁會顯示目前使用中的網址。釋放新埠後，可在「OBS 瀏覽器來源」按「重試」重新綁定已儲存的埠，或改用其他埠並儲存。切換成功後再更新 OBS 的網址。
-
-## 架構與效能
-
-Python 每次啟動介面時建立暫時的 127.0.0.1 連線，使用一次性隨機權杖驗證，再關閉接聽端。Rust 處理視窗與訊息轉送，Vue 使用打包在執行檔中的本機資源。這條通道與翻譯 API 分開，音訊取樣及推論工作留在 Python 後端。
-
-設定與字幕視窗按需建立。傳送事件由獨立執行緒處理，尚未送出的監控值可由最新值取代。當介面來不及接收時，先減少送往介面的日誌，檔案與終端機日誌獨立運作。浮窗沿用紀錄上限，預設保留最近 50 筆。模型下載、硬體探測與設定寫入分開排程。
-
-## 開發（原始碼套件）
-
-- Vue 入口在 `desktop/src/App.vue`，視窗及通訊位於 `desktop/src-tauri/src`，Python 介接在 `livetranslate/desktop`。詳細索引見 `CODEBASE_MAP.md`，測試方式見 `tests/README.md`。
-- 僅重建介面時需要 Node.js 22.12+ 或 24、Rust 1.97+（x64 MSVC）、Visual Studio C++ Build Tools 與 Windows SDK。關閉應用程式後執行 `build_ui.bat`，會依鎖定檔安裝前端依賴、建置 Vue、執行前端測試並編譯 Tauri。
-
-## 驗證範圍
-
-專案提供的測試涵蓋 Python 回歸、前端狀態、Rust 訊息協定，以及 Chromium 搭配實際 Python 設定服務的互動流程。瀏覽器測試模擬原生視窗、音訊裝置與模型。測試結果無法代表 Windows 實際延遲或記憶體占用。
-
-打包自檢僅涵蓋執行階段與資源載入。建議在相同音源、模型與設定下核對 Windows 實機的首次啟動、WASAPI 回送與麥克風、GPU 推論、跨螢幕 DPI、系統匣和 OBS 擷取。比較新舊介面時可分別記錄冷啟動時間、第一句顯示時間、穩定運行後的整組程序記憶體及 CPU 占用。
+LiveTranslate is licensed under the [BSD 3-Clause License](LICENSE). Third-party runtimes, libraries, and model weights are covered by [their respective licenses](THIRD-PARTY-NOTICES.txt).

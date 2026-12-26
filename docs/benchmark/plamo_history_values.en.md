@@ -1,5 +1,7 @@
 ## Comparison of Source-only History Lengths: 0, 3, 6, and 8
 
+**English (Main)** | [日本語](./plamo_history_values.ja.md) | [简体中文](./plamo_history_values.zh.md) | [繁體中文](./plamo_history_values.zh-TW.md)
+
 ### 1. Objective and Experimental Conditions
 
 This experiment compares the effects of different source-only history lengths (H0, H3, H6, and H8) on translation quality and inference latency when using PLaMo 3 for segment-by-segment Japanese-to-Traditional-Chinese livestream translation. All four configurations use the same source text, model, generation parameters, and PFML3 format. Only the number of preceding source segments varies; previous translations are not included.

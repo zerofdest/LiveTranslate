@@ -1,5 +1,7 @@
 # PLaMo 3 Translate 2B: Comparing Four History Context Formats for Japanese-to-Traditional Chinese Translation
 
+**English (Main)** | [日本語](./plamo_history_strategies.ja.md) | [简体中文](./plamo_history_strategies.zh.md) | [繁體中文](./plamo_history_strategies.zh-TW.md)
+
 This experiment compares the effects of four PFML3 history context formats on translation quality, semantic fidelity, and inference latency in segment-by-segment translation of real-time ASR subtitles. The model is `plamo-3-translate-2b-Q4_K_M.gguf`, with a history window of up to three segments. Different history window lengths are not compared.
 
 ## 1. Summary of Findings

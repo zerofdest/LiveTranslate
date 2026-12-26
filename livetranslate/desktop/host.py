@@ -221,6 +221,9 @@ class Desktop:
             self.emit("clear", {})
             return True
         if method == "fonts":
+            # First-run Custom hosts the settings editor in the main window.
+            if view != "settings" and not (self.setup and view == "main"):
+                raise ValueError("Only the settings editor can request fonts")
             return editor.fonts()
         if method == "devices":
             from livetranslate.desktop.runtime import devices

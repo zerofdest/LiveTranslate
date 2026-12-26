@@ -1,5 +1,7 @@
 # PLaMo 3 Translate 2B：四種歷史語境格式的日譯繁中比較
 
+[English (Main)](./plamo_history_strategies.en.md) | [日本語](./plamo_history_strategies.ja.md) | [简体中文](./plamo_history_strategies.zh.md) | **繁體中文**
+
 本實驗比較即時 ASR 字幕逐段翻譯時，四種 PFML3 歷史語境格式對翻譯品質、語義忠實度及推理延遲的影響。測試使用 `plamo-3-translate-2b-Q4_K_M.gguf`，歷史窗口上限為 3 段；不比較不同歷史窗口長度。
 
 ## 1. 結論摘要

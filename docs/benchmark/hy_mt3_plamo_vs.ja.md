@@ -1,5 +1,7 @@
 # Hy-MT3-1.8B と PLaMo 3 Translate 2B の翻訳実測比較レポート
 
+[English (Main)](./hy_mt3_plamo_vs.en.md) | **日本語** | [简体中文](./hy_mt3_plamo_vs.zh.md) | [繁體中文](./hy_mt3_plamo_vs.zh-TW.md)
+
 > 参照訳とモデル出力は、比較対象として繁体字中国語のまま収録する。
 
 **日本語 → 繁体字中国語｜ライブ配信の ASR セグメント｜Source-only History = 3**

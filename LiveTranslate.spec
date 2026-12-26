@@ -45,6 +45,5 @@ target = Path(bundle.name)
 for filename in ("livetranslate-ui.exe", "WebView2Loader.dll"):
     copy2(root / "tools" / filename, target / "tools" / filename)
 copy2(root / "THIRD-PARTY-NOTICES.txt", target / "THIRD-PARTY-NOTICES.txt")
-for filename in ("README.md", "LICENSE"):
-    if (root / filename).is_file():
-        copy2(root / filename, target / filename)
+if (root / "LICENSE").is_file():
+    copy2(root / "LICENSE", target / "LICENSE")

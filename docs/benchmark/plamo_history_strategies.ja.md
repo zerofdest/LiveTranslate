@@ -1,5 +1,7 @@
 # PLaMo 3 Translate 2B：4 種類の履歴コンテキスト形式による日中（繁体字）翻訳の比較
 
+[English (Main)](./plamo_history_strategies.en.md) | **日本語** | [简体中文](./plamo_history_strategies.zh.md) | [繁體中文](./plamo_history_strategies.zh-TW.md)
+
 > 参照訳とモデル出力は、比較対象として繁体字中国語のまま収録する。
 
 本実験では、リアルタイム ASR 字幕のセグメント単位の翻訳において、4 種類の PFML3 履歴コンテキスト形式が翻訳品質、意味の忠実性、推論遅延に与える影響を比較する。`plamo-3-translate-2b-Q4_K_M.gguf` を使用し、履歴ウィンドウは最大 3 セグメントとする。履歴ウィンドウ長の違いは比較しない。

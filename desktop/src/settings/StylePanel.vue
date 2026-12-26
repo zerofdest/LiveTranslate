@@ -3,6 +3,7 @@ import { inject } from 'vue'
 import { RotateCcw, Scan } from '@lucide/vue'
 import NumberInput from './NumberInput.vue'
 import ColorInput from './ColorInput.vue'
+import FontPicker from './FontPicker.vue'
 
 const { draft, t, meta, resetPositions } = inject('editor')
 const style = draft.style
@@ -45,7 +46,8 @@ function background(color, opacity) {
     <h3>{{ t('group_text') }}</h3>
     <div class="fields">
       <div v-for="key in ['original','translation']" :key="key" class="font">
-        <label>{{ t('label_' + key + '_font') }}<input list="font-families" v-model.trim="style[key + '_font_family']"></label>
+        <FontPicker :label="t('label_' + key + '_font')" v-model="style[key + '_font_family']"
+                    @update:model-value="style.preset = 'custom'"/>
         <label>{{ t('label_' + key + '_font_size') }}
           <NumberInput v-model="style[key + '_font_size']" :min="6" :max="24" unit="pt"/>
         </label>

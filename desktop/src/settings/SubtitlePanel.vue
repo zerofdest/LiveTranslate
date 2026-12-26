@@ -6,6 +6,7 @@ import { clone } from './fields.js'
 import ImagePath from './ImagePath.vue'
 import NumberInput from './NumberInput.vue'
 import ColorInput from './ColorInput.vue'
+import FontPicker from './FontPicker.vue'
 
 const { draft, t, meta, report } = inject('editor')
 const sub = draft.subtitle_mode
@@ -179,7 +180,7 @@ function reset() {
           </select>
           <input v-else disabled :value="active.type === 'primary_translation' ? primary : draft.asr_language">
         </label>
-        <label>{{ t('subwin_font') }}<input list="font-families" v-model.trim="active.font_family"></label>
+        <FontPicker :label="t('subwin_font')" v-model="active.font_family"/>
         <label>{{ t('subwin_font_size') }}<NumberInput v-model="active.font_size" :min="8" :max="120" unit="pt" /></label>
         <label>{{ t('subwin_color') }}<ColorInput v-model="active.color"/></label>
         <label>{{ t('subwin_opacity') }}
