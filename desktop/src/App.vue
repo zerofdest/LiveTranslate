@@ -1,7 +1,7 @@
 <script setup>
 import { ref, shallowRef, onMounted, watch, defineAsyncComponent, nextTick } from 'vue'
 import { emitTo } from '@tauri-apps/api/event'
-import { AudioLines, X } from 'lucide-vue-next'
+import { AudioLines, X } from '@lucide/vue'
 import { win, view, session, bootstrap, settings, connect, rpc, t, on, quit, notify, notice,
   progress, cancelTransfer, modal, apply, patch } from './bridge.js'
 import { observe, restore } from './geometry.js'

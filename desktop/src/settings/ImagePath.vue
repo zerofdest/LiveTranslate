@@ -1,6 +1,6 @@
 <script setup>
 import { inject } from 'vue'
-import { ImagePlus, X } from 'lucide-vue-next'
+import { ImagePlus, X } from '@lucide/vue'
 import { pick } from '../bridge.js'
 import { imagePath } from './fields.js'
 const { report, t, meta } = inject('editor')

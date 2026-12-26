@@ -1,6 +1,6 @@
 <script setup>
 import { inject } from 'vue'
-import { RotateCcw, Scan } from 'lucide-vue-next'
+import { RotateCcw, Scan } from '@lucide/vue'
 import NumberInput from './NumberInput.vue'
 import ColorInput from './ColorInput.vue'
 

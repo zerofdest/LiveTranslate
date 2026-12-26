@@ -1,6 +1,6 @@
 <script setup>
 import { ref } from 'vue'
-import { AudioLines, ArrowRight, SlidersHorizontal, Cpu, LoaderCircle } from 'lucide-vue-next'
+import { AudioLines, ArrowRight, SlidersHorizontal, Cpu, LoaderCircle } from '@lucide/vue'
 import { rpc, quit, notify, t, transfer, apply, ask } from './bridge.js'
 const emit=defineEmits(['custom'])
 const detecting=ref(false)

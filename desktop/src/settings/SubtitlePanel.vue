@@ -1,6 +1,6 @@
 <script setup>
 import { computed, inject, nextTick, ref } from 'vue'
-import { ArrowUp, ArrowDown, Plus, RotateCcw, Trash2 } from 'lucide-vue-next'
+import { ArrowUp, ArrowDown, Plus, RotateCcw, Trash2 } from '@lucide/vue'
 import { clone } from './fields.js'
 import ImagePath from './ImagePath.vue'
 import NumberInput from './NumberInput.vue'

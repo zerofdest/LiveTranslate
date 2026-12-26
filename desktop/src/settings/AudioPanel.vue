@@ -1,6 +1,6 @@
 <script setup>
 import { computed, inject, watch } from 'vue'
-import { RefreshCw } from 'lucide-vue-next'
+import { RefreshCw } from '@lucide/vue'
 import AssetPath from './AssetPath.vue'
 import NumberInput from './NumberInput.vue'
 import { maxInterval } from './fields.js'

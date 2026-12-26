@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, provide, reactive, ref, wat
 import {
   AudioLines, Languages, Captions, Palette, ChartNoAxesCombined, History,
   ExternalLink, Check, Download, Copy, CircleAlert, LoaderCircle,
-} from 'lucide-vue-next'
+} from '@lucide/vue'
 import { rpc, t, download } from './bridge.js'
 import AudioPanel from './settings/AudioPanel.vue'
 import TranslationPanel from './settings/TranslationPanel.vue'

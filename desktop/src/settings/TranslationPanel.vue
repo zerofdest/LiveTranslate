@@ -1,6 +1,6 @@
 <script setup>
 import { computed, inject, ref, watch } from 'vue'
-import { ClipboardCopy, FolderOpen, FolderSearch, ExternalLink, RotateCcw } from 'lucide-vue-next'
+import { ClipboardCopy, FolderOpen, FolderSearch, ExternalLink, RotateCcw } from '@lucide/vue'
 import { pick } from '../bridge.js'
 import AssetPath from './AssetPath.vue'
 import ApiModels from './ApiModels.vue'

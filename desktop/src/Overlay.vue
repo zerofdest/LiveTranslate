@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, reactive, shallowReactive, onMounted, watch, nextTick } from 'vue'
 import { AudioLines, Captions, ArrowRight, Pin, ChevronUp, ChevronDown, Settings2, Ellipsis,
-  Minus, X, Check, Trash2, Copy, ArrowDownToLine, Terminal, BookOpen, MousePointer2, Download, PanelsTopLeft } from 'lucide-vue-next'
+  Minus, X, Check, Trash2, Copy, ArrowDownToLine, Terminal, BookOpen, MousePointer2, Download, PanelsTopLeft } from '@lucide/vue'
 import { win, settings as s, native, rpc, on, t, patch, show, quit, session, notify, modal, progress } from './bridge.js'
 import { rgba, updateRow, transcript } from './display.js'
 import { restore, resize, observe } from './geometry.js'

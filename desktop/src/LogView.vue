@@ -1,6 +1,6 @@
 <script setup>
 import { ref,computed,nextTick,watch,onMounted } from 'vue'
-import { X, Trash2 } from 'lucide-vue-next'
+import { X, Trash2 } from '@lucide/vue'
 import { t } from './bridge.js'
 const props=defineProps({logs:Array})
 defineEmits(['close','clear'])

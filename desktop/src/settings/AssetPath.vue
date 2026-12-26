@@ -1,7 +1,7 @@
 <script setup>
 import { computed, inject, onMounted, watch } from 'vue'
 import { pick } from '../bridge.js'
-import { FolderOpen, Download, FolderSearch, CircleCheck, CircleAlert, RefreshCw } from 'lucide-vue-next'
+import { FolderOpen, Download, FolderSearch, CircleCheck, CircleAlert, RefreshCw } from '@lucide/vue'
 
 const props = defineProps({ group: String, label: String })
 const { meta, draft, t, status, check, invalidate, chooseDownload, openPath, report } = inject('editor')
