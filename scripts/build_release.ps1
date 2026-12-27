@@ -80,6 +80,38 @@ print(json.dumps({
     throw "No matching x64 CPython $Wanted found.`n$($Reasons -join [Environment]::NewLine)"
 }
 
+function Move-ReleaseDirectory {
+    param(
+        [string]$Source,
+        [string]$Destination
+    )
+    # Antivirus, indexers and recently exited processes can briefly hold a
+    # handle that prevents a directory rename on Windows.
+    $Delays = @(500, 1000, 1500, 2000, 2500, 3000, 4000)
+    for ($Attempt = 0; ; $Attempt++) {
+        if (Test-Path -LiteralPath $Destination) {
+            throw "Release destination already exists: $Destination"
+        }
+        try {
+            [System.IO.Directory]::Move($Source, $Destination)
+            return
+        } catch {
+            $Cause = $_.Exception.GetBaseException()
+            if (($Cause -isnot [System.IO.IOException]) -and
+                ($Cause -isnot [System.UnauthorizedAccessException])) {
+                throw
+            }
+            if (($Attempt -ge $Delays.Count) -or
+                (Test-Path -LiteralPath $Destination) -or
+                (-not (Test-Path -LiteralPath $Source -PathType Container))) {
+                throw
+            }
+            Write-Warning "Directory move failed (attempt $($Attempt + 1)): $($Cause.Message). Retrying..."
+            Start-Sleep -Milliseconds ($Delays[$Attempt])
+        }
+    }
+}
+
 function Publish-Release {
     param(
         [string]$Python,
@@ -97,7 +129,32 @@ function Publish-Release {
     & $Python -I -m zipfile -c $PendingArchive $Stage
     if ($LASTEXITCODE -ne 0) { throw "Creating release ZIP failed." }
 
-    [System.IO.Directory]::Move($Stage, $Destination)
+    try {
+        Move-ReleaseDirectory -Source $Stage -Destination $Destination
+    } catch {
+        $Cause = $_.Exception.GetBaseException()
+        if ((($Cause -isnot [System.IO.IOException]) -and
+             ($Cause -isnot [System.UnauthorizedAccessException])) -or
+            (Test-Path -LiteralPath $Destination) -or
+            (-not (Test-Path -LiteralPath $Stage -PathType Container))) {
+            throw
+        }
+
+        # The original stage may be locked against renaming but the ZIP is
+        # already complete. Extract it into a fresh staging directory, then
+        # publish that directory instead. Never overwrite an existing release.
+        Write-Warning "Original staging directory could not be moved: $($Cause.Message)"
+        Write-Host "[BUILD] Recovering release directory from completed ZIP"
+        $RecoveryRoot = Join-Path $Work ("publish-" + [guid]::NewGuid().ToString("N"))
+        [void][System.IO.Directory]::CreateDirectory($RecoveryRoot)
+        & $Python -I -m zipfile -e $PendingArchive $RecoveryRoot
+        if ($LASTEXITCODE -ne 0) { throw "Recovering release directory from ZIP failed." }
+        $RecoveredStage = Join-Path $RecoveryRoot "LiveTranslate"
+        if (-not (Test-Path -LiteralPath (Join-Path $RecoveredStage "LiveTranslate.exe") -PathType Leaf)) {
+            throw "Recovered release is missing LiveTranslate.exe."
+        }
+        Move-ReleaseDirectory -Source $RecoveredStage -Destination $Destination
+    }
     # Atomically replace the fixed-name ZIP only after a successful build.
     & $Python -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' $PendingArchive $Archive
     if ($LASTEXITCODE -ne 0) { throw "Publishing release ZIP failed." }
@@ -125,6 +182,7 @@ $Work = Join-Path $Output (".build-" + [guid]::NewGuid().ToString("N").Substring
 $Venv = Join-Path $Work "env"
 $Dist = Join-Path $Work "dist"
 $Stage = Join-Path $Dist "LiveTranslate"
+$BuildSucceeded = $false
 Push-Location -LiteralPath $ProjectDir
 try {
     if ($RebuildUI -or -not (Test-Path -LiteralPath "tools\livetranslate-ui.exe" -PathType Leaf)) {
@@ -154,12 +212,24 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed." }
 
     # Run from outside the stage with no application data, engines or models.
-    & (Join-Path $Stage "LiveTranslate.exe") --check-bundle
-    if ($LASTEXITCODE -ne 0) { throw "Frozen runtime check failed." }
+    # Wait for the process tree, not just the executable that was launched.
+    $Check = Start-Process -FilePath (Join-Path $Stage "LiveTranslate.exe") `
+        -ArgumentList "--check-bundle" -WorkingDirectory $ProjectDir `
+        -NoNewWindow -Wait -PassThru
+    if ($Check.ExitCode -ne 0) { throw "Frozen runtime check failed (exit $($Check.ExitCode))." }
     Publish-Release -Python $Python -Stage $Stage -Destination $Destination -Archive $Archive -Work $Work
+    $BuildSucceeded = $true
 } finally {
     Pop-Location
     if (Test-Path -LiteralPath $Work) {
-        Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
+        if ($BuildSucceeded) {
+            try {
+                Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction Stop
+            } catch {
+                Write-Warning "Release was published, but temporary files could not be removed: $Work. $($_.Exception.Message)"
+            }
+        } else {
+            Write-Warning "Build or publish failed. Temporary files retained for recovery: $Work"
+        }
     }
 }

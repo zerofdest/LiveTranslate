@@ -1,14 +1,14 @@
 # LiveTranslate
 > [CrispASR](https://github.com/CrispStrobe/CrispASR) ブランチ  
-> **単一の C++ バイナリで 154 のバックエンド（うち 73 は音声合成エンジン）と多言語テキスト翻訳に対応。Python への依存なし。**
+> **One C++ binary, 154 backends — 73 of them TTS engines — plus multilingual text translation, zero Python dependencies.**
 
 [English](README.md) · [繁體中文](README.zh_hant.md) · [简体中文](README.zh.md) · **日本語**
 
-LiveTranslate は、Windows のシステム再生音声やマイク入力を個別または同時に取り込み、ローカルで音声を認識します。認識した原文と翻訳文は、デスクトップや OBS のシーンに表示できます。
+Windowsのシステム再生音声またはマイク入力音声をキャプチャし、リアルタイム翻訳字幕を生成。
 
 ## 主な特長
-
-- **約 3 秒で起動。** 初回セットアップが済んでいれば、通常は約 3 秒で起動します。
+- **全モデルとUIをわずか3秒で起動。**
+- **Vue 3 + Tauri 2による軽量WebUI、ZIP容量わずか23 MB。**
 - **最新のモデルで音声認識から翻訳までローカルで処理。**
   - VAD と ASR のモデルはすべて CrispASR 経由で利用します。仕組み上は、さらに 40 種類以上のバックエンドと連携できます。
   - VAD には Silero VAD 6.3 と Euphon VAD-R の出力を平均するストリーミング方式を採用しています。Cohere 2 は単一のモデルで複数の言語を認識します。日本語に特化した Haas-ja v1.5 も利用できます。
@@ -67,7 +67,8 @@ LiveTranslate では、音声認識と翻訳の言語をそれぞれのメニュ
 > **CrispASR の CUDA パッケージ。** 初回インストールでは、対応する CUDA ランタイム DLL を同梱した `cuda.zip`、`cuda126.zip`、`cuda13.zip` のいずれかを選びます。`-non-cuda.zip` は DLL を省いた軽量パッケージで、同じバージョンの DLL を用意済みの環境向けです。CUDA 12.6 と 12.8 では DLL のファイル名が同じなので、それぞれのパッケージに対応する DLL を使用してください。
 
 #### AMD、Intel、CPU のみの環境
-
+これらのデバイスで本プロジェクトのテストや動作確認は行っていません。以下の推奨事項は、コミュニティでの使用経験や関連資料に基づくものです。\
+**基本的に、これらの選択肢の中ではAMD GPU以外のハードウェアは推奨しません。** 本プロジェクトでは、低性能なハードウェア向けの最適化や対応を行っていません。主な理由は、現時点で最高水準の軽量モデルである[TinyASR](https://huggingface.co/TelegramMessenger/TinyASR)でさえ、公式ベンチマークにおいてCohere2の約2倍の認識誤りが報告されており、実用上許容できる認識精度には到底達していないためです。
 | 主なハードウェア | CrispASR の推奨パッケージ | llama.cpp の推奨パッケージ |
 | --- | --- | --- |
 | **AMD RX 6600／6700 XT／6800 XT** | `vulkan.zip`。AMD のグラフィックスドライバーを使用します。 | `vulkan-x64.zip` |
@@ -77,12 +78,73 @@ LiveTranslate では、音声認識と翻訳の言語をそれぞれのメニュ
 | **旧型の Intel UHD、利用可能な GPU がない環境、または CPU のみを使用する場合** | AVX2 と FMA に対応する CPU では `cpu.zip`、旧型 CPU では `cpu-legacy.zip` を選びます。どちらもパッケージに対応するバージョンの DLL が必要です。 | `cpu-x64.zip` |
 
 AMD と Intel では、**Vulkan から始めると導入が容易です**。ROCm と SYCL の性能は、ドライバー、モデル、量子化によって変わります。比較する場合は、同じ GGUF を使い、LiveTranslate で短い文を翻訳する際の遅延を測定してください。Intel の `openvino-2026.5-x64.zip` はデフォルトで CPU を使用します。対象モデルと GPU／NPU の互換性を確認してから選択してください。
+### CrispASRのソースビルド
 
+ソースビルドが必要な理由：
+
+CrispASRでは、新しいモデルへの対応や比較的大きなバグ修正が行われても、すぐに新しいリリースが公開されるわけではありません。実際、本プロジェクトでHaas-ja-v1.5への対応とデュアルVAD設定の実装が完了した時点でも、CrispASRでは関連機能を含むリリースv0.8.62がまだ公開されていません。そのため、現時点では本プロジェクト内蔵のCrispASRダウンロード機能で旧バージョンのリリースしか取得できず、**VADなど、本プロジェクトの基本機能の一部を利用できません。**
+
+公式ビルド手順：
+https://github.com/CrispStrobe/CrispASR/blob/main/docs/install.md#windows-convenience-scripts
+
+ビルドに必要な依存関係の確認：
+
+```cmd
+set "vswhere=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+set "vs_path="
+for /f "usebackq delims=" %i in (`"%vswhere%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.*.x86.x64 -property installationPath`) do set "vs_path=%i"
+set "vcvars=%vs_path%\VC\Auxiliary\Build\vcvars64.bat"
+call "%vcvars%"
+where cl
+where link
+where dumpbin
+where nvcc
+where cmake
+where ninja
+
+cl /Bv
+nvcc --version
+cmake --version
+ninja --version
+
+echo %VCToolsVersion%
+echo %WindowsSDKVersion%
+echo %CUDA_PATH%
+
+```
+
+Visual Studio 2022のみがインストールされている環境でのCUDAビルドコマンド例（パスは各自の環境に合わせて変更してください）：
+
+```cmd
+cd /d F:\_repositories\CrispASR
+git pull --ff-only
+build-windows.bat -DGGML_CUDA=ON -DBUILD_SHARED_LIBS=ON
+
+```
+
+筆者と同様に、Visual Studio 2026 Build Tools + MSVC 14.44 + RTX 50シリーズGPUを使用している場合（この構成では少なくともCUDA Toolkit 13.2が必要と思われます。パスは各自の環境に合わせて変更してください）：
+
+```cmd
+cd /d F:\_repositories\CrispASR
+git pull --ff-only
+call "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat" -vcvars_ver=14.44
+cmake --fresh -S . -B "..\build-cuda132-rtx50" -G Ninja ^
+  -DCMAKE_BUILD_TYPE=Release ^
+  -DBUILD_SHARED_LIBS=ON ^
+  -DGGML_CUDA=ON ^
+  -DCMAKE_CUDA_COMPILER="%CUDA_PATH%\bin\nvcc.exe" ^
+  -DCMAKE_CUDA_HOST_COMPILER="%VCToolsInstallDir%bin\HostX64\x64\cl.exe" ^
+  -DCUDAToolkit_ROOT="%CUDA_PATH%" ^
+  -DCMAKE_CUDA_FLAGS="--use-local-env -Xcompiler=/utf-8" ^
+  -DCMAKE_CUDA_ARCHITECTURES="120a-real;120-virtual"
+cmake --build "..\build-cuda132-rtx50" --target crispasr-cli crispasr-lib -j 16
+
+```
 ## OBS と YouTubeLiveChatFlusher
 
 - **OBS。** **設定 → 字幕** で OBS 字幕を有効にし、設定を適用します。OBS で **ブラウザソース** を追加し、LiveTranslate に表示されたローカル URL（デフォルトは `http://127.0.0.1:8765/`）を貼り付けます。ソースのサイズは、まず **1920 × 300** に設定します。字幕ソースを映像ソースの上に配置してください。デスクトップの字幕ウィンドウを非表示にしても、OBS 字幕は独立して動作します。
 - **YouTubeLiveChatFlusher。** 内蔵のローカル翻訳モデルを起動し、**設定 → 翻訳** から Chat Completions の完全な URL をコピーします。Flusher で **POST**、**OpenAI-compatible API**、**OpenAI** のレスポンス形式を選び、URL を貼り付けて API キーに `flusher` を入力します。モデル ID の入力が必要な場合は、選択済みのモデルの ID を指定します。翻訳言語は LiveTranslate で設定します。他の OpenAI 互換ツールでは、末尾が `/v1` のベース URL と、`GET /v1/models` に表示されるモデル ID を利用できます。Hy-MT3 のゲートウェイポートは再起動後に変わる場合があります。その際は URL をコピーし直してください。[設定の詳細](docs/INSTALLATION.md)
-  - **YouTubeLiveChatFlusher や複数の翻訳ツールを接続する場合は、`--parallel` を 4 に設定することを推奨します。**
+  - **YouTubeLiveChatFlusherやその他の外部翻訳プロジェクト・ツールと連携する場合は、`--parallel`を4に設定し、`--ctx-size`と`-n-predict`をそれぞれ元の値の約4倍にすることを推奨します。**
 
 ## モデル評価とベンチマーク
 

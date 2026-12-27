@@ -4,11 +4,11 @@
 
 **English** · [繁體中文](README.zh_hant.md) · [简体中文](README.zh.md) · [日本語](README.ja.md)
 
-LiveTranslate captures Windows system playback, microphone audio, or both. It recognizes speech locally and displays the transcript and translation on the desktop or in an OBS scene.
+Real-time translated subtitles for Windows system audio or microphone input.
 
 ## Key features
-
-- **Starts in about 3 seconds.** After initial setup, routine launches take about 3 seconds.
+- **3-second startup, including all models and the UI.**
+- **Lightweight Vue 3 + Tauri 2 WebUI, just 23 MB (ZIP).**
 - **State-of-the-art models for local speech recognition and translation.**
   - CrispASR provides the built-in VAD and ASR models, with more than 40 additional backends that could be integrated.
   - Voice activity detection averages the streaming output of Silero VAD 6.3 and Euphon VAD-R. Cohere 2 handles multilingual recognition, and Haas-ja v1.5 is specialized for Japanese.
@@ -67,6 +67,8 @@ The tables show filename suffixes. CrispASR Windows x64 ZIPs begin with `crispas
 > **CrispASR CUDA.** For a first-time installation, choose the full `cuda.zip`, `cuda126.zip`, or `cuda13.zip` package, which includes the corresponding CUDA runtime DLLs. The smaller `-non-cuda.zip` packages omit these DLLs and are suitable if you already have the matching DLLs. CUDA 12.6 and 12.8 use the same DLL filenames. Use the DLLs that match your package version.
 
 #### AMD, Intel, and CPU-only computers
+I have not tested or run this project on these devices. The following recommendations are based on community experience and relevant documentation.\
+**In general, hardware other than AMD GPUs is not recommended among these options.** This project does not implement optimizations or adaptations for low-performance hardware. The main reason is that even leading lightweight models such as [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) report nearly twice as many errors as Cohere2 in their own official benchmarks, falling well short of a reasonably acceptable level of accuracy.
 
 | Common hardware | Recommended CrispASR package | Recommended llama.cpp package |
 | --- | --- | --- |
@@ -74,15 +76,76 @@ The tables show filename suffixes. CrispASR Windows x64 ZIPs begin with `crispas
 | **AMD RX 7800 XT / 7900 XTX / 9070 XT** | `vulkan.zip` | Start with `vulkan-x64.zip`. If your GPU and driver can run `rocm-10.0-x64.zip`, compare latency using the translation model you plan to run. |
 | **Intel Arc A750 / A770 / B580** | `vulkan.zip` with the Intel graphics driver | Start with `vulkan-x64.zip`. On Windows 11, compare with `sycl-x64.zip`, especially if you run into Vulkan compatibility or performance issues. |
 | **Recent integrated GPUs**, such as Radeon 780M / 890M or integrated Arc on Core Ultra | Start with `vulkan.zip`. Run ASR on the CPU if shared memory is limited. | Start with `vulkan-x64.zip` and a smaller translation model. Use `cpu-x64.zip` if inference is slower on the integrated GPU. |
-| **Older Intel UHD, no usable GPU, or CPU-only preference** | Use `cpu.zip` for CPUs with AVX2 and FMA, and `cpu-legacy.zip` for older CPUs. Both require matching DLLs. | `cpu-x64.zip` |
+| **Older Intel UHD, no usable GPU, or CPU-only preference** | Use `cpu.zip` for CPUs with AVX2 and FMA, and `cpu-legacy.zip` for older CPUs. | `cpu-x64.zip` |
 
 For AMD and Intel, **Vulkan is an easy starting point**. ROCm and SYCL performance varies by driver, model, and quantization. To compare them, use the same GGUF model and measure how long LiveTranslate takes to translate short sentences. Intel's `openvino-2026.5-x64.zip` uses the CPU by default. Choose it after confirming that your target model works with the GPU or NPU.
+### Building CrispASR from Source
 
+Why this is necessary:
+
+CrispASR does not immediately publish a new release after adding support for new models or fixing major bugs. In fact, by the time this project had completed the integration of Haas-ja-v1.5 and dual-VAD configuration, CrispASR had yet to publish release v0.8.62 containing the relevant features. As a result, the built-in CrispASR downloader can currently only download an older release, **which does not support some of this project's core features, such as VAD.**
+
+Official build instructions:
+https://github.com/CrispStrobe/CrispASR/blob/main/docs/install.md#windows-convenience-scripts
+
+Check build dependencies:
+
+```cmd
+set "vswhere=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+set "vs_path="
+for /f "usebackq delims=" %i in (`"%vswhere%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.*.x86.x64 -property installationPath`) do set "vs_path=%i"
+set "vcvars=%vs_path%\VC\Auxiliary\Build\vcvars64.bat"
+call "%vcvars%"
+where cl
+where link
+where dumpbin
+where nvcc
+where cmake
+where ninja
+
+cl /Bv
+nvcc --version
+cmake --version
+ninja --version
+
+echo %VCToolsVersion%
+echo %WindowsSDKVersion%
+echo %CUDA_PATH%
+
+```
+
+Example CUDA build commands when only Visual Studio 2022 is installed (adjust the paths accordingly):
+
+```cmd
+cd /d F:\_repositories\CrispASR
+git pull --ff-only
+build-windows.bat -DGGML_CUDA=ON -DBUILD_SHARED_LIBS=ON
+
+```
+
+If, like me, you are using Visual Studio 2026 Build Tools + MSVC 14.44 + an RTX 50-series GPU (this configuration appears to require at least CUDA Toolkit 13.2; adjust the paths accordingly):
+
+```cmd
+cd /d F:\_repositories\CrispASR
+git pull --ff-only
+call "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat" -vcvars_ver=14.44
+cmake --fresh -S . -B "..\build-cuda132-rtx50" -G Ninja ^
+  -DCMAKE_BUILD_TYPE=Release ^
+  -DBUILD_SHARED_LIBS=ON ^
+  -DGGML_CUDA=ON ^
+  -DCMAKE_CUDA_COMPILER="%CUDA_PATH%\bin\nvcc.exe" ^
+  -DCMAKE_CUDA_HOST_COMPILER="%VCToolsInstallDir%bin\HostX64\x64\cl.exe" ^
+  -DCUDAToolkit_ROOT="%CUDA_PATH%" ^
+  -DCMAKE_CUDA_FLAGS="--use-local-env -Xcompiler=/utf-8" ^
+  -DCMAKE_CUDA_ARCHITECTURES="120a-real;120-virtual"
+cmake --build "..\build-cuda132-rtx50" --target crispasr-cli crispasr-lib -j 16
+
+```
 ## OBS and YouTubeLiveChatFlusher
 
 - **OBS.** Enable OBS captions under **Settings → Captions** and apply the settings. Add a **Browser Source** in OBS and paste the local URL shown by LiveTranslate (default `http://127.0.0.1:8765/`). Start with a source size of **1920 × 300** and place the caption source above the video source. OBS captions keep running when the desktop caption window is hidden.
 - **YouTubeLiveChatFlusher.** Start the built-in local translation model and copy the full Chat Completions URL from **Settings → Translation**. In Flusher, select **POST**, **OpenAI-compatible API**, and the **OpenAI** response format. Paste the URL and use `flusher` as the API key. If Flusher asks for a model ID, enter the one for your selected model. Set the translation languages in LiveTranslate. Other OpenAI-compatible tools can use the base URL ending in `/v1` and a model ID returned by `GET /v1/models`. The Hy-MT3 gateway port may change after a restart. If it changes, copy the URL again. [Setup details](docs/INSTALLATION.md)
-  - **Set `--parallel` to 4 when connecting YouTubeLiveChatFlusher or multiple translation tools.**
+- **When integrating YouTubeLiveChatFlusher or other external translation projects or tools, it is recommended to set `--parallel` to 4 and increase both `--ctx-size` and `-n-predict` to approximately four times their original values.**
 
 ## Model comparisons and benchmarks
 

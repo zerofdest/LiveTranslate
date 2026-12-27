@@ -4,11 +4,12 @@
 
 [English](README.md) · **繁體中文** · [简体中文](README.zh.md) · [日本語](README.ja.md)
 
-LiveTranslate 可擷取 Windows 的系統播放音訊、麥克風音訊，或同時擷取兩者，在本機辨識語音，再把原文與譯文顯示在桌面或 OBS 場景中。
+基於擷取 Windows 的系統播放音訊或麥克風音訊的即時翻譯字幕
 
 ## 主要特點
 
-- **約 3 秒啟動。** 完成首次設定後，日常啟動約需 3 秒。
+- **全模型+UI 3 秒啟動。** 
+- **Vue 3 + Tauri 2 輕量 WebUI, 23MB zip**
 - **最前沿模型，本機語音辨識與翻譯一條龍。** 
   - 藉由 CrispASR 內置所有vad與asr相關模型，理論上另有執40多種backend可接入。
   - VAD採用 Silero VAD 6.3 + Euphon VAD-R 平均streaming，Cohere 2 一模型多語識別，日語特化另Haas-ja v1.5
@@ -62,24 +63,84 @@ LiveTranslate 可擷取 Windows 的系統播放音訊、麥克風音訊，或同
 
 **CUDA 13.0–13.4 的驅動有機會執行 13.5 套件。** NVIDIA 將 CUDA 13.5 對應到 **R620**，並允許 **R580 起**的 13.x 驅動在一定條件下執行較新的同代程式。若程式需要新版驅動功能，或需要由舊驅動即時編譯較新的 PTX，仍可能失敗。RTX 50 的情況也要看 GPU 架構。CUDA 12.4 無法原生編譯 Blackwell 核心，是否能靠相容 PTX 執行取決於該套件的建置方式，所以在 RTX 50 上優先選 CUDA 13.5 或 Vulkan。GTX 10 等舊卡即使顯示 CUDA 13，也應沿用支援該架構的 CUDA 12 套件。
 
-> **CrispASR CUDA。** 第一次安裝選 `cuda.zip`、`cuda126.zip` 或 `cuda13.zip` 的完整版本，內附對應的 CUDA 執行階段 DLL。`-non-cuda.zip` 是省略這些 DLL 的精簡包，適合已備妥同版配套 DLL 的使用者。CUDA 12.6 與 12.8 的 DLL 檔名相同，請各自搭配對應套件。
+> **CrispASR CUDA。** 第一次安裝選 `cuda.zip`、`cuda126.zip` 或 `cuda13.zip` 的完整版本，內附對應的 CUDA 執行階段 DLL。`-non-cuda.zip` 是省略這些 DLL 的精簡包，適合已備妥同版配套 DLL 的使用者。
 #### AMD、Intel 與純 CPU 電腦
-
+我未在這些設備測試或運行過，以下是基於社區經驗與相關資料的推薦\
+**一般在amd gpu外不推薦別的設備**。本項目未做低性能適配或實現，主要原因在於哪怕是目前的頂尖輕量化模型比如[TinyASR](https://huggingface.co/TelegramMessenger/TinyASR)，在官方評測中尚且自己表明錯誤數近乎cohere2的兩倍，遠遠沒有達到比較能看的地步
 | 常見硬體 | CrispASR 首選 | llama.cpp 首選 |
 | --- | --- | --- |
 | **AMD RX 6600／6700 XT／6800 XT** | `vulkan.zip`，使用 AMD 顯示驅動 | `vulkan-x64.zip` |
 | **AMD RX 7800 XT／7900 XTX／9070 XT** | `vulkan.zip` | 先用 `vulkan-x64.zip`。若該顯卡和驅動可用 `rocm-10.0-x64.zip`，可用實際要跑的翻譯模型比較延遲。 |
 | **Intel Arc A750／A770／B580** | `vulkan.zip`，使用 Intel 顯示驅動 | 先用 `vulkan-x64.zip`。Windows 11 上可比較 `sycl-x64.zip`，尤其是 Vulkan 有相容性或速度問題時。 |
 | **只有新款內顯**，例如 Radeon 780M／890M、Core Ultra 內建 Arc | 可先用 `vulkan.zip`。共享記憶體吃緊時，讓 ASR 使用 CPU。 | 先用 `vulkan-x64.zip` 搭配較小的翻譯模型。若內顯推論延遲較高，改用 `cpu-x64.zip`。 |
-| **舊 Intel UHD、無可用 GPU，或只想用 CPU** | 有 AVX2、FMA 的 CPU 用 `cpu.zip`。舊 CPU 選 `cpu-legacy.zip`。兩者都要搭配下方的同版 DLL。 | `cpu-x64.zip` |
+| **舊 Intel UHD、無可用 GPU，或只想用 CPU** | 有 AVX2、FMA 的 CPU 用 `cpu.zip`。舊 CPU 選 `cpu-legacy.zip`。 | `cpu-x64.zip` |
 
 對 AMD 和 Intel，**Vulkan 是容易部署的起點**。ROCm 與 SYCL 的表現會隨驅動、模型和量化而變。若要比較，使用同一個 GGUF，測 LiveTranslate 實際翻譯短句的延遲。Intel 的 `openvino-2026.5-x64.zip` 預設使用 CPU，有確認目標模型與 GPU／NPU 相容後再選。
 
+### 自編譯CrispASR
+為什麼有必要：
+
+CrispASR在發佈新模型支持或者較重大bug修復之後不會立刻發新release。實際上，在本項目做完haas-ja-v1.5與雙vad配置之後，CrispASR還沒推出相關功能的release v0.8.62，因此現在項目內置的CrispASR下載只能下的舊版release，**是沒辦法使用本項目目前的基礎功能比如vad的**。
+
+官方編譯教學見：
+https://github.com/CrispStrobe/CrispASR/blob/main/docs/install.md#windows-convenience-scripts
+
+檢查編譯依賴：
+```
+cmd
+set "vswhere=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+set "vs_path="
+for /f "usebackq delims=" %i in (`"%vswhere%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.*.x86.x64 -property installationPath`) do set "vs_path=%i"
+set "vcvars=%vs_path%\VC\Auxiliary\Build\vcvars64.bat"
+call "%vcvars%"
+where cl
+where link
+where dumpbin
+where nvcc
+where cmake
+where ninja
+
+cl /Bv
+nvcc --version
+cmake --version
+ninja --version
+
+echo %VCToolsVersion%
+echo %WindowsSDKVersion%
+echo %CUDA_PATH%
+
+```
+cuda編譯示例命令，只安裝了 Visual Studio 2022時（path需自行替換）：
+```
+cd /d F:\_repositories\CrispASR
+git pull --ff-only
+build-windows.bat -DGGML_CUDA=ON -DBUILD_SHARED_LIBS=ON
+
+```
+
+如果你像我一樣是Visual Studio 2026 BuildTools + MSVC 14.44 + rtx50（這種情況下似乎至少需要CUDA ToolKit 13.2；path需自行替換）
+```
+cmd
+cd /d F:\_repositories\CrispASR
+git pull --ff-only
+call "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat" -vcvars_ver=14.44
+cmake --fresh -S . -B "..\build-cuda132-rtx50" -G Ninja ^
+  -DCMAKE_BUILD_TYPE=Release ^
+  -DBUILD_SHARED_LIBS=ON ^
+  -DGGML_CUDA=ON ^
+  -DCMAKE_CUDA_COMPILER="%CUDA_PATH%\bin\nvcc.exe" ^
+  -DCMAKE_CUDA_HOST_COMPILER="%VCToolsInstallDir%bin\HostX64\x64\cl.exe" ^
+  -DCUDAToolkit_ROOT="%CUDA_PATH%" ^
+  -DCMAKE_CUDA_FLAGS="--use-local-env -Xcompiler=/utf-8" ^
+  -DCMAKE_CUDA_ARCHITECTURES="120a-real;120-virtual"
+cmake --build "..\build-cuda132-rtx50" --target crispasr-cli crispasr-lib -j 16
+
+```
 ## OBS 與 YouTubeLiveChatFlusher
 
 - **OBS。** 在**設定 → 字幕**啟用 OBS 字幕並套用設定。在 OBS 新增**瀏覽器來源**，貼上 LiveTranslate 顯示的本機網址（預設 `http://127.0.0.1:8765/`），來源尺寸可先設成 **1920 × 300**。把字幕來源放在影片來源上方。隱藏桌面字幕視窗時，OBS 字幕仍可獨立運作。
 - **YouTubeLiveChatFlusher。** 啟動內建本機翻譯模型後，到**設定 → 翻譯**複製完整的 Chat Completions 網址。在 Flusher 選擇 **POST**、**OpenAI-compatible API** 與 **OpenAI** 回應格式，貼上網址並用 `flusher` 作為 API 金鑰。若工具要求模型 ID，就填入已選用的模型。在 LiveTranslate 設定翻譯語言。其他 OpenAI 相容工具可使用以 `/v1` 結尾的基礎網址，以及 `GET /v1/models` 列出的模型 ID。Hy-MT3 的閘道連接埠可能在重啟後變動，屆時請重新複製網址。[詳細設定](docs/INSTALLATION.md)
-  - **接入ytflusher或者多翻譯項目的話，建議將`--parallel`設爲4**
+  - **接入YouTubeLiveChatFlusher或者外部翻譯項目、工具的話，建議將`--parallel`設爲4並將相應`—ctx-size`與`-n-predict`大概翻四倍**
 
 ## 模型測評與 benchmark
 
