@@ -11,7 +11,7 @@ from livetranslate.config.defaults import DEFAULT_TARGET_LANGUAGE, STARTUP_CONFI
 from livetranslate.config.service import SettingsService
 from livetranslate.pipeline import controller
 from livetranslate.translation.glossary import GlossaryIndex
-from livetranslate.translation.local.catalog import PLAMO_8B_MODEL
+from livetranslate.assets import PLAMO_8B_MODEL
 from livetranslate.translation.local.config import LOCAL_BACKEND
 
 

@@ -221,7 +221,7 @@ def _stop_server_tab(connection):
 
 
 def _is_plamo_command(command):
-    from livetranslate.translation.local.catalog import PLAMO_MODELS
+    from livetranslate.assets import PLAMO_MODELS
 
     return command is not None and Path(command[2]).name in PLAMO_MODELS
 

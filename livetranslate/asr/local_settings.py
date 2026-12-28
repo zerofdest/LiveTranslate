@@ -8,63 +8,14 @@ from livetranslate.config.defaults import (
 from decimal import Decimal
 import re
 
-from livetranslate.translation.local.catalog import Asset, model_asset
+from livetranslate.assets import (
+    ASR_MODELS, CRISPASR_EXECUTABLE, CRISPASR_VERSION, CRISPASR_RELEASE_URL,
+    CRISPASR_PACKAGES, VAD_MODELS,
+)
 from livetranslate.paths import CRISPASR_DIR, MODEL_DIR, resolve_user_path
 
 CRISPASR_SETTINGS = "crispasr_local"
-CRISPASR_EXECUTABLE = "crispasr.exe"
-CRISPASR_VERSION = (0, 8, 60)
-CRISPASR_RELEASE_URL = "https://github.com/CrispStrobe/CrispASR/releases/tag/v0.8.60"
-CRISPASR_DOWNLOAD_URL = "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.60"
-CRISPASR_PACKAGES = tuple(
-    Asset(filename, f"{CRISPASR_DOWNLOAD_URL}/{filename}", size, sha256,
-          runtime_executable=CRISPASR_EXECUTABLE)
-    for variant, size, sha256 in (
-        ("cuda13.zip", "587 MB", "854fadd5bd1db27022a4de23519893ac563b4ef179e43e71e82334ef4612c097"), 
-        ("cuda.zip", "800 MB", "e5f728c0238c8b89b798954d4ed14461f3f56d1ce13228c45c421477a6a1bd30"),
-        ("cuda126.zip", "750 MB", "89e0c179d42467fdf776f97a6ef698ffd9e5d42fc3a505eb927837fb3cfc8384"),
-        ("cuda13-non-cuda.zip", "204 MB", "12991a8b8508ceb0ed6491c82822530da5cda42f34815cf15624d91a69999a84"),   
-        ("cuda-non-cuda.zip", "247 MB", "1df6a43e89d90c411ab6dc236a5ece5cb50b29147c20c2178bf66e957462a28e"),
-        ("cuda126-non-cuda.zip", "331 MB", "ea6869a60b342fd65510d3056319b3d31d25a89dcc021e651058f9236f6cf0c3"),
-        ("vulkan.zip", "36.4 MB", "2cc6efa693eb5bec9cc9bce2d46f4c9e88c6af8d851b571d1f2839358fccdb3d"),
-        ("cpu.zip", "9.55 MB", "fb8627056e18729c10128e542eb64792ccf77083c2a4f66a14999b37f1d19cbb"),
-        ("cpu-legacy.zip", "8.99 MB", "4b07de82322b5ab40d73e5376a59217867658bab17e11fe5c0eda07d5ca28f34"),
-    )
-    for filename in (f"crispasr-windows-x86_64-{variant}",)
-)
-ASR_MODELS = {
-    "cohere-transcribe-2": model_asset(
-        "cohere-transcribe-2-q8_0.gguf", "cstr/cohere-transcribe-2.0-GGUF", "2.31 GB",
-        revision="22225efed010d41d55c7b6e188111088fab07be4",
-        sha256="4f9e7fa9b5af1f4f993d6984f2218ffa38502a8578dc821f99aecefbea561820",
-    ),
-    "cohere-transcribe-2-nano": model_asset(
-        "cohere-transcribe-2-nano-q8_0.gguf", "cstr/cohere-transcribe-2.0-nano-GGUF", "504 MB",
-        revision="e6ea048e799a67d0d41085ccb48d72f34a6aaecb",
-        sha256="190d17c4cc5eb57cea55d4b8dae41ec1c033c6f7e8a7bd1efcd526d0cc4e9037",
-    ),
-    HAAS_ASR_MODEL: model_asset(
-        "haas-ja-v1.5-q8_0.gguf", "cstr/Haas-ja-v1.5-GGUF", "656 MB",
-        revision="1b39a6ee9d942bb83f61fb3ef2b1a60cc0068005",
-        sha256="f28ef2fb29850a0b9994e7dbfecf180b45a44227f48b065db04d9a5669bb1c55",
-    ),
-}
-# The VAD is one fixed ensemble with two independently downloaded files.
-# Tuple order matches the native "silero-path+euphon-path" model specification.
-VAD_MODELS = {
-    VAD_DEFAULT: (
-        model_asset(
-            "ggml-silero-v6.3.0.bin", "cstr/silero-vad-GGUF", "885 KB",
-            revision="baa429e63d02402131ff3ed4369e9b40d4981627",
-            sha256="93ecafbf3a42360a17ae2149ed24745587ce599d981c386ea48ab6fabcffdbd1",
-        ),
-        model_asset(
-            "euphon-vad-r-q8_0.gguf", "tetiai/euphon-vad-r-GGUF", "7.17 MB",
-            revision="b5aae6f9348292cd5b737601e8eedbc9fb87d5cc",
-            sha256="0564bab3fa4b7891fdbd4b91617d9aa85b924e0a0b1cd851e5077b1a20208a59",
-        ),
-    ),
-}
+
 # Shared by every ASR model. Keep overrides directly under crispasr_local,
 # not under a model name.
 MAX_SPEECH_MIN_S = ASR_VAD_FRAME_MS / 1000

@@ -163,7 +163,7 @@ def test_first_run_can_cancel_failed_download_then_retry_over_tcp(monkeypatch, t
     runtime_probe = Mock(side_effect=AssertionError("Quick setup must not probe an existing runtime"))
     monkeypatch.setattr(editor, "_probe", runtime_probe)
 
-    def transfer(asset, directory, cancelled, progress, installing):
+    def transfer(asset, directory, cancelled, progress, installing, **options):
         calls.append(asset.filename)
         assert not cancelled.is_set()
         progress(5)
@@ -183,32 +183,32 @@ def test_first_run_can_cancel_failed_download_then_retry_over_tcp(monkeypatch, t
                     exit_code=RESTART_EXIT_CODE) as (peer, _):
         peer.send("main-1", "detect")
         hardware = peer.read()["result"]
-        assert hardware["choice"] and hardware["cuda"] == "13.2"
-        peer.send("main-2", "install", cuda="12.4")
+        assert hardware["cudaWarning"] and hardware["cuda"] == "13.2"
+        peer.send("main-2", "install", mode="multilingual")
         assert peer.read()["data"]["percent"] == -1
         assert peer.read()["data"]["percent"] == 5
         peer.send("main-3", "cancel")
         replies = {msg["id"]: msg["result"] for msg in (peer.read(), peer.read())}
         assert replies == {"main-2": {"restart": False, "cancelled": True}, "main-3": True}
         assert not app.saved and not path.exists()
-        peer.send("main-4", "install", cuda="12.4")
+        peer.send("main-4", "install", mode="multilingual")
         failed, events = peer.until_reply("main-4")
         assert "staging failed" in failed["error"]
         assert [event["data"]["percent"] for event in events] == [-1, 5]
         assert not app.saved and not path.exists()
-        peer.send("main-5", "install", cuda="12.4")
+        peer.send("main-5", "install", mode="multilingual")
         result, events = peer.until_reply("main-5")
         assert result["result"]["restart"] and app.saved
         runtime_probe.assert_not_called()
         assert sum(event["data"]["installing"] for event in events) == 6
         assert calls[:3] == ["crispasr-windows-x86_64-cuda13.zip"] * 3
-        assert "cuda-12.4" in calls[3]
+        assert "cuda-13.5" in calls[3]
         assert len(calls) == 8
         settings = json.loads(path.read_text(encoding="utf-8"))
         assert settings["crispasr_local"]["asr_model"] == ASR_DEFAULT
         assert settings["translation_backend"] == "llama_cpp_local"
         assert not desktop.started
-        peer.send("main-6", "install", cuda="12.4")
+        peer.send("main-6", "install", mode="multilingual")
         assert peer.read()["error"]
         assert len(calls) == 8
 

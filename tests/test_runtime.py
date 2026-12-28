@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from livetranslate.asr.local_settings import ASR_MODELS, CRISPASR_PACKAGES, VAD_MODELS
-from livetranslate.translation.local.catalog import LLAMA_PACKAGES, MODEL_ASSETS
+from livetranslate.assets import LLAMA_PACKAGES, MODEL_ASSETS
 from livetranslate.translation.local.downloads import DownloadCancelled, download_asset, verify_model
 
 MODELS = (*ASR_MODELS.values(), *(part for pair in VAD_MODELS.values() for part in pair),
@@ -98,10 +98,13 @@ def test_cancelled_or_incomplete_download_never_publishes(tmp_path):
         download(payload, asset, tmp_path, cancelled=cancelled,
                  progress=lambda percent: cancelled.set() if percent == 100 else None)
     assert target.read_bytes() == b"old"
+    part, = tmp_path.glob("*.part")
+    assert part.read_bytes() == payload
+    part.unlink()
     with pytest.raises(ValueError, match="Incomplete download"):
         download(payload, asset, tmp_path, length=len(payload) + 1)
     assert target.read_bytes() == b"old"
-    assert list(tmp_path.iterdir()) == [target]
+    assert part.read_bytes() == payload
 
 
 @pytest.mark.parametrize("asset", [CRISPASR_PACKAGES[0], LLAMA_PACKAGES[0]])
@@ -134,7 +137,7 @@ def test_local_backends_launch_and_route_requests_from_any_working_directory(tmp
     from livetranslate import launcher, paths
     from livetranslate.config.snapshot import GatewaySettings
     from livetranslate.config.defaults import PLAMO_PROFILE, HYMT_PROFILE
-    from livetranslate.translation.local.catalog import PLAMO_MODEL, PLAMO_8B_MODEL, HYMT_18B_MODELS, HYMT_7B_MODELS
+    from livetranslate.assets import PLAMO_MODEL, PLAMO_8B_MODEL, HYMT_18B_MODELS, HYMT_7B_MODELS
     from livetranslate.translation.local.config import LOCAL_BACKEND, HYMT_GATEWAY_PORT_ENV, local_model_config, server_command
 
     monkeypatch.setenv(HYMT_GATEWAY_PORT_ENV, "8766")
@@ -197,7 +200,7 @@ def test_launcher_recovers_missing_glossary_index(tmp_path, monkeypatch):
     import json
     from livetranslate import launcher
     from livetranslate.translation import glossary
-    from livetranslate.translation.local.catalog import PLAMO_MODEL
+    from livetranslate.assets import PLAMO_MODEL
     from livetranslate.translation.local.config import LOCAL_BACKEND
 
     source, index = tmp_path / "terms.txt", tmp_path / "glossary_index.json"
@@ -219,7 +222,7 @@ def test_launcher_recovers_missing_glossary_index(tmp_path, monkeypatch):
     assert json.loads(settings.read_text(encoding="utf-8"))[LOCAL_BACKEND] == new
 
     # Hy-MT3 uses the same glossary recovery logic.
-    from livetranslate.translation.local.catalog import HYMT_18B_MODELS
+    from livetranslate.assets import HYMT_18B_MODELS
     new.update(model=HYMT_18B_MODELS[0], context_turns=6)
     settings.write_text(json.dumps({LOCAL_BACKEND: new}), encoding="utf-8")
     launcher._prepare_committed_local({LOCAL_BACKEND: new})
@@ -229,7 +232,7 @@ def test_hymt_gateway_lifecycle_is_managed_across_restart(monkeypatch, tmp_path)
     from livetranslate import launcher
     from livetranslate.config.ipc import request, PORT_ENV, TOKEN_ENV
     from livetranslate.asr.local_settings import CRISPASR_SETTINGS
-    from livetranslate.translation.local.catalog import HYMT_18B_MODELS
+    from livetranslate.assets import HYMT_18B_MODELS
     from livetranslate.translation.local.config import LOCAL_BACKEND, HYMT_GATEWAY_PORT_ENV
     import json
 

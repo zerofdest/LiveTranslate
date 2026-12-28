@@ -51,7 +51,7 @@ export function useQuick(meta) {
     if (result.needsDownload) {
       await win.show()
       const options=[[false,t('local_cancel')]]
-      if (name==='haas-ja-v1.5') options.push(['dismiss',t('dismiss_reminder')])
+      if (name===meta.haasModel) options.push(['dismiss',t('dismiss_reminder')])
       options.push([true,t('local_download')])
       const answer=await ask(uiParts('download_model',{name}),options)
       if (answer==='dismiss') return apply(await rpc('source',{language,dismiss:true}))

@@ -11,7 +11,7 @@ from livetranslate.config.languages import (
 )
 from livetranslate.i18n import UI_LANGUAGES, get_lang
 from livetranslate.paths import APP_DIR, CHANGELOG_DIR, CRISPASR_DIR, DEFAULT_LLAMA_DIR, MODEL_DIR
-from livetranslate.translation.local.catalog import (
+from livetranslate.assets import (
     LLAMA_PACKAGES, LLAMA_RELEASE_URL, MODEL_ASSETS, PLAMO_MODELS,
 )
 from livetranslate.translation.local.config import HYMT_GATEWAY_PORT_ENV, sampling_key
@@ -62,6 +62,7 @@ def metadata():
         "plamoTargets": list(PLAMO_TARGET_LANGUAGES),
         "uiLanguages": list(UI_LANGUAGES),
         "asrModels": list(ASR_MODELS),
+        "haasModel": defaults.HAAS_ASR_MODEL,
         "vadModel": VAD_DEFAULT,
         "vadModels": [VAD_DEFAULT],
         "asrTiming": {

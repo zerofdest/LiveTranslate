@@ -5,6 +5,7 @@ from livetranslate.config.languages import (
     source_language_selection, source_languages_for_model,
     target_language_selection, target_languages_for_model,
 )
+from livetranslate.assets import CRISPASR_TAG, CRISPASR_FEATURE_VERSION, LLAMA_TAG
 import locale
 import yaml
 
@@ -45,6 +46,16 @@ def set_lang(lang: str):
         lang = DEFAULT_UI_LANGUAGE
     f = _dir / f"{lang}.yaml"
     _strings = yaml.safe_load(f.read_text("utf-8")) or {}
+    tags = {
+        "{llama_tag}": LLAMA_TAG,
+        "{crisp_tag}": CRISPASR_TAG,
+        "{feature_tag}": "v" + ".".join(map(str, CRISPASR_FEATURE_VERSION)),
+    }
+    for key, value in _strings.items():
+        if isinstance(value, str):
+            for token, tag in tags.items():
+                value = value.replace(token, tag)
+            _strings[key] = value
     _lang = lang
 
 

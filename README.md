@@ -35,7 +35,7 @@ LiveTranslate has separate language menus for speech recognition and translation
 ## Quick start
 
 1. Download `Livetranslate-Windows-x64.zip` from [Releases](https://github.com/zerofdest/LiveTranslate/releases), extract it, and run `LiveTranslate.exe`. To run the project from source, see [Run from source](docs/INSTALLATION.md#run-from-source).
-2. On first launch, select **Quick Setup**, wait for GPU detection to finish, and click **Download**. LiveTranslate selects the appropriate CrispASR v0.8.62 and llama.cpp b13141 packages and models for your hardware, and downloads Silero and Euphon. Select **Custom** to use an existing runtime or an external translation service.
+2. Quick Setup downloads runtimes and models for a single mainstream consumer GPU, such as an NVIDIA RTX 20 series or newer, or an AMD Radeon discrete GPU. Choose Custom for multiple GPUs or drivers, integrated graphics, manual performance tuning, or other complex setups. After GPU detection, choose Japanese or multilingual speech recognition and click **Download**.
 3. For custom setup, open **Settings → VAD / ASR** and specify the CrispASR directory, the shared Model Path for the ASR and both VAD model files, and the ASR model. Use the Download buttons next to each model to install it. Then select your playback device, microphone, or both.
 4. To configure local translation manually, go to **Settings → Translation**, select **llama.cpp Local**, and specify the llama.cpp and GGUF model directories. For an existing translation service, select **OpenAI-compatible API** and enter the API base URL, model ID, and any API key the service requires. Select the source and target languages, click **Confirm**, and play audio or speak into the microphone to check the captions.
 

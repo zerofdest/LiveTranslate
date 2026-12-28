@@ -6,6 +6,8 @@ This module is independent of UI, native runtimes and filesystem I/O.
 """
 
 
+from livetranslate.assets import ASR_DEFAULT, HAAS_ASR_MODEL, PLAMO_MODEL, VAD_DEFAULT
+
 DEFAULT_TARGET_LANGUAGE = "en"
 DEFAULT_SOURCE_LANGUAGE = "auto"
 DEFAULT_UI_LANGUAGE = "en"
@@ -82,7 +84,7 @@ API_OVERRIDE_DEFAULTS = {
 DIRECT_TRANSLATOR_THINKING_STYLE = "off"
 GLOSSARY_INDEX_FORMAT = "shared-index-v1"
 LOCAL_TRANSLATION_DEFAULTS = {
-    "model": "plamo-3-translate-2b-Q4_K_M.gguf",
+    "model": PLAMO_MODEL,
     "llama_path": "llama.cpp",
     "model_path": "models",
     "context_turns": 3,
@@ -107,12 +109,9 @@ OVERLAY_DEFAULTS = {
 
 
 # Local ASR/VAD defaults.
-ASR_DEFAULT = "cohere-transcribe-2"
-HAAS_ASR_MODEL = "haas-ja-v1.5"
 ASR_LANGUAGE_MODELS_KEY = "asr_language_models"
 DEFAULT_ASR_LANGUAGE_MODELS = {"ja": HAAS_ASR_MODEL, "other": ASR_DEFAULT}
 
-VAD_DEFAULT = "silero+euphon"
 
 ASR_PARAMETER_DEFAULTS = {
     "max_speech": 5.0,  # seconds

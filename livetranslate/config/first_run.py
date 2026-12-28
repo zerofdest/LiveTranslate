@@ -6,12 +6,14 @@ import re
 import subprocess
 
 from livetranslate.asr.local_settings import (
-    ASR_MODELS, CRISPASR_PACKAGES, CRISPASR_SETTINGS, VAD_DEFAULT, VAD_MODELS,
+    ASR_MODELS, CRISPASR_SETTINGS, VAD_DEFAULT, VAD_MODELS,
 )
+from livetranslate.config.defaults import ASR_LANGUAGE_MODELS_KEY, DEFAULT_ASR_LANGUAGE_MODELS
 from livetranslate.config.gpu_probe import NVIDIA_VENDOR, enumerate_adapters, vulkan_discrete_devices
 from livetranslate.paths import CRISPASR_DIR, LLAMA_DIR, MODEL_DIR
-from livetranslate.translation.local.catalog import (
-    Asset, LLAMA_PACKAGES, MODEL_ASSETS, PLAMO_MODEL, PLAMO_08B_MODEL,
+from livetranslate.assets import (
+    Asset, QUICK_RUNTIMES, HAAS_ASR_MODEL, ASR_DEFAULT, NANO_ASR_MODEL,
+    MODEL_ASSETS, PLAMO_MODEL, PLAMO_08B_MODEL,
 )
 from livetranslate.translation.local.config import LOCAL_BACKEND
 
@@ -23,7 +25,7 @@ class Hardware:
     name: str = ""
 
     @property
-    def needs_cuda_choice(self):
+    def needs_cuda_warning(self):
         return self.cuda is not None and (13, 0) <= self.cuda < (13, 5)
 
 
@@ -94,7 +96,12 @@ class QuickSetupPlan:
     translation_model: str
 
     def settings_patch(self):
+        preferences = DEFAULT_ASR_LANGUAGE_MODELS.copy()
+        if self.asr_model == NANO_ASR_MODEL:
+            preferences["other"] = NANO_ASR_MODEL
         return {
+            ASR_LANGUAGE_MODELS_KEY: preferences,
+            "asr_language": "ja" if self.asr_model == HAAS_ASR_MODEL else "auto",
             "translation_backend": LOCAL_BACKEND,
             CRISPASR_SETTINGS: {
                 "crispasr_path": "",
@@ -110,29 +117,26 @@ class QuickSetupPlan:
         }
 
 
-def build_plan(hardware, llama_cuda=None):
+def build_plan(hardware, mode="multilingual"):
+    if mode not in ("japanese", "multilingual"):
+        raise ValueError("Choose Japanese or multilingual speech recognition")
     if hardware.cuda is None:
         if hardware.vram_mib <= 2048:
             raise UnsupportedHardware("Vulkan quick setup requires more than 2 GiB of dedicated VRAM")
-        crisp_variant = "vulkan.zip"
-        llama_variant = "vulkan-x64"
+        tier = "vulkan"
     else:
         if hardware.cuda < (12, 4):
             raise ValueError("CUDA 12.4 or newer is required")
         if hardware.vram_mib <= 0:
             raise ValueError("GPU memory is unavailable")
-        if hardware.needs_cuda_choice:
-            if llama_cuda not in ("13.5", "12.4"):
-                raise ValueError("Select llama.cpp CUDA 13.5 or 12.4")
+        if hardware.cuda >= (13, 0):
+            tier = "cuda13"
         else:
-            llama_cuda = "13.5" if hardware.cuda >= (13, 5) else "12.4"
-        crisp_variant = "cuda13.zip" if hardware.cuda >= (13, 0) else "cuda.zip"
-        llama_variant = f"cuda-{llama_cuda}-x64"
-    crisp = next(asset for asset in CRISPASR_PACKAGES
-                 if asset.filename == f"crispasr-windows-x86_64-{crisp_variant}")
-    llama = next(asset for asset in LLAMA_PACKAGES
-                 if asset.filename == f"llama-b13141-bin-win-{llama_variant}.zip")
-    asr_model = "cohere-transcribe-2" if hardware.vram_mib >= 8 * 1024 else "cohere-transcribe-2-nano"
+            tier = "cuda128" if hardware.cuda >= (12, 8) else "cuda124"
+    crisp, llama = QUICK_RUNTIMES[tier]
+    asr_model = ASR_DEFAULT if hardware.vram_mib >= 8 * 1024 else NANO_ASR_MODEL
+    if mode == "japanese":
+        asr_model = HAAS_ASR_MODEL
     translation_model = PLAMO_MODEL if hardware.vram_mib >= 4 * 1024 else PLAMO_08B_MODEL
     return QuickSetupPlan(
         (

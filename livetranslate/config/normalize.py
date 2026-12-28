@@ -14,7 +14,7 @@ from livetranslate.asr.local_settings import (
     PERIODIC_MAX_SPEECH_MIN_S, periodic_asr_parameters, periodic_interval_max_ms,
 )
 from livetranslate.translation.local.config import LOCAL_BACKEND, selected_model, sampling_key, sampling_options
-from livetranslate.translation.local.catalog import MODEL_ASSETS
+from livetranslate.assets import MODEL_ASSETS
 from livetranslate.paths import CRISPASR_DIR, MODEL_DIR, DEFAULT_LLAMA_DIR
 from livetranslate.subtitles.defaults import _merge_settings
 

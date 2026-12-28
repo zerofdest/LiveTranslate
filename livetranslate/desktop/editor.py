@@ -16,7 +16,7 @@ from livetranslate.desktop.metadata import ASSETS, BENCHMARK, FLUSHER, FOLDERS, 
 from livetranslate.i18n import t
 from livetranslate.paths import GLOSSARY_DIR, resolve_user_path
 from livetranslate.subtitles.defaults import effective_subtitle_settings
-from livetranslate.translation.local.catalog import LLAMA_EXECUTABLE, MIN_LLAMA_BUILD
+from livetranslate.assets import LLAMA_EXECUTABLE, MIN_LLAMA_BUILD
 from livetranslate.translation.local.config import LLAMA_SERVER_EXECUTABLE, LOCAL_BACKEND
 from livetranslate.translation.local.downloads import DownloadCancelled, download_asset, verify_model
 
@@ -162,7 +162,7 @@ class Downloads:
     def cancel(self):
         self._cancel.set()
 
-    def install(self, targets):
+    def install(self, targets, *, quick=False):
         if not self._lock.acquire(blocking=False):
             raise ValueError(t("local_downloading"))
         try:
@@ -178,7 +178,8 @@ class Downloads:
                         self.emit("progress", dict(title=title, percent=percent, installing=installing))
 
                 progress(-1)
-                download_asset(asset, folder, self._cancel, progress, lambda: progress(-1, True))
+                options = {"keep_archive": True} if quick and asset.runtime_executable else {}
+                download_asset(asset, folder, self._cancel, progress, lambda: progress(-1, True), **options)
             return not self._cancel.is_set()
         except DownloadCancelled:
             return False

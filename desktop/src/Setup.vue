@@ -6,7 +6,7 @@ import UiText from './UiText.vue'
 const emit=defineEmits(['custom'])
 const detecting=ref(false)
 const gpu=ref(null)
-const cuda=ref('12.4')
+const mode=ref(null)
 async function detect() {
   detecting.value=true
   try {
@@ -15,6 +15,7 @@ async function detect() {
       await ask(uiParts('setup_cuda_unsupported',{version:hw.cuda}),[[true,t('local_close')]])
       return quit()
     }
+    mode.value=null
     gpu.value=hw
   } catch(e) {
     notify(uiParts('setup_detect_failed',{error:e.message}))
@@ -22,7 +23,7 @@ async function detect() {
   } finally { detecting.value=false }
 }
 async function install() {
-  try { await apply(await transfer('install',{cuda:cuda.value})) }
+  try { await apply(await transfer('install',{mode:mode.value})) }
   catch(e) { notify(uiParts('local_download_failed',{error:e.message})) }
 }
 </script>
@@ -40,15 +41,27 @@ async function install() {
     </template>
     <template v-else>
       <p><UiText :message="uiParts(gpu.cuda?'setup_download_start':'setup_vulkan_download_start',{...gpu,version:gpu.cuda})"/></p>
-      <p v-if="gpu.choice"><UiText :message="uiParts('setup_cuda_choice',{version:gpu.cuda})"/></p>
-      <select v-if="gpu.choice" v-model="cuda" class="font-system"><option>12.4</option><option>13.5</option></select>
-      <div class="actions"><button @click="gpu=null">{{ t('local_cancel') }}</button><button class="primary" @click="install"><ArrowRight :size="17"/>{{ t('local_download') }}</button></div>
+      <p v-if="gpu.cudaWarning"><UiText :message="uiParts('setup_cuda_warning',{version:gpu.cuda})"/></p>
+      <p v-if="gpu.featureWarning" class="warning">{{ t('setup_feature_warning') }}</p>
+      <fieldset>
+        <legend>{{ t('setup_asr_mode') }}</legend>
+        <label v-for="item in ['japanese','multilingual']" :key="item">
+          <input type="radio" name="asr-mode" v-model="mode" :value="item"/>
+          {{ t('setup_'+item) }}
+        </label>
+      </fieldset>
+      <div class="actions"><button @click="gpu=null">{{ t('local_cancel') }}</button><button class="primary" :disabled="!mode" @click="install"><ArrowRight :size="17"/>{{ t('local_download') }}</button></div>
     </template>
   </section>
 </main>
 </template>
 <style scoped>
 .start { height:100%; display:grid; place-items:center; background:radial-gradient(ellipse at top right,#12363260,transparent 58%),var(--bg); padding:35px; overflow:auto }
+.warning { color:var(--warning, #e7b469) }
+fieldset { border:0; padding:0; display:grid; gap:10px }
+legend { margin-bottom:12px; font-weight:600 }
+label { display:flex; align-items:center; gap:10px; cursor:pointer }
+input[type=radio] { width:16px; height:16px; accent-color:var(--accent) }
 section { width:min(590px,100%); display:grid; gap:21px }
 header { display:flex; gap:9px; align-items:center; font-weight:600; color:var(--accent); font-size:16px }
 h1 { font-size:35px; font-weight:600; letter-spacing:-.035em; line-height:1.1 }

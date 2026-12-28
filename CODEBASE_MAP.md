@@ -62,7 +62,7 @@ Paths in this section start at [livetranslate/translation/](livetranslate/transl
 
 - **API requests and billing.** Start with `configuration.py` for validation and client setup,
   `translator.py` for requests, responses and cost, and `prompts.py` for prompt profiles.
-- **Local installation.** `local/catalog.py` lists assets. `local/downloads.py` verifies and installs them.
+- **Local installation.** `livetranslate/assets.py` lists all runtime versions, release URLs, package variants, model revisions, sizes and hashes. Update each pin together with its SHA-256. `local/downloads.py` verifies and installs them.
   `local/config.py` builds the llama-server command and resolves gateway addresses.
 - **Chat Completions and Flusher.** Check `protocol.py` for shared headers and paths,
   `plamo/client.py` for managed requests and retry handling, and `plamo/gateway.py` or

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from livetranslate.paths import (PLAMO_GLOSSARY_FILE as GLOSSARY_JSON_PATH,
     HYMT_GLOSSARY_FILE as HYMT_GLOSSARY_PATH, resolve_user_path)
-from livetranslate.translation.local.catalog import PLAMO_MODELS, PLAMO_MODEL, MODEL_ASSETS
+from livetranslate.assets import PLAMO_MODELS, PLAMO_MODEL, MODEL_ASSETS
 from livetranslate.storage.atomic import atomic_text as _atomic_text
 from livetranslate.translation.plamo.prompt import sanitize
 

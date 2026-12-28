@@ -7,6 +7,7 @@ import queue
 import threading
 import time
 
+from livetranslate.assets import NANO_ASR_MODEL
 from livetranslate.asr.local_settings import (
     ASR_DEFAULT, ASR_MODELS, VAD_DEFAULT, VAD_MODELS, DEFAULTS,
     MAX_SPEECH_MIN_S, MAX_SPEECH_MAX_S, PERIODIC_ASR_KEY, PERIODIC_MAX_SPEECH_MIN_S,
@@ -22,8 +23,8 @@ from livetranslate.startup import mark
 from livetranslate.paths import CRISPASR_DIR, MODEL_DIR, resolve_user_path
 
 log = logging.getLogger("LiveTranslate.ASR.CrispASR")
-BACKENDS = {"cohere-transcribe-2": "cohere_v2",
-            "cohere-transcribe-2-nano": "cohere_v2", HAAS_ASR_MODEL: "haas"}
+BACKENDS = {ASR_DEFAULT: "cohere_v2",
+            NANO_ASR_MODEL: "cohere_v2", HAAS_ASR_MODEL: "haas"}
 # Native ASR inference cannot be cancelled mid-call. Serialize ASR model
 # lifetimes across old/new engines to avoid overlapping model loads.
 _ASR_SESSION_LOCK = threading.Lock()

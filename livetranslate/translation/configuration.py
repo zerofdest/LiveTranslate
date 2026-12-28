@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 
 from livetranslate.config.defaults import API_MODEL_DEFAULTS, API_TIMEOUT
 from livetranslate.i18n import t, target_language_selection
-from livetranslate.translation.local.catalog import MODEL_ASSETS
+from livetranslate.assets import MODEL_ASSETS
 from livetranslate.translation.prompts import OPENAI_PROFILE, translation_prompts
 
 log = logging.getLogger("LiveTranslate.Settings")

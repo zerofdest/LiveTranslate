@@ -380,6 +380,16 @@ def run(url, browser, tmp):
     first.wait_for_selector('.routes')
     shot(first,'first')
     assert font_requests(first) == 0
+    from livetranslate.config.first_run import Hardware
+    with patch.object(setup, 'detect_hardware', return_value=Hardware((13, 3), 4096)):
+        first.locator('.routes button').first.click()
+        first.wait_for_selector('fieldset input[type=radio]')
+        assert 'cu135' in first.locator('main.start').inner_text()
+        assert first.locator('.actions .primary').is_disabled()
+        first.locator('input[value=japanese]').check()
+        assert first.locator('.actions .primary').is_enabled()
+        first.locator('input[value=multilingual]').check()
+        first.locator('.actions button').first.click()
     first.locator('.routes button').last.click()
     first.wait_for_selector('.editor')
     assert font_requests(first) == 1
