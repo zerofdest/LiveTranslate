@@ -43,37 +43,39 @@
 ## Custom
 ### Windows x64 執行套件怎麼選
 
-**先看顯卡型號，再看驅動版本。CrispASR 和 llama.cpp 可以各選不同的後端。** CrispASR 的 `cuda13.zip` 使用 CUDA 13.0，llama.cpp b13141 的 CUDA 13 套件使用 13.5。NVIDIA 使用者可執行 `nvidia-smi`，查看顯卡型號及 `CUDA Version`（新版顯示 `CUDA UMD Version`）。這個欄位顯示驅動所支援的 CUDA 版本。
+**先看顯卡型號，再看驅動版本。CrispASR 和 llama.cpp 可以各選不同的後端。** CrispASR 的 `crispasr-windows-x86_64-cuda13.zip` 使用 CUDA 13.0，llama.cpp b13141 的 CUDA 13 套件使用 13.5。NVIDIA 使用者可執行 `nvidia-smi`，查看顯卡型號及 `CUDA Version`（新版顯示 `CUDA UMD Version`）。這個欄位顯示驅動所支援的 CUDA 版本。
 
 下表列的是檔名後綴。CrispASR 的 Windows x64 ZIP 以 `crispasr-windows-x86_64-` 開頭。llama.cpp 以 `llama-b13141-bin-win-` 開頭。CrispASR 請選含v0.8.62及以後的版本（這個版本才支持haas-ja-v1.5與Silero VAD 6.3 + Euphon VAD-R 平均）。
 
 #### NVIDIA 顯卡
 
-**一般如果驅動版本低於13.0就推薦更新，一個是版本新，其二cu13的發行包體積較小**
+**一般如果驅動版本低於13.0就推薦更新，一個是版本新，其二cu13的發行包體積小得多，其三CrispASR的一個cuda13.zip就包括CLI與LIB不用像其他包一樣還得分開下**
 | 顯卡與驅動 | CrispASR 首選 | llama.cpp 首選 |
 | --- | --- | --- |
-| **RTX 50 系列**，例如 5060、5070 Ti、5090，驅動支援 **CUDA 13.5 以上** | `cuda13.zip` | `cuda-13.5-x64.zip` |
-| **RTX 50 系列**，驅動目前只能用 **CUDA 13.0–13.4** | `cuda13.zip` | 無法更新驅動時先用 `vulkan-x64.zip`。想用 CUDA，可實測 13.5 套件的次版本相容性。 |
-| **RTX 50 系列**，驅動仍在 **CUDA 12.8–12.9** | `cuda.zip`，內含 CUDA 12.8，支援 Blackwell | `vulkan-x64.zip`。更新至支援 CUDA 13.5 的驅動後，再選 CUDA 13.5 套件。 |
-| **GTX 16／RTX 20、30、40 系列**，驅動支援 **CUDA 13.5 以上** | `cuda13.zip` | `cuda-13.5-x64.zip`。已穩定使用 12.4 的電腦可繼續沿用。 |
-| **同上**，驅動支援 **CUDA 13.0–13.4** | `cuda13.zip` | `cuda-12.4-x64.zip` 是穩妥的起點。想用 13.5，可在相同驅動下實測。 |
-| **同上**，驅動仍在 **CUDA 12.x** | **12.8 起**選 `cuda.zip`。**12.6 至低於 12.8** 選 `cuda126.zip`。**12.4–12.5** 且無法更新時，先選 `vulkan.zip`。 | 驅動支援 **12.4 以上**選 `cuda-12.4-x64.zip`。更舊且無法更新時，先用 `vulkan-x64.zip`。 |
-| **GTX 10 系列（Pascal）或 TITAN V（Volta）** | 驅動支援 **12.8 以上**選 `cuda.zip`，支援 **12.6 至低於 12.8** 選 `cuda126.zip`。更舊的驅動可先試 Vulkan。 | `cuda-12.4-x64.zip`，確認能在顯卡上完成推論。失敗就改用 `vulkan-x64.zip`。 |
-| **GTX 750 Ti、GTX 960 等 Maxwell 顯卡** | 顯示驅動能提供 Vulkan 運算時選 `vulkan.zip`，否則用 CPU。CrispASR 的 Windows CUDA 12 預編譯套件從 Pascal 起算。 | 先用 `vulkan-x64.zip`，Vulkan 不可用時用 `cpu-x64.zip`。 |
+| **RTX 50 系列**，例如 5060、5070 Ti、5090，驅動支援 **CUDA 13.5 以上** | `crispasr-windows-x86_64-cuda13.zip` | `cuda-13.5-x64.zip` |
+| **RTX 50 系列**，驅動目前只能用 **CUDA 13.0–13.4** | `crispasr-windows-x86_64-cuda13.zip` | 無法更新驅動時先用 `vulkan-x64.zip`。想用 CUDA，可實測 13.5 套件的次版本相容性。 |
+| **RTX 50 系列**，驅動仍在 **CUDA 12.8–12.9** | `libcrispasr-windows-x86_64-cuda.tar.gz`，內含 CUDA 12.8，支援 Blackwell | `vulkan-x64.zip`。更新至支援 CUDA 13.5 的驅動後，再選 CUDA 13.5 套件。 |
+| **GTX 16／RTX 20、30、40 系列**，驅動支援 **CUDA 13.5 以上** | `crispasr-windows-x86_64-cuda13.zip` | `cuda-13.5-x64.zip`。已穩定使用 12.4 的電腦可繼續沿用。 |
+| **同上**，驅動支援 **CUDA 13.0–13.4** | `crispasr-windows-x86_64-cuda13.zip` | `cuda-12.4-x64.zip` 是穩妥的起點。想用 13.5，可在相同驅動下實測。 |
+| **同上**，驅動仍在 **CUDA 12.x** | **12.8 起**選 `libcrispasr-windows-x86_64-cuda.tar.gz`。**12.6 至低於 12.8** 選 `libcrispasr-windows-x86_64-cuda126.tar.gz`。**12.4–12.5** 且無法更新時，先選 `libcrispasr-windows-x86_64-vulkan.tar.gz`。 | 驅動支援 **12.4 以上**選 `cuda-12.4-x64.zip`。更舊且無法更新時，先用 `vulkan-x64.zip`。 |
+| **GTX 10 系列（Pascal）或 TITAN V（Volta）** | 驅動支援 **12.8 以上**選 `libcrispasr-windows-x86_64-cuda.tar.gz`，支援 **12.6 至低於 12.8** 選 `libcrispasr-windows-x86_64-cuda126.tar.gz`。更舊的驅動可先試 Vulkan。 | `cuda-12.4-x64.zip`，確認能在顯卡上完成推論。失敗就改用 `vulkan-x64.zip`。 |
+| **GTX 750 Ti、GTX 960 等 Maxwell 顯卡** | 顯示驅動能提供 Vulkan 運算時選 `libcrispasr-windows-x86_64-vulkan.tar.gz`，否則用 CPU。CrispASR 的 Windows CUDA 12 預編譯套件從 Pascal 起算。 | 先用 `vulkan-x64.zip`，Vulkan 不可用時用 `cpu-x64.zip`。 |
 
 **CUDA 13.0–13.4 的驅動有機會執行 13.5 套件。** NVIDIA 將 CUDA 13.5 對應到 **R620**，並允許 **R580 起**的 13.x 驅動在一定條件下執行較新的同代程式。若程式需要新版驅動功能，或需要由舊驅動即時編譯較新的 PTX，仍可能失敗。RTX 50 的情況也要看 GPU 架構。CUDA 12.4 無法原生編譯 Blackwell 核心，是否能靠相容 PTX 執行取決於該套件的建置方式，所以在 RTX 50 上優先選 CUDA 13.5 或 Vulkan。GTX 10 等舊卡即使顯示 CUDA 13，也應沿用支援該架構的 CUDA 12 套件。
 
-> **CrispASR CUDA。** 第一次安裝選 `cuda.zip`、`cuda126.zip` 或 `cuda13.zip` 的完整版本，內附對應的 CUDA 執行階段 DLL。`-non-cuda.zip` 是省略這些 DLL 的精簡包，適合已備妥同版配套 DLL 的使用者。LiveTranslate 優先從 CrispASR 目錄載入 DLL；缺少 CUDA 執行階段 DLL 時，再搜尋 `CUDA_PATH`（含 `bin/x64`、`bin`）及 `PATH`。DLL 載入時不另行校驗 CUDA 版本。
+> **CrispASR CUDA。** 第一次安裝選 `libcrispasr-windows-x86_64-cuda.tar.gz`、`libcrispasr-windows-x86_64-cuda126.tar.gz` 或 `crispasr-windows-x86_64-cuda13.zip` 的完整版本，內附對應的 CUDA 執行階段 DLL。`non-cuda` 是省略這些 DLL 的精簡包，適合已備妥同版配套 DLL 的使用者。LiveTranslate 優先從 CrispASR 目錄載入 DLL；缺少 CUDA 執行階段 DLL 時，再搜尋 `CUDA_PATH`（含 `bin/x64`、`bin`）及 `PATH`。DLL 載入時不另行校驗 CUDA 版本。
 #### AMD、Intel 與純 CPU 電腦
-我未在這些設備測試或運行過，以下是基於社區經驗與相關資料的推薦\
 **一般在amd gpu外不推薦別的設備**。本項目未做低性能適配或實現，主要原因在於哪怕是目前的頂尖輕量化模型比如[TinyASR](https://huggingface.co/TelegramMessenger/TinyASR)，在官方評測中尚且自己表明錯誤數近乎cohere2的兩倍，遠遠沒有達到比較能看的地步
+
+UPDATE: 好吧，[peel-listen-1](https://huggingface.co/BananaPeelLabs/peel-listen-1)似乎比較可用了，但是翻譯模型目前還是比較存在問題，要是能搭配[VoxNexus-MT-0.6B](https://huggingface.co/voxnexusai/VoxNexus-MT-0.6B-GGUF)就好了，不過這玩意桌面端適配貌似還是依託，而且我用cpu跑的話一句一秒延遲都不少見（這還是不支持上下文純單句翻譯的情況下），所以實際還是不太行
+
 | 常見硬體 | CrispASR 首選 | llama.cpp 首選 |
 | --- | --- | --- |
-| **AMD RX 6600／6700 XT／6800 XT** | `vulkan.zip`，使用 AMD 顯示驅動 | `vulkan-x64.zip` |
-| **AMD RX 7800 XT／7900 XTX／9070 XT** | `vulkan.zip` | 先用 `vulkan-x64.zip`。若該顯卡和驅動可用 `rocm-10.0-x64.zip`，可用實際要跑的翻譯模型比較延遲。 |
-| **Intel Arc A750／A770／B580** | `vulkan.zip`，使用 Intel 顯示驅動 | 先用 `vulkan-x64.zip`。Windows 11 上可比較 `sycl-x64.zip`，尤其是 Vulkan 有相容性或速度問題時。 |
-| **只有新款內顯**，例如 Radeon 780M／890M、Core Ultra 內建 Arc | 可先用 `vulkan.zip`。共享記憶體吃緊時，讓 ASR 使用 CPU。 | 先用 `vulkan-x64.zip` 搭配較小的翻譯模型。若內顯推論延遲較高，改用 `cpu-x64.zip`。 |
-| **舊 Intel UHD、無可用 GPU，或只想用 CPU** | 有 AVX2、FMA 的 CPU 用 `cpu.zip`。舊 CPU 選 `cpu-legacy.zip`。 | `cpu-x64.zip` |
+| **AMD RX 6600／6700 XT／6800 XT** | `libcrispasr-windows-x86_64-vulkan.tar.gz`，使用 AMD 顯示驅動 | `vulkan-x64.zip` |
+| **AMD RX 7800 XT／7900 XTX／9070 XT** | `libcrispasr-windows-x86_64-vulkan.tar.gz` | 先用 `vulkan-x64.zip`。若該顯卡和驅動可用 `rocm-10.0-x64.zip`，可用實際要跑的翻譯模型比較延遲。 |
+| **Intel Arc A750／A770／B580** | `libcrispasr-windows-x86_64-vulkan.tar.gz`，使用 Intel 顯示驅動 | 先用 `vulkan-x64.zip`。Windows 11 上可比較 `sycl-x64.zip`，尤其是 Vulkan 有相容性或速度問題時。 |
+| **只有新款內顯**，例如 Radeon 780M／890M、Core Ultra 內建 Arc | 可先用 `libcrispasr-windows-x86_64-vulkan.tar.gz`。共享記憶體吃緊時，讓 ASR 使用 CPU。 | 先用 `vulkan-x64.zip` 搭配較小的翻譯模型。若內顯推論延遲較高，改用 `cpu-x64.zip`。 |
+| **舊 Intel UHD、無可用 GPU，或只想用 CPU** | 有 AVX2、FMA 的 CPU 用 `libcrispasr-windows-x86_64.tar.gz`。舊 CPU 選 `libcrispasr-windows-x86_64-cpu-legacy.tar.gz`。 | `cpu-x64.zip` |
 
 對 AMD 和 Intel，**Vulkan 是容易部署的起點**。ROCm 與 SYCL 的表現會隨驅動、模型和量化而變。若要比較，使用同一個 GGUF，測 LiveTranslate 實際翻譯短句的延遲。Intel 的 `openvino-2026.5-x64.zip` 預設使用 CPU，有確認目標模型與 GPU／NPU 相容後再選。
 
