@@ -63,7 +63,7 @@
 
 **CUDA 13.0–13.4 的驅動有機會執行 13.5 套件。** NVIDIA 將 CUDA 13.5 對應到 **R620**，並允許 **R580 起**的 13.x 驅動在一定條件下執行較新的同代程式。若程式需要新版驅動功能，或需要由舊驅動即時編譯較新的 PTX，仍可能失敗。RTX 50 的情況也要看 GPU 架構。CUDA 12.4 無法原生編譯 Blackwell 核心，是否能靠相容 PTX 執行取決於該套件的建置方式，所以在 RTX 50 上優先選 CUDA 13.5 或 Vulkan。GTX 10 等舊卡即使顯示 CUDA 13，也應沿用支援該架構的 CUDA 12 套件。
 
-> **CrispASR CUDA。** 第一次安裝選 `cuda.zip`、`cuda126.zip` 或 `cuda13.zip` 的完整版本，內附對應的 CUDA 執行階段 DLL。`-non-cuda.zip` 是省略這些 DLL 的精簡包，適合已備妥同版配套 DLL 的使用者。
+> **CrispASR CUDA。** 第一次安裝選 `cuda.zip`、`cuda126.zip` 或 `cuda13.zip` 的完整版本，內附對應的 CUDA 執行階段 DLL。`-non-cuda.zip` 是省略這些 DLL 的精簡包，適合已備妥同版配套 DLL 的使用者。LiveTranslate 優先從 CrispASR 目錄載入 DLL；缺少 CUDA 執行階段 DLL 時，再搜尋 `CUDA_PATH`（含 `bin/x64`、`bin`）及 `PATH`。DLL 載入時不另行校驗 CUDA 版本。
 #### AMD、Intel 與純 CPU 電腦
 我未在這些設備測試或運行過，以下是基於社區經驗與相關資料的推薦\
 **一般在amd gpu外不推薦別的設備**。本項目未做低性能適配或實現，主要原因在於哪怕是目前的頂尖輕量化模型比如[TinyASR](https://huggingface.co/TelegramMessenger/TinyASR)，在官方評測中尚且自己表明錯誤數近乎cohere2的兩倍，遠遠沒有達到比較能看的地步

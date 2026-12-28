@@ -13,6 +13,7 @@ from livetranslate.config.defaults import ASR_SAMPLE_RATE, ASR_VAD_FRAME_SAMPLES
 
 log = logging.getLogger("LiveTranslate.ASR.Native")
 REQUIRED_DLLS = ("crispasr.dll", "ggml.dll", "ggml-base.dll", "ggml-cpu.dll")
+_CUDA_DLL_PREFIXES = ("cudart64_", "cublaslt64_", "cublas64_")
 FLOAT_PTR = C.POINTER(C.c_float)
 SEGMENT_CB = C.CFUNCTYPE(None, C.c_char_p, C.c_int64, C.c_int64, C.c_int, C.c_void_p)
 TOKEN_CB = C.CFUNCTYPE(None, C.c_char_p, C.c_int, C.c_void_p)
@@ -100,6 +101,45 @@ def missing_runtime_files(directory):
     return [name for name in REQUIRED_DLLS if not (Path(directory) / name).is_file()]
 
 
+def _cuda_dll_names(directory):
+    """The three CUDA runtime DLL families shipped by CrispASR (any version)."""
+    try:
+        return {path.name.lower() for path in directory.iterdir()
+                if path.name.lower().startswith(_CUDA_DLL_PREFIXES)
+                and path.suffix.lower() == ".dll" and path.is_file()}
+    except OSError:
+        return set()
+
+
+def _external_cuda_dirs(directory):
+    """Check CUDA_PATH, then PATH, without adding unrelated DLL directories."""
+    cuda = os.environ.get("CUDA_PATH", "").strip().strip('"')
+    candidates = []
+    if cuda:
+        root = Path(os.path.expandvars(cuda))
+        candidates.extend((root / "bin" / "x64", root / "bin", root))
+    candidates.extend(Path(os.path.expandvars(entry.strip().strip('"')))
+                      for entry in os.environ.get("PATH", "").split(os.pathsep)
+                      if entry.strip().strip('"'))
+    seen = {os.path.normcase(str(directory))}
+    for path in candidates:
+        if not path.is_absolute():
+            continue  # Do not turn empty or relative PATH entries into CWD searches.
+        try:
+            path = path.resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        key = os.path.normcase(str(path))
+        if key not in seen:
+            seen.add(key)
+            yield path
+
+
+def _missing_dll_dependency(exc):
+    # ctypes may report WinError 126 as FileNotFoundError without winerror.
+    return isinstance(exc, FileNotFoundError) or getattr(exc, "winerror", None) == 126
+
+
 def _bind(dll, name, result, *arguments):
     function = getattr(dll, name)
     function.restype = result
@@ -121,14 +161,60 @@ class CrispASRLibrary:
             raise FileNotFoundError(f"{self.directory}: missing {', '.join(missing)}")
         if os.name != "nt":
             raise OSError("The supplied CrispASR runtime requires Windows")
-        # Keep the directory registration alive: ggml can load GPU plugins lazily.
-        self._dll_directory = os.add_dll_directory(str(self.directory))
+        # Like CrispASR's Python binding, use explicit DLL directory registration
+        # and the normal ctypes loader. Keep cookies for lazy ggml backend loads.
+        self._dll_directories = [os.add_dll_directory(str(self.directory))]
         try:
-            self.dll = C.CDLL(str(self.directory / "crispasr.dll"))
+            path = str(self.directory / "crispasr.dll")
+            try:
+                self.dll = C.CDLL(path)
+            except OSError as exc:
+                if not _missing_dll_dependency(exc):
+                    raise
+                # Retry in discovery order; do not register later PATH entries
+                # when an earlier CUDA_PATH directory already resolves imports.
+                for _ in self._register_external_cuda_dirs():
+                    try:
+                        self.dll = C.CDLL(path)
+                    except OSError as retry:
+                        if not _missing_dll_dependency(retry):
+                            raise
+                        exc = retry
+                    else:
+                        break
+                else:
+                    raise exc
+            else:
+                # A dynamically loaded CUDA backend may not resolve its runtime
+                # until ASR opens. Full local bundles need no external search.
+                if any(self.directory.glob("ggml-cuda*.dll")):
+                    local = _cuda_dll_names(self.directory)
+                    if not all(any(name.startswith(prefix) for name in local)
+                               for prefix in _CUDA_DLL_PREFIXES):
+                        for _ in self._register_external_cuda_dirs():
+                            pass
             self._bind_api()
         except BaseException:
-            self._dll_directory.close()
+            for cookie in reversed(self._dll_directories):
+                cookie.close()
             raise
+
+    def _register_external_cuda_dirs(self):
+        # Compare filenames only; Windows resolves the actual imports. No CUDA
+        # version probing/validation and no global PATH or loader-policy changes.
+        available = _cuda_dll_names(self.directory)
+        for path in _external_cuda_dirs(self.directory):
+            names = _cuda_dll_names(path)
+            if not names - available:
+                continue
+            try:
+                self._dll_directories.append(os.add_dll_directory(str(path)))
+            except OSError as exc:
+                log.debug("Cannot register CUDA DLL directory %s: %s", path, exc)
+                continue
+            available.update(names)
+            log.info("Registered external CUDA DLL directory: %s", path)
+            yield path
 
     def _bind_api(self):
         dll = self.dll

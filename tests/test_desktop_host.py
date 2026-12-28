@@ -320,3 +320,15 @@ def test_slow_consumer_coalesces_meters_without_losing_messages():
     assert len(out.queue) < 500
     assert [msg["data"]["rms"] for msg in out.queue if msg.get("event") == "monitor"] == [499]
     assert [msg["event"] for msg in list(out.queue)[-2:]] == ["message", "translation"]
+
+
+def test_disconnected_renderer_stops_writer_with_pending_messages():
+    out = host.Outbox()
+    out.put({"event": "message", "data": {"id": 1}})
+    out.put({"event": "translation", "data": {"id": 1}})
+    peer = Mock()
+    peer.sendall.side_effect = ConnectionResetError()
+    peer.shutdown.side_effect = OSError("already disconnected")
+    out.write(peer)
+    assert out.closed
+    peer.sendall.assert_called_once()

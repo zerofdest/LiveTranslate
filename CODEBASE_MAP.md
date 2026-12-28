@@ -27,6 +27,7 @@ Use the symptom to pick a starting point. Python paths below are relative to
 
 | Symptom | Inspect first | Regression tests under `tests/` |
 | --- | --- | --- |
+| Missing CUDA DLLs | `CrispASRLibrary` and `_external_cuda_dirs` in `asr/native.py`; local directory first, then CUDA_PATH and PATH | `test_native_dll_loading.py` |
 | Gaps or drift | `audio/capture.py` and the frame constants in `config/defaults.py` | `test_capture_streaming.py` |
 | Early endpoint or missed periodic trigger | `VADEndpointDetector.process` and `update_parameters` in `asr/crispasr.py` | `test_audio_asr.py` |
 | Wrong punctuation cut | `sentence_end_count`, `_japanese_comma_skip` and `ASRModel._punctuation_cut` in `asr/native.py` | `test_audio_asr.py`, `test_japanese_comma_split.py` |

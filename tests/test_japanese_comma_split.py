@@ -1,8 +1,10 @@
-"""Japanese fallback boundaries through the native ABI and periodic ASR worker."""
+"""Sentence and Japanese comma boundaries through the native ABI and periodic ASR worker."""
+from contextlib import closing
 import unittest
 from unittest.mock import Mock
 
 import numpy as np
+import pytest
 
 from livetranslate.asr.crispasr import _CaptureSession, _PeriodicRequest, _SpeechRound
 from livetranslate.asr.native import ASRModel, FRAME_SAMPLES, SAMPLE_RATE
@@ -13,40 +15,71 @@ SUFFIX = "その後の話"  # 5 characters
 AUDIO = np.ones(2 * SAMPLE_RATE, dtype=np.float32)
 
 
-class JapaneseCommaSplitTests(unittest.TestCase):
-    def model(self, segments, language="ja"):
-        lib = Mock()
-        lib.asr_open.return_value = 1
-        lib.asr_rate.return_value = SAMPLE_RATE
-        lib.asr_word_timestamps.return_value = 0
-        lib.asr_transcribe.return_value = 2
-        lib.asr_transcribe_lang.return_value = 2
-        lib.asr_count.return_value = len(segments)
-        lib.asr_text.side_effect = lambda _, s: segments[s][0].encode()
-        lib.asr_n_words.side_effect = lambda _, s: len(segments[s][1])
-        lib.asr_word_text.side_effect = lambda _, s, w: segments[s][1][w].encode()
-        lib.asr_word_t1.side_effect = lambda _, s, w: 50 + 10 * s + 5 * w
-        model = ASRModel(lib, "test.gguf", "cohere_v2", language)
-        self.addCleanup(model.close)
-        return model, lib
+def native_model(segments, language="ja"):
+    lib = Mock()
+    lib.asr_open.return_value = 1
+    lib.asr_rate.return_value = SAMPLE_RATE
+    lib.asr_word_timestamps.return_value = 0
+    lib.asr_transcribe.return_value = 2
+    lib.asr_transcribe_lang.return_value = 2
+    lib.asr_count.return_value = len(segments)
+    lib.asr_text.side_effect = lambda _, s: segments[s][0].encode()
+    lib.asr_n_words.side_effect = lambda _, s: len(segments[s][1])
+    lib.asr_word_text.side_effect = lambda _, s, w: segments[s][1][w].encode()
+    lib.asr_word_t1.side_effect = lambda _, s, w: 50 + 10 * s + 5 * w
+    model = ASRModel(lib, "test.gguf", "cohere_v2", language)
+    return model, lib
 
-    def check_cut(self, segments, expected, language="ja"):
-        model, lib = self.model(segments, language)
+
+def check_cut(segments, expected, language="ja"):
+    model, lib = native_model(segments, language)
+    with closing(model):
         text, cut = model.transcribe(AUDIO, find_sentence_cut=True)
-        self.assertEqual(text, " ".join(text.strip() for text, _ in segments if text.strip()))
+        assert text == " ".join(text.strip() for text, _ in segments if text.strip())
+        lib.asr_result_free.assert_called_once_with(2)
         if expected is None:
-            self.assertIsNone(cut)
+            assert cut is None
             lib.asr_word_t1.assert_not_called()
         else:
             prefix, segment, word = expected
-            self.assertEqual(cut, (prefix, (50 + 10 * segment + 5 * word) * 160))
+            assert cut == (prefix, (50 + 10 * segment + 5 * word) * 160)
             lib.asr_word_t1.assert_called_once_with(2, segment, word)
-        lib.asr_result_free.assert_called_once_with(2)
+
+
+@pytest.mark.parametrize("segments,expected", [
+    ((("一文目。次の文", ("一文目。", "次の文")),), ("一文目。", 0, 0)),
+    ((("一文目。次の文。", ("一文目。", "次の文。")),), ("一文目。", 0, 0)),
+    ((("一文目。二文目？三文目", ("一文目。", "二文目？", "三文目")),), ("一文目。二文目？", 0, 1)),
+    ((("First... Next", ("First...", "Next")),), ("First...", 0, 0)),
+    ((("First! Next!? ", ("First!", "Next", "!?",)),), ("First!", 0, 0)),
+    ((("First! Next!? ", ("First!", "Next!?",)),), ("First!", 0, 0)),
+    ((("第一句。", ("第一句。",)), ("第二句", ("第二句",))), ("第一句。", 0, 0)),
+    ((("第一句。", ("第一句。",)), ("第二句！？", ("第二句", "！？")), ("?", ("?",))), ("第一句。", 0, 0)),
+    ((("一文目。", ("一文目。",)),), None),
+    ((("「一文目。」", ("「一文目。」",)),), None),
+    ((("「一文目。次の文。」", ("「一文目。", "次の文。」")),), ("「一文目。", 0, 0)),
+    ((("一文目！？", ("一文目", "！", "？")),), None),
+    ((("一文目", ("一文目",)),), None),
+    # No independent t1 for the internal mark when the native word contains the following speech.
+    ((("一文目。次の文", ("一文目。次の文",)),), None),
+    ((("一文目。次の文。", ("一文目。次の文。",)),), None),
+    # Mismatching segment/word punctuation still fails closed.
+    ((("First. Next?", ("First!", "Next?")),), None),
+])
+def test_periodic_virtual_sentence_end_selects_latest_internal_timestamp(segments, expected):
+    check_cut(segments, expected)
+
+
+class JapaneseCommaSplitTests(unittest.TestCase):
+    def model(self, segments, language="ja"):
+        model, lib = native_model(segments, language)
+        self.addCleanup(model.close)
+        return model, lib
 
     def test_exact_threshold_and_unicode_language_override(self):
         for lang in ("ja", "auto", "en", "zh"):
             with self.subTest(lang=lang):
-                self.check_cut(
+                check_cut(
                     [(PREFIX + "、" + SUFFIX, (PREFIX + "、", SUFFIX))],
                     (PREFIX + "、", 0, 0), lang,
                 )
@@ -54,15 +87,15 @@ class JapaneseCommaSplitTests(unittest.TestCase):
     def test_explicit_ja_when_unicode_is_inconclusive(self):
         mixed = PREFIX[:-2] + "AI"
         segments = [(mixed + "、" + SUFFIX, (mixed + "、", SUFFIX))]
-        self.check_cut(segments, (mixed + "、", 0, 0), "ja")
-        self.check_cut(segments, None, "auto")
-        self.check_cut(segments, None, "en")
+        check_cut(segments, (mixed + "、", 0, 0), "ja")
+        check_cut(segments, None, "auto")
+        check_cut(segments, None, "en")
 
     def test_non_japanese_unicode_override(self):
         prefix, suffix = "今天大家一起討論這個很重要的新的話題", "接下來繼續"
         segments = [(prefix + "、" + suffix, (prefix + "、", suffix))]
-        self.check_cut(segments, None, "ja")
-        self.check_cut(segments, None, "auto")
+        check_cut(segments, None, "ja")
+        check_cut(segments, None, "auto")
 
     def test_prefix_and_suffix_thresholds_independently(self):
         cases = [
@@ -75,51 +108,52 @@ class JapaneseCommaSplitTests(unittest.TestCase):
         ]
         for prefix, suffix in cases:
             with self.subTest(prefix=prefix, suffix=suffix):
-                self.check_cut([(prefix + "、" + suffix, (prefix + "、", suffix))], None)
+                check_cut([(prefix + "、" + suffix, (prefix + "、", suffix))], None)
 
     def test_punctuation_and_unicode_whitespace_are_not_counted(self):
         prefix = "「" + PREFIX[:8] + "　" + PREFIX[8:] + "」"
         suffix = "（" + SUFFIX[:2] + "\t" + SUFFIX[2:] + "）。"
-        self.check_cut([(prefix + "、 " + suffix, (prefix + "、", suffix))],
-                       (prefix + "、", 0, 0))
+        check_cut([(prefix + "、 " + suffix, (prefix + "、", suffix))],
+                  (prefix + "、", 0, 0))
 
     def test_only_japanese_comma(self):
         for mark in (",", "，", "；", "："):
-            self.check_cut([(PREFIX + mark + SUFFIX, (PREFIX + mark, SUFFIX))], None)
+            check_cut([(PREFIX + mark + SUFFIX, (PREFIX + mark, SUFFIX))], None)
 
     def test_latest_eligible_comma(self):
         mid = "さらに"
         text = PREFIX + "、" + mid + "、" + SUFFIX
-        self.check_cut([(text, (PREFIX + "、", mid + "、", SUFFIX))],
-                       (PREFIX + "、" + mid + "、", 0, 1))
+        check_cut([(text, (PREFIX + "、", mid + "、", SUFFIX))],
+                  (PREFIX + "、" + mid + "、", 0, 1))
         # A trailing short clause (or a terminal comma) must not hide an earlier eligible comma.
         short_tail = SUFFIX[:2]
         text = PREFIX + "、" + SUFFIX + "、" + short_tail + "、"
-        self.check_cut([(text, (PREFIX + "、", SUFFIX + "、", short_tail + "、"))],
-                       (PREFIX + "、", 0, 0))
+        check_cut([(text, (PREFIX + "、", SUFFIX + "、", short_tail + "、"))],
+                  (PREFIX + "、", 0, 0))
 
     def test_comma_in_later_native_segment(self):
         first, middle = PREFIX[:8], PREFIX[8:]
-        self.check_cut([(first, (first,)), (middle + "、" + SUFFIX, (middle + "、", SUFFIX))],
-                       (first + " " + middle + "、", 1, 0))
+        check_cut([(first, (first,)), (middle + "、" + SUFFIX, (middle + "、", SUFFIX))],
+                  (first + " " + middle + "、", 1, 0))
 
     def test_sentence_end_has_priority_and_comma_is_fallback(self):
         for mark in ("。", "!", "！", "?", "？", "."):
             text = "序文" + mark + PREFIX + "、" + SUFFIX
             with self.subTest(mark=mark):
-                self.check_cut([(text, ("序文" + mark, PREFIX + "、", SUFFIX))],
-                               ("序文" + mark, 0, 0))
+                check_cut([(text, ("序文" + mark, PREFIX + "、", SUFFIX))],
+                          ("序文" + mark, 0, 0))
         # The sentence marker has no independent t1, but the later comma does.
-        self.check_cut([("序文。" + PREFIX + "、" + SUFFIX,
-                         ("序文。" + PREFIX + "、", SUFFIX))],
-                       ("序文。" + PREFIX + "、", 0, 0))
+        check_cut([("序文。" + PREFIX + "、" + SUFFIX,
+                    ("序文。" + PREFIX + "、", SUFFIX))],
+                  ("序文。" + PREFIX + "、", 0, 0))
 
     def test_unsafe_timestamp_is_not_used(self):
         text = PREFIX + "、" + SUFFIX
-        self.check_cut([(text, (text,))], None)  # Native word spans following speech.
-        self.check_cut([(text, (PREFIX, SUFFIX))], None)  # No matching native comma.
-        for invalid in (0, -1, 200, 201):
-            model, lib = self.model([(text, (PREFIX + "、", SUFFIX))])
+        check_cut([(text, (text,))], None)  # Native word spans following speech.
+        check_cut([(text, (PREFIX, SUFFIX))], None)  # No matching native comma.
+        for mark, invalid in (("、", 0), ("、", -1), ("、", 200), ("、", 201), ("。", 200)):
+            text = PREFIX + mark + SUFFIX
+            model, lib = self.model([(text, (PREFIX + mark, SUFFIX))])
             lib.asr_word_t1.side_effect = None
             lib.asr_word_t1.return_value = invalid
             self.assertEqual(model.transcribe(AUDIO, find_sentence_cut=True), (text, None))

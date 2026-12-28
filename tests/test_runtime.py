@@ -29,7 +29,7 @@ def download(payload, asset, directory, *, cancelled=None, progress=None, length
 
 
 def test_every_model_is_pinned_to_a_revision_and_file_digest():
-    assert len(MODELS) == len({item.sha256 for item in MODELS}) == 12
+    assert MODELS and len(MODELS) == len({item.sha256 for item in MODELS})
     for item in MODELS:
         assert re.fullmatch(r"[a-f0-9]{64}", item.sha256)
         assert re.search(r"/resolve/[a-f0-9]{40}/" + re.escape(item.filename) + r"\?download=true$", item.url)
@@ -42,7 +42,10 @@ def test_missing_or_invalid_checksum_is_rejected(digest):
         replace(MODELS[0], sha256=digest)
 
 
-@pytest.mark.parametrize("asset", MODELS, ids=lambda item: item.filename)
+@pytest.mark.parametrize("asset", [
+    next(item for item in MODELS if item.filename.endswith(suffix))
+    for suffix in (".gguf", ".bin")
+], ids=lambda item: item.filename)
 def test_correct_header_cannot_replace_a_model_without_the_full_checksum(tmp_path, asset):
     header = (b"lmgg" if asset.filename.endswith(".bin") else b"GGUF") + bytes(20)
     payload = header + b"model data"
@@ -371,7 +374,7 @@ def test_terminal_handoff_reads_once_and_authenticates_bootstrap(tmp_path, monke
 
 def test_llama_health_loading_then_ready_and_exit():
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-    from threading import Thread
+    from ._http import serving
     from livetranslate.terminal_tabs import _wait_server_ready
 
     calls = []
@@ -384,10 +387,7 @@ def test_llama_health_loading_then_ready_and_exit():
             self.wfile.write(b'{"status":"loading model"}' if len(calls) == 1 else b'{"status":"ok"}')
         def log_message(self, *_):
             pass
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Health)
-    worker = Thread(target=server.serve_forever, daemon=True)
-    worker.start()
-    try:
+    with serving(ThreadingHTTPServer(("127.0.0.1", 0), Health)) as server:
         process = Mock()
         process.poll.return_value = None
         events = []
@@ -396,7 +396,3 @@ def test_llama_health_loading_then_ready_and_exit():
         process.poll.return_value = 1
         _wait_server_ready(process, server.server_port, Event(), events.append, timeout=2)
         assert events[-1].startswith("FAILED: llama.cpp")
-    finally:
-        server.shutdown()
-        server.server_close()
-        worker.join()

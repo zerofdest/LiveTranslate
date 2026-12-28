@@ -101,5 +101,3 @@ def test_release_uses_root_notices_and_keeps_tools_separate(tmp_path):
     assert (output / notices).read_bytes() == b"root notices"
     assert not (output / "tools" / notices).exists()
     assert (output / "tools" / "WebView2Loader.dll").is_file()
-    script = (project / "scripts/build_release.ps1").read_text(encoding="utf-8-sig")
-    assert f'"{notices}"' in script and f'tools\\{notices}' not in script

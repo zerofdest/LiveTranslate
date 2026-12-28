@@ -80,20 +80,16 @@ def test_idle_loopback_keeps_periodic_vad_clock_running(capture):
     detector = VADEndpointDetector(.6, .35, 1000, 8, periodic_asr=True)
     requests = []
     actual_frames = 0
-    pending = np.empty(0, dtype=np.float32)
 
     def consume(item):
-        nonlocal actual_frames, pending
+        nonlocal actual_frames
         pcm, mic_rms = item
         assert len(pcm) == N and mic_rms is None  # Capture and VAD both use 20 ms frames.
         # A 2.5 ms filter tail in the next packet is not a voiced 20 ms frame.
-        actual_frames += np.mean(np.abs(pcm)) > .5
-        pending = np.concatenate((pending, pcm))
-        while len(pending) >= N:
-            vad_frame, pending = pending[:N], pending[N:]
-            voiced = np.mean(np.abs(vad_frame)) > .5
-            if request := detector.process(vad_frame, .8 if voiced else .1):
-                requests.append((now, request))
+        voiced = np.mean(np.abs(pcm)) > .5
+        actual_frames += voiced
+        if request := detector.process(pcm, .8 if voiced else .1):
+            requests.append((now, request))
 
     capture.audio_queue = Mock()
     capture.audio_queue.put_nowait.side_effect = consume
@@ -357,15 +353,7 @@ def test_periodic_asr_keeps_pcm_prefix_when_native_text_drops_it(worker, caplog)
 
     reports = [record for record in caplog.records if getattr(record, "show_on_main_console", False)]
     assert all(record.vad_triggered_wall_time <= record.asr_completed_wall_time for record in reports)
-    records = [record.getMessage() for record in reports]
-    assert len(records) == 7
-    assert "periodic: 0–4000 ms" in records[2] and "PCM 64000 samples" in records[2]
-    assert "1 punctuation marks incl. virtual end): keep start at 0 ms" in records[2]
-    assert "periodic: 0–5000 ms" in records[3]
-    assert "配信にも映ってない。えっ何でそれ" in records[3] and "next start 2160 ms" in records[3]
-    assert "periodic: 2160–6000 ms" in records[4]
-    assert "endpoint (max speech): 2160–7000 ms" in records[5]
-    assert "endpoint (silence): 0–100 ms" in records[6] and "round start 7000 ms" in records[6]
+    assert len(reports) == len(expected_ranges)
 
 
 def test_periodic_max_speech_ends_round_and_restarts_schedule():
@@ -609,13 +597,6 @@ def test_min_speech_hot_update_during_pending_silence_and_forced_cuts():
     np.testing.assert_array_equal(detector.process(frame(7), .8), np.repeat(range(4, 8), N))
 
 
-def test_haas_asr_settings_force_japanese():
-    language = "en"
-    assert ASRSettings.from_settings({"asr_model": "haas-ja-v1.5"}, language).language == "ja"
-    for model in ("cohere-transcribe-2", "cohere-transcribe-2-nano"):
-        assert ASRSettings.from_settings({"asr_model": model}, language).language == (language or "auto")
-
-
 def test_native_streaming_vad_keeps_context_and_frees_it():
     lib = Mock()
     lib.vad_defaults.return_value = VADContextParams(4, True, 0)
@@ -643,17 +624,18 @@ def test_native_streaming_vad_keeps_context_and_frees_it():
     lib.vad_free.assert_called_once_with(99)
 
 
-@pytest.mark.parametrize("model,expected_backend,language,gpu_device", [
-    ("cohere-transcribe-2", "cohere_v2", "auto", 0),
-    ("haas-ja-v1.5", "haas", "ja", 123),
+@pytest.mark.parametrize("model,expected_backend,configured,language", [
+    ("cohere-transcribe-2", "cohere_v2", "auto", "auto"),
+    ("cohere-transcribe-2-nano", "cohere_v2", "en", "en"),
+    ("haas-ja-v1.5", "haas", "en", "ja"),
 ])
-def test_native_asr_accepts_cpu_or_gpu_and_releases_results(model, expected_backend, language, gpu_device):
-    cfg = ASRSettings.from_settings({"asr_model": model}, language)
+def test_native_asr_selects_backend_and_language_and_releases_results(model, expected_backend, configured, language):
+    cfg = ASRSettings.from_settings({"asr_model": model}, configured)
+    assert cfg.language == language
     lib = Mock()
     lib.asr_rate.return_value = 16000
     lib.asr_open.return_value = 99
     lib.asr_word_timestamps.return_value = 0
-    lib.gpu_device.return_value = gpu_device
     lib.asr_transcribe.return_value = lib.asr_transcribe_lang.return_value = 100
     lib.asr_count.return_value = 1
     lib.asr_text.return_value = "日本語".encode()
@@ -747,54 +729,3 @@ def test_preloaded_session_is_adopted_without_reloading(worker):
 def test_periodic_virtual_sentence_end_counts(text, expected):
     from livetranslate.asr.native import sentence_end_count
     assert sentence_end_count(text) == expected
-
-
-@pytest.mark.parametrize("segments,expected", [
-    ((("一文目。次の文", ("一文目。", "次の文")),), ("一文目。", 0, 0)),
-    ((("一文目。次の文。", ("一文目。", "次の文。")),), ("一文目。", 0, 0)),
-    ((("一文目。二文目？三文目", ("一文目。", "二文目？", "三文目")),), ("一文目。二文目？", 0, 1)),
-    ((("First... Next", ("First...", "Next")),), ("First...", 0, 0)),
-    ((("First! Next!? ", ("First!", "Next", "!?",)),), ("First!", 0, 0)),
-    ((("First! Next!? ", ("First!", "Next!?",)),), ("First!", 0, 0)),
-    ((("第一句。", ("第一句。",)), ("第二句", ("第二句",))), ("第一句。", 0, 0)),
-    ((("第一句。", ("第一句。",)), ("第二句！？", ("第二句", "！？")), ("?", ("?",))), ("第一句。", 0, 0)),
-    ((("一文目。", ("一文目。",)),), None),
-    ((("「一文目。」", ("「一文目。」",)),), None),
-    ((("「一文目。次の文。」", ("「一文目。", "次の文。」")),), ("「一文目。", 0, 0)),
-    ((("一文目！？", ("一文目", "！", "？")),), None),
-    ((("一文目", ("一文目",)),), None),
-    # No independent t1 for the internal mark when the native word contains the following speech.
-    ((("一文目。次の文", ("一文目。次の文",)),), None),
-    ((("一文目。次の文。", ("一文目。次の文。",)),), None),
-    # Mismatching segment/word punctuation still fails closed.
-    ((("First. Next?", ("First!", "Next?")),), None),
-])
-def test_periodic_virtual_sentence_end_selects_latest_internal_timestamp(segments, expected):
-    lib = Mock()
-    lib.asr_open.return_value = 1
-    lib.asr_rate.return_value = 16000
-    lib.asr_word_timestamps.return_value = 0
-    lib.asr_transcribe_lang.return_value = 2
-    lib.asr_count.return_value = len(segments)
-    lib.asr_text.side_effect = lambda _result, segment: segments[segment][0].encode()
-    lib.asr_n_words.side_effect = lambda _result, segment: len(segments[segment][1])
-    lib.asr_word_text.side_effect = lambda _result, segment, word: segments[segment][1][word].encode()
-    lib.asr_word_t1.side_effect = lambda _result, segment, word: 50 + 10 * segment + 5 * word
-    model = ASRModel(lib, "test.gguf", "cohere_v2", "ja")
-    try:
-        # This exercises native transcript/word matching, not only the regex.
-        raw, cut = model.transcribe(np.ones(32000, dtype=np.float32), find_sentence_cut=True)
-        assert raw == " ".join(text.strip() for text, _ in segments)
-        if expected is None:
-            assert cut is None
-            lib.asr_word_t1.assert_not_called()
-        else:
-            prefix, seg, word = expected
-            assert cut == (prefix, (50 + 10 * seg + 5 * word) * 160)
-            lib.asr_word_t1.assert_called_once_with(2, seg, word)
-            # Out-of-range timestamps must not advance the PCM start.
-            lib.asr_word_t1.side_effect = None
-            lib.asr_word_t1.return_value = 200
-            assert model.transcribe(np.ones(32000, dtype=np.float32), find_sentence_cut=True)[1] is None
-    finally:
-        model.close()

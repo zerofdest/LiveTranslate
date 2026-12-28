@@ -4,9 +4,7 @@ import io
 import socket
 from dataclasses import replace
 from decimal import Decimal
-import threading
-from contextlib import contextmanager, redirect_stdout, redirect_stderr
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from contextlib import redirect_stdout, redirect_stderr
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -22,6 +20,8 @@ from livetranslate.translation.hymt.diagnostics import ConsoleRelay
 from livetranslate.translation import history
 from livetranslate.translation.plamo import client, gateway, prompt as plamo
 from livetranslate.translation.protocol import EXTRA_TARGET_HEADER, SOURCE_LANGUAGE_HEADER
+
+from ._http import completion, llama_server, serving
 
 
 def response(text, pt=12, ct=4):
@@ -128,38 +128,6 @@ def test_openai_translation_request_response_and_errors(monkeypatch):
     assert client.is_closed
 
 
-@contextmanager
-def serving(server):
-    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .02}, daemon=True)
-    thread.start()
-    try:
-        yield server
-    finally:
-        server.shutdown()
-        thread.join(3)
-        server.server_close()
-
-
-def completion(text="Translated", reason="stop", pt=42, ct=3):
-    return {"choices": [{"text": text, "finish_reason": reason}],
-            "usage": {"prompt_tokens": pt, "completion_tokens": ct}}
-
-
-class FakeLlama(BaseHTTPRequestHandler):
-    def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        self.server.requests.append((self.path, body))
-        value = self.server.responses.pop(0) if self.server.responses else completion()
-        payload = json.dumps(value).encode("utf-8")
-        self.send_response(value.get("status", 200))
-        self.send_header("Content-Length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
-
-    def log_message(self, *_):
-        pass
-
-
 @pytest.fixture
 def local_http():
     with httpx.Client(trust_env=False, timeout=3) as http:
@@ -190,8 +158,7 @@ def plamo_session(tmp_path):
         return error
 
     assert configure() is None
-    backend = ThreadingHTTPServer(("127.0.0.1", 0), FakeLlama)
-    backend.requests, backend.responses = [], []
+    backend = llama_server()
     service = gateway.PlamoService(backend.server_port, "test-model", settings=config,
                                   history_store=store, glossary_output=index)
     received = []
@@ -333,8 +300,7 @@ def test_local_gateway_console_relay_http_success_and_failure(local_http):
         (PLAMO_PROFILE, gateway.PlamoService, gateway.make_server),
         (HYMT_PROFILE, hymt_gateway.HymtService, hymt_gateway.make_hymt_server),
     ):
-        backend = ThreadingHTTPServer(("127.0.0.1", 0), FakeLlama)
-        backend.requests, backend.responses = [], []
+        backend = llama_server()
         relay = ConsoleRelay()
         output, errors = io.StringIO(), io.StringIO()
         sender, receiver = socket.socketpair()
@@ -450,8 +416,7 @@ def test_hymt_gateway_reads_shared_context_glossary_and_extra_targets(monkeypatc
     for number, text in enumerate(("too old", "unused", "previous"), 1):
         plamo_t.record_source(text, number)
 
-    backend = ThreadingHTTPServer(("127.0.0.1", 0), FakeLlama)
-    backend.requests, backend.responses = [], []
+    backend = llama_server()
     console = Mock()
     service = hymt_gateway.HymtService(backend.server_port, "test-hymt", temperature=.4, max_tokens=128,
                                        settings=config, history_store=store, glossary_output=index,
@@ -607,8 +572,7 @@ def test_plamo_inflight_retry_keeps_original_settings(monkeypatch, tmp_path):
 ])
 def test_external_gateway_passes_through_the_same_language(local_http, service_type, server_factory, profile):
     config = GatewaySettings.from_settings({"asr_language": "zh", "target_language": "zh-hant"}, profile)
-    backend = ThreadingHTTPServer(("127.0.0.1", 0), FakeLlama)
-    backend.requests, backend.responses = [], []
+    backend = llama_server()
     service = service_type(backend.server_port, "model", settings=config)
     with serving(backend), serving(server_factory(0, service)) as server:
         url = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
@@ -765,8 +729,7 @@ def test_managed_gateway_source_override_is_request_local(local_http, profile, s
         "subtitle_mode": {"lines": [{"type": "translation", "lang": "de", "enabled": True}]},
         "translation_prompts": {HYMT_PROFILE: "Translate {source_lang} into {target_lang}."},
     }, profile)
-    backend = ThreadingHTTPServer(("127.0.0.1", 0), FakeLlama)
-    backend.requests, backend.responses = [], []
+    backend = llama_server()
     service = service_type(backend.server_port, "model", settings=config)
     with serving(backend), serving(server_factory(0, service)) as server:
         url = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
@@ -774,10 +737,8 @@ def test_managed_gateway_source_override_is_request_local(local_http, profile, s
         for source, source_text, expected_code, expected_name in (
             ("ja", "こんにちは", "ja", "日本語"),
             ("zh", "今天天氣很好", "zh-hans", "中文"),
-            ("ko", "안녕하세요", "ko", "한국어"),
-            ("ar", "مرحبا", "ar", "العربية"),
+            # Source-only codes have a separate path in the PLaMo prompt.
             ("el", "Γειά σου", "el", "Ελληνικά"),
-            ("vi", "Xin chào bạn", "vi", "Tiếng Việt"),
             ("pl", "Dzień dobry", "pl", "Polski"),
             ("en", "Hello", "en", "English"),
             ("auto", "Unknown", None, None),

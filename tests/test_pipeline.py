@@ -12,7 +12,7 @@ from livetranslate.pipeline import controller
 from livetranslate.translation import history
 
 @pytest.fixture
-def pipeline(monkeypatch):
+def pipeline():
     app = object.__new__(controller.LiveTranslateApp)
     app._asr_queue = queue.Queue()
     app._translation_queue = queue.Queue()
@@ -145,8 +145,6 @@ def test_asr_filler_filter_precedes_history_translation_and_subtitles(pipeline):
     ("ja", "ja", {"ja", "en"}, True),
     ("ja", "ja", {"ja", "en"}, False),
     ("zh", "zh-hans", {"zh-hant", "en"}, True),
-    ("zh", "zh-hans", {"zh-hant", "en"}, False),
-    ("zh", "zh-hant", {"zh-hans", "en"}, True),
     ("zh", "zh-hant", {"zh-hans", "en"}, False),
 ])
 def test_passthrough_publishes_subtitles_without_model_readiness(pipeline, source, target, extras, hide):
@@ -178,12 +176,9 @@ def test_normal_asr_result_has_its_own_log_prefix(pipeline, caplog):
 
     vad, result = caplog.records
     formatter = ASRLogFormatter()
-    assert formatter.format(vad) == (
-        f"{formatter.formatTime(vad)} [INFO] LiveTranslate: VAD segment: 2432 ms"
-    )
-    assert formatter.format(result) == (
-        f"{formatter.formatTime(result)} [INFO] CrispASR [ja] (57ms): いきましょうか。"
-    )
+    assert "VAD segment" in formatter.format(vad)
+    line = formatter.format(result)
+    assert "CrispASR [ja]" in line and "いきましょうか。" in line and "LiveTranslate:" not in line
 
 
 def test_stop_drains_final_asr_translation_and_clears_history(pipeline):
@@ -230,8 +225,11 @@ def test_periodic_prefix_is_decided_before_next_translation(pipeline, shared):
     translator.record_source.side_effect = lambda text, msg_id: store.record(msg_id, text)
     translator.remember_source.side_effect = lambda text, segment_id: store.record(segment_id, text)
     seen = []
+    prefix = "これは日本語の文章を分割するための例、"
 
     def translate(text, source, *, remember=True):
+        if text.startswith(prefix):
+            assert source == "ja"
         seen.append((text, store.snapshot()))
         return text + " translated"
 
@@ -239,27 +237,27 @@ def test_periodic_prefix_is_decided_before_next_translation(pipeline, shared):
     extra = translator.with_target_language.return_value
     extra.translate.side_effect = translate
     extra.last_plamo_warnings = ()
-    for reason, text, prefix, defer in (
+    for reason, text, history_text, defer in (
         ("max speech", "前の文。", "前の文。", False),
         ("periodic", "途中です", "", False),
         ("periodic", "固まった文。続きです？", "固まった文。", True),
         ("silence", "固まった文。続きです？最後です。", "固まった文。続きです？最後です。", False),
         ("periodic", "あ。あ。", "あ。", True),  # Filtered before it can enter history.
-        ("periodic", "次の文。さらに続く。", "次の文。", True),
+        ("periodic", prefix + "さらに続く。", prefix, True),
         ("periodic", "さらに続く。後半。", "さらに続く。", True),
         ("max speech", "後半。", "後半。", False),
         ("periodic", "未確定。保留。", "未確定。", True),  # No further trigger before shutdown.
     ):
         app._on_crispasr_trigger(1, reason)
-        app._on_crispasr_result(1, text, 70, "ja", 3072, prefix, defer)
+        app._on_crispasr_result(1, text, 70, "auto", 3072, history_text, defer)
     drain_results(app)
     final = "固まった文。続きです？最後です。"
-    committed = ("前の文。", final, "次の文。", "さらに続く。", "後半。")
+    committed = ("前の文。", final, prefix, "さらに続く。", "後半。")
     assert store.snapshot() == committed
     assert seen == [
         (text, committed[:count]) for text, count in (
             ("前の文。", 0), ("途中です", 1), ("固まった文。続きです？", 1), (final, 1),
-            ("次の文。さらに続く。", 2), ("さらに続く。後半。", 3), ("後半。", 4), ("未確定。保留。", 5),
+            (prefix + "さらに続く。", 2), ("さらに続く。後半。", 3), ("後半。", 4), ("未確定。保留。", 5),
         ) for _ in range(3)
     ]
     if shared:
@@ -267,38 +265,6 @@ def test_periodic_prefix_is_decided_before_next_translation(pipeline, shared):
     else:
         assert all(c.kwargs == {"remember": False} for c in translator.translate.call_args_list)
         assert [c.kwargs["segment_id"] for c in translator.remember_source.call_args_list] == [1, 4, 5, 6, 7]
-
-
-@pytest.mark.parametrize("shared", [False, True])
-@pytest.mark.parametrize("reason", ["periodic", "silence", "max speech"])
-def test_japanese_comma_prefix_uses_existing_history_policy(pipeline, shared, reason):
-    app = pipeline
-    store = history.SourceHistoryStore()
-    translator = app._translator = stub_translator(uses_plamo_gateway=shared, uses_shared_source_history=shared)
-    translator.record_source.side_effect = lambda text, msg_id: store.record(msg_id, text)
-    translator.remember_source.side_effect = lambda text, segment_id: store.record(segment_id, text)
-    app._subwin.get_target_languages.return_value = set()
-    seen = []
-
-    def translate(text, source, *, remember=True):
-        seen.append((text, source, store.snapshot()))
-        return text + " translated"
-
-    translator.translate.side_effect = translate
-    prefix = "これは日本語の文章を分割するための例、"
-    suffix = "その後の話"
-    text = prefix + suffix
-    app._on_crispasr_trigger(1, "periodic")
-    app._on_crispasr_result(1, text, 70, "auto", 2000, prefix, True)
-    app._on_crispasr_trigger(1, reason)
-    next_text = text + "です。" if reason == "silence" else suffix + "です。"
-    app._on_crispasr_result(1, next_text, 70, "auto", 3000,
-                            "" if reason == "periodic" else next_text, False)
-    drain_results(app)
-
-    previous = () if reason == "silence" else (prefix,)
-    assert seen == [(text, "ja", ()), (next_text, "ja", previous)]
-    assert store.snapshot() == previous + (() if reason == "periodic" else (next_text,))
 
 
 @pytest.mark.parametrize("reason,commits", [("silence", False), ("periodic", True), ("max speech", True)])
@@ -527,22 +493,23 @@ def test_readiness_error_is_also_a_caption(pipeline):
     app._translator.record_source.assert_called_once_with("unavailable", 1)
 
 
+@pytest.mark.parametrize("text,expected", [
+    ("ｶﾀｶﾅ と漢字。", "ja"), ("漢字漢字", "zh"), ("안녕하세요!", "ko"),
+    ("مرحبا، بالعالم!", "ar"), ("Γειά σου!", "el"),
+    ("Xin chào bạn!", "vi"), ("Dzień dobry!", "pl"),
+    ("bạn Łódź", None), ("今日は2026年", None), ("今日は☀", None),
+])
+def test_language_detection(text, expected):
+    from livetranslate.asr.language_detection import detect_source_language, language_content
+    assert detect_source_language(language_content(text)) == expected
+
+
 @pytest.mark.parametrize("text,configured,expected", [
     ("「今日は、いい天気ですね！」", "en", "ja"),
-    ("ｶﾀｶﾅ と漢字。", "fr", "ja"),
     ("繁體中文。", "ja", "zh"),
-    ("안녕하세요!", "auto", "ko"),
-    ("مرحبا، بالعالم!", "en", "ar"),
-    ("Γειά σου!", "en", "el"),
-    ("Xin chào bạn!", "en", "vi"),
-    ("Dzień dobry!", "en", "pl"),
-    ("bạn Łódź", "en", "en"),  # Both marker-based rules match.
     ("日本語 English", "fr", "fr"),
-    ("今日は2026年", "en", "en"),  # ASCII digits are not ignored.
-    ("今日は☀", "en", "en"),  # Symbols are not ignored.
     ("Hello world", "auto", "auto"),
     ("漢字のみ", "en", "ja"),
-    ("漢字漢字", "auto", "zh"),
 ])
 def test_asr_source_override_reaches_primary_and_extra(pipeline, text, configured, expected):
     app = pipeline

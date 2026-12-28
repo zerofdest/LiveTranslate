@@ -146,8 +146,6 @@ def test_restart_waits_for_launcher_ack_and_drains_once(desktop, monkeypatch):
 def test_real_fifo_and_preload_publish_structured_events(desktop, monkeypatch):
     # Only the OS audio API and inference clients are substituted. Real capture,
     # ASR handoff, FIFO, same-language bypass and shutdown run in the controller.
-    if "pyaudiowpatch" not in sys.modules:
-        monkeypatch.setitem(sys.modules, "pyaudiowpatch", SimpleNamespace())
     from livetranslate.pipeline import controller
 
     app, events, _, trace, _ = desktop

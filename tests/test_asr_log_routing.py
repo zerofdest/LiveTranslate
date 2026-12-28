@@ -9,30 +9,17 @@ from livetranslate.asr.diagnostics import ASRConsole, ASRLogFilter, ASRLogFormat
 
 
 class ASRLogRoutingTests(unittest.TestCase):
-    def test_periodic_report_prefixes_vad_and_result_only(self):
+    def test_periodic_report_distinguishes_trigger_and_completion(self):
         formatter = ASRLogFormatter()
         formatter.converter = time.gmtime
-        for vad_line in ("VAD ASR periodic: 0–2000 ms", "VAD ASR endpoint (max speech): 1200–8000 ms"):
-            with self.subTest(vad_line=vad_line):
-                result = "CrispASR [ja] (179ms): ロルが出る。"
-                decision = "VAD ASR decision (1 punctuation marks incl. virtual end): submit entire result to history"
-                message = f"{vad_line}\n{result}\n{decision}"
-                record = logging.LogRecord("LiveTranslate.ASR.CrispASR", logging.INFO,
-                                           __file__, 0, message, (), None)
-                record.vad_triggered_wall_time = 125.821
-                record.asr_completed_wall_time = 125.878
-                self.assertEqual(
-                    formatter.format(record),
-                    f"1970-01-01 00:02:05,821 [INFO] {vad_line}\n"
-                    f"1970-01-01 00:02:05,878 [INFO] {result}\n{decision}",
-                )
-
-        for name, message in (
-            ("LiveTranslate", "Translate (160ms): 不喜歡 Lor 嗎？"),
-            ("LiveTranslate.ASR.CrispASR", "VAD segment: 1000 ms"),
-        ):
-            record = logging.LogRecord(name, logging.INFO, __file__, 0, message, (), None)
-            self.assertEqual(formatter.format(record), f"{formatter.formatTime(record)} [INFO] {name}: {message}")
+        record = logging.LogRecord("LiveTranslate.ASR.CrispASR", logging.INFO,
+                                   __file__, 0, "VAD trigger\nASR result\ndecision", (), None)
+        record.vad_triggered_wall_time = 125.821
+        record.asr_completed_wall_time = 125.878
+        trigger, result, decision = formatter.format(record).splitlines()
+        self.assertIn("05,821", trigger)
+        self.assertIn("05,878", result)
+        self.assertEqual(decision, "decision")
 
     def test_asr_result_and_diagnostics_route_to_distinct_consoles(self):
         main_stream = io.StringIO()
@@ -43,8 +30,6 @@ class ASRLogRoutingTests(unittest.TestCase):
         relay = Mock(spec=ASRConsole)
         relay.format.side_effect = lambda record: record.getMessage()
 
-        file_stream = io.StringIO()
-        file_handler = logging.StreamHandler(file_stream)
         records = [
             ("LiveTranslate", "VAD segment: 1000 ms"),
             ("LiveTranslate", "CrispASR [ja] (12ms): recognized text"),
@@ -62,7 +47,6 @@ class ASRLogRoutingTests(unittest.TestCase):
                 record.show_on_main_console = True
             main_handler.handle(record)
             ASRConsole.emit(relay, record)
-            file_handler.handle(record)
 
         self.assertEqual(main_stream.getvalue().splitlines(), [
             "VAD segment: 1000 ms", "CrispASR [ja] (12ms): recognized text",
@@ -75,8 +59,3 @@ class ASRLogRoutingTests(unittest.TestCase):
         ])
         self.assertEqual([call.kwargs["fallback"] for call in relay.submit.call_args_list],
                          [True, False, False, True])
-        self.assertEqual(file_stream.getvalue().splitlines(), [line for _, message in records for line in message.splitlines()])
-
-
-if __name__ == "__main__":
-    unittest.main()

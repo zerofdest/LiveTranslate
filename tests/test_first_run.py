@@ -4,6 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from livetranslate.paths import MODEL_DIR
 from livetranslate.config.first_run import Hardware, build_plan, detect_hardware, parse_cuda_version
 
 
@@ -37,31 +38,30 @@ def test_old_driver_is_detected_before_memory_query(monkeypatch):
     probe.assert_called_once_with()
 
 
-@pytest.mark.parametrize("version,choice,crisp,llama", [
-    ((13, 10), None, "cuda13.zip", "13.5"),
-    ((13, 5), None, "cuda13.zip", "13.5"),
-    ((13, 4), "13.5", "cuda13.zip", "13.5"),
-    ((13, 0), "12.4", "cuda13.zip", "12.4"),
-    ((12, 9), None, "cuda.zip", "12.4"),
-    ((12, 4), None, "cuda.zip", "12.4"),
+# Driver compatibility and memory thresholds are independent in build_plan.
+@pytest.mark.parametrize("version,choice,memory,crisp,llama,asr,plamo", [
+    ((13, 10), None, 8192, "cuda13", "cuda-13.5", "cohere-transcribe-2", "2b"),
+    ((13, 5), None, 8191, "cuda13", "cuda-13.5", "cohere-transcribe-2-nano", "2b"),
+    ((13, 4), "13.5", 4096, "cuda13", "cuda-13.5", "cohere-transcribe-2-nano", "2b"),
+    ((13, 0), "12.4", 4095, "cuda13", "cuda-12.4", "cohere-transcribe-2-nano", "0.8b"),
+    ((12, 9), None, 8192, "cuda", "cuda-12.4", "cohere-transcribe-2", "2b"),
+    ((12, 4), None, 4095, "cuda", "cuda-12.4", "cohere-transcribe-2-nano", "0.8b"),
+    (None, None, 2049, "vulkan", "vulkan", "cohere-transcribe-2-nano", "0.8b"),
+    (None, None, 8192, "vulkan", "vulkan", "cohere-transcribe-2", "2b"),
 ])
-@pytest.mark.parametrize("memory,asr,plamo", [
-    (8192, "cohere-transcribe-2", "2b"),
-    (8191, "cohere-transcribe-2-nano", "2b"),
-    (4096, "cohere-transcribe-2-nano", "2b"),
-    (4095, "cohere-transcribe-2-nano", "0.8b"),
-])
-def test_plan_matrix(version, choice, crisp, llama, memory, asr, plamo):
-    plan = build_plan(Hardware(version, memory), choice)
+def test_plan_matrix(version, choice, memory, crisp, llama, asr, plamo):
+    hardware = Hardware(version, memory)
+    assert hardware.needs_cuda_choice == (choice is not None)
+    plan = build_plan(hardware, choice)
     filenames = [item.asset.filename for item in plan.targets]
-    assert filenames == [
-        f"crispasr-windows-x86_64-{crisp}",
-        f"llama-b13141-bin-win-cuda-{llama}-x64.zip",
-        f"{asr}-q8_0.gguf",
-        f"plamo-3-translate-{plamo}-Q4_K_M.gguf",
+    assert filenames[0] == f"crispasr-windows-x86_64-{crisp}.zip"
+    assert filenames[1].startswith("llama-") and filenames[1].endswith(f"-bin-win-{llama}-x64.zip")
+    assert filenames[2:] == [
+        f"{asr}-q8_0.gguf", f"plamo-3-translate-{plamo}-Q4_K_M.gguf",
         "ggml-silero-v6.3.0.bin", "euphon-vad-r-q8_0.gguf",
     ]
     assert all(item.asset.sha256 for item in plan.targets)
+    assert all(target.directory == MODEL_DIR for target in plan.targets[2:])
     patch = plan.settings_patch()
     assert patch["translation_backend"] == "llama_cpp_local"
     assert patch["crispasr_local"]["asr_model"] == asr
@@ -115,27 +115,7 @@ def test_successful_setup_reloads_then_normalizes(tmp_path, monkeypatch):
     normal.assert_called_once_with(saved)
 
 
-@pytest.mark.parametrize("memory,asr,plamo", [
-    (2049, "cohere-transcribe-2-nano", "0.8b"),
-    (4095, "cohere-transcribe-2-nano", "0.8b"),
-    (4096, "cohere-transcribe-2-nano", "2b"),
-    (8191, "cohere-transcribe-2-nano", "2b"),
-    (8192, "cohere-transcribe-2", "2b"),
-    (16384, "cohere-transcribe-2", "2b"),
-])
-def test_vulkan_plan_matrix(memory, asr, plamo):
-    plan = build_plan(Hardware(None, memory, "AMD Radeon"))
-    assert not Hardware(None, memory).needs_cuda_choice
-    assert [item.asset.filename for item in plan.targets] == [
-        "crispasr-windows-x86_64-vulkan.zip",
-        "llama-b13141-bin-win-vulkan-x64.zip",
-        f"{asr}-q8_0.gguf", f"plamo-3-translate-{plamo}-Q4_K_M.gguf",
-        "ggml-silero-v6.3.0.bin", "euphon-vad-r-q8_0.gguf",
-    ]
-    assert all(item.asset.sha256 for item in plan.targets)
-
-
-@pytest.mark.parametrize("memory", [0, 1024, 2048])
+@pytest.mark.parametrize("memory", [0, 2048])
 def test_vulkan_threshold(memory):
     with pytest.raises(ValueError):
         build_plan(Hardware(None, memory))

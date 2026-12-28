@@ -9,7 +9,6 @@ from livetranslate.asr.crispasr import ASRSettings
 from livetranslate.asr.local_settings import (
     ASR_DEFAULT, ASR_MODELS, CRISPASR_SETTINGS, VAD_DEFAULT, VAD_MODELS, asr_restart_key,
 )
-from livetranslate.config.first_run import Hardware, build_plan
 from livetranslate.config.normalize import startup_values
 from livetranslate.config.settings import _load_saved_settings, _save_settings
 from livetranslate.desktop import editor
@@ -82,16 +81,6 @@ class SharedModelPathTests(unittest.TestCase):
                 self.assertEqual(transfers, [(asset.filename, folder) for asset in (asr_asset, *vad_assets)])
                 self.assertTrue(editor.validate(settings, "vad")["vad"]["ready"])
                 self.assertTrue(all((old / asset.filename).exists() for asset in vad_assets))
-
-    def test_quick_setup_installs_all_asr_and_vad_models_in_shared_default(self):
-        plan = build_plan(Hardware((13, 5), 8192))
-        asr = plan.settings_patch()[CRISPASR_SETTINGS]
-        self.assertEqual(asr["model_path"], "")
-        self.assertNotIn("vad_model_path", asr)
-        filenames = {ASR_MODELS[plan.asr_model].filename, *(asset.filename for asset in VAD_MODELS[VAD_DEFAULT])}
-        targets = [target for target in plan.targets if target.asset.filename in filenames]
-        self.assertEqual(len(targets), 3)
-        self.assertTrue(all(target.directory == MODEL_DIR for target in targets))
 
 
 if __name__ == "__main__":
