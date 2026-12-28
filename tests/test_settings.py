@@ -241,3 +241,25 @@ def test_glossary_refresh_and_rollback(service, tmp_path, monkeypatch):
     assert svc.commit_changes({}, force_glossary=True)
     assert hymt_export.read_bytes() == b"a translates to c\n"
     assert json.loads(path.read_text(encoding="utf-8")) == second
+
+
+def test_hide_same_language_subtitles_default_persistence_and_live_update(service):
+    from livetranslate.config.normalize import startup_values
+
+    svc, path, writes = service
+    assert startup_values({})["hide_same_language_subtitles"] is True
+    assert startup_values({"hide_same_language_subtitles": "false"})["hide_same_language_subtitles"] is True
+    assert svc.snapshot()["hide_same_language_subtitles"] is True
+    runtime, model = Mock(), Mock()
+    svc.settings_changed.connect(runtime)
+    svc.model_changed.connect(model)
+    result = svc.commit_changes({"hide_same_language_subtitles": False})
+    assert result and not result.restart_required
+    assert json.loads(path.read_text())["hide_same_language_subtitles"] is False
+    assert runtime.call_args.args[0]["hide_same_language_subtitles"] is False
+    model.assert_not_called()
+    restored = SettingsService(deepcopy(STARTUP_CONFIG), store._load_saved_settings(path), path=path)
+    restored.initialize_effective()
+    assert restored.get("hide_same_language_subtitles") is False
+    assert not svc.commit_changes({"hide_same_language_subtitles": "false"})
+    writes.assert_called_once()

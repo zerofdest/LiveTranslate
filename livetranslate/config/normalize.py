@@ -47,6 +47,8 @@ def startup_values(saved):
             result.pop(key, None)
     result["ui_font_family"] = ui_font_family(result["ui_font_family"])
     result["timeout"] = _bounded(result["timeout"], USER_DEFAULTS["timeout"], 1, 60)
+    if type(result["hide_same_language_subtitles"]) is not bool:
+        result["hide_same_language_subtitles"] = USER_DEFAULTS["hide_same_language_subtitles"]
 
     raw_asr = result.get(CRISPASR_SETTINGS)
     asr = dict(raw_asr) if isinstance(raw_asr, dict) else {}

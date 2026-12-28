@@ -499,7 +499,7 @@ class Translator:
         kwargs.update(extra_body)
         return kwargs
 
-    def translate(self, text: str, source_language: str = "en", *, remember=True):
+    def translate(self, text: str, source_language: str | None = None, *, remember=True):
         """Return one complete translation for one ASR segment."""
         self._last_usage = (0, 0)
         self._last_plamo_warnings = ()
@@ -508,12 +508,14 @@ class Translator:
                 if not self._api_base:
                     raise RuntimeError("Start LiveTranslate through its launcher to use the local translation gateway")
                 response = request_live_translation(
-                    self._api_base, text, self._timeout, extra_slot=self._extra_target_slot)
+                    self._api_base, text, self._timeout, extra_slot=self._extra_target_slot,
+                    source_language=source_language)
                 result, prompt, completion = parse_chat_completion(response)
                 warnings = response.get("warnings", [])
                 if isinstance(warnings, list):
                     self._last_plamo_warnings = tuple(w for w in warnings if isinstance(w, str) and w)
             else:
+                source_language = "en" if source_language is None else source_language
                 system_prompt = self._build_system_prompt(source_language)
                 result, prompt, completion = self._translate_sync(system_prompt, text, source_language)
         except Exception as exc:

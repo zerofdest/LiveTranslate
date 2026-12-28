@@ -48,13 +48,24 @@ def normalize_language_code(value):
     return LANGUAGE_LOOKUP.get(value.strip().casefold())
 
 
+def normalize_source_language_code(value):
+    """Allow the script detector's Greek/Polish source codes without adding targets.
+
+    They are not advertised PLaMo target languages; translation quality is not
+    guaranteed. Keep all existing canonical aliases (including zh -> zh-hans).
+    """
+    if isinstance(value, str) and value in ("el", "pl"):
+        return value
+    return normalize_language_code(value)
+
+
 def build_pfml3_prompt(source, target_lang, *, source_lang=None, prompt="",
                        source_history="", glossary=()):
     """Build BOS, dataset, context, optional glossary, input, and output."""
     target_lang = normalize_language_code(target_lang)
     if target_lang is None:
         raise ValueError("Missing or unsupported target language")
-    source_lang = normalize_language_code(source_lang)
+    source_lang = normalize_source_language_code(source_lang)
 
     bits = [BOS, TAG, "dataset", MSG, "translation"]
     # The locally saved description precedes verified source history.

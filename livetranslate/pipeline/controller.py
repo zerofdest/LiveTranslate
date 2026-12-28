@@ -1,13 +1,12 @@
 """Audio, ASR and serial translation orchestration."""
 
-from livetranslate.config.defaults import DEFAULT_SOURCE_LANGUAGE, ASR_IGNORED_TEXTS
+from livetranslate.config.defaults import DEFAULT_SOURCE_LANGUAGE, ASR_IGNORED_TEXTS, USER_DEFAULTS
 
 import logging
 import os
 import queue
 import threading
 import time
-import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -15,6 +14,7 @@ from decimal import Decimal
 import numpy as np
 
 from livetranslate.asr.crispasr import ASRSettings, CrispASREngine, SAMPLE_RATE
+from livetranslate.asr.language_detection import detect_source_language, language_content
 from livetranslate.audio.capture import AudioCapture
 from livetranslate.config.languages import same_translation_language
 from livetranslate.translation.history import normalize_source
@@ -66,6 +66,7 @@ class LiveTranslateApp:
         self._accept_asr_results = False
         self._crispasr_audio_revision = None
         self._target_language = target_language_selection(config["translation"]["target_language"])
+        self._hide_same_language_subtitles = USER_DEFAULTS["hide_same_language_subtitles"]
         # The initial SettingsService publication selects the committed model
         # before start(); do not construct an unused default API client.
         self._translator = None
@@ -137,11 +138,14 @@ class LiveTranslateApp:
                 "asr_language", CRISPASR_SETTINGS)):
             self._configure_crispasr(settings)
         gui_step("Runtime ASR configured")
-        if changed("target_language"):
+        if changed("target_language") or changed("hide_same_language_subtitles"):
             with self._translation_lock:
-                self._target_language = settings["target_language"]
-                if self._translator:
-                    self._translator.set_target_language(self._target_language)
+                if changed("target_language"):
+                    self._target_language = settings["target_language"]
+                    if self._translator:
+                        self._translator.set_target_language(self._target_language)
+                if changed("hide_same_language_subtitles"):
+                    self._hide_same_language_subtitles = settings["hide_same_language_subtitles"]
         if changed("timeout") and self._translator:
             self._translator.set_timeout(settings["timeout"])
         gui_step("Runtime translator settings applied")
@@ -315,10 +319,8 @@ class LiveTranslateApp:
                                        self._total_completion_tokens, float(self._total_cost))
 
     @staticmethod
-    def _passthrough(text, source, target, extra_langs):
+    def _passthrough(text, source, extra_langs):
         values = {source: text}
-        if same_translation_language(source, target):
-            values[target] = values[""] = text
         for lang in extra_langs:
             if same_translation_language(source, lang):
                 values[lang] = text
@@ -344,40 +346,48 @@ class LiveTranslateApp:
         parts.extend(f"[error: {reason}]" for reason in warnings)
         return " ".join(parts)
 
-    def _publish_translation(self, msg_id, text, source_lang, translator, target_lang, remember):
+    def _publish_translation(self, msg_id, text, source_lang, translator, target_lang, remember,
+                             hide_same_language_subtitles):
         captions = self._subwin if self._subwin and self._subwin.isVisible() else None
+        # Match the effective per-ASR source, not the configured source. When
+        # the primary target matches, bypass the entire translation job, even
+        # when the caption layout requests translation into other languages.
+        if same_translation_language(source_lang, target_lang):
+            log.info("Same language (%s), no translation", source_lang)
+            if self._overlay:
+                self._overlay.update_translation(msg_id, "", 0)
+            self._publish_stats()
+            if not hide_same_language_subtitles and captions and captions.isVisible():
+                captions.update_text(text, {}, msg_id=msg_id, original_only=True)
+            return
+
         extra_langs = captions.get_target_languages() if captions else set()
-        values = self._passthrough(text, source_lang, target_lang, extra_langs)
+        values = self._passthrough(text, source_lang, extra_langs)
         plamo = getattr(translator, "uses_plamo_gateway", False) is True
         shared = getattr(translator, "uses_shared_source_history", False) is True
         source = normalize_source(text) if shared else text
         diagnostics = []
 
-        if "" in values:
-            log.info("Same language (%s), no translation", source_lang)
+        try:
+            self._wait_translation_ready()
+            started = time.perf_counter()
+            translated = self._translate_request(translator, source, source_lang, remember=remember)
+            elapsed = (time.perf_counter() - started) * 1000
+            self._translate_count += 1
+            log.info("Translate (%.0fms): %s", elapsed, translated)
+            warnings = translator.last_plamo_warnings if plamo else ()
+            diagnostics.extend(f"[error: {reason}]" for reason in warnings)
+        except Exception as exc:
+            error = self._translation_error(exc)
             if self._overlay:
-                self._overlay.update_translation(msg_id, "", 0)
+                self._overlay.update_translation(msg_id, error, 0)
+            values[target_lang] = values[""] = error
+            for lang in extra_langs:
+                values.setdefault(lang, error)
         else:
-            try:
-                self._wait_translation_ready()
-                started = time.perf_counter()
-                translated = self._translate_request(translator, source, source_lang, remember=remember)
-                elapsed = (time.perf_counter() - started) * 1000
-                self._translate_count += 1
-                log.info("Translate (%.0fms): %s", elapsed, translated)
-                warnings = translator.last_plamo_warnings if plamo else ()
-                diagnostics.extend(f"[error: {reason}]" for reason in warnings)
-            except Exception as exc:
-                error = self._translation_error(exc)
-                if self._overlay:
-                    self._overlay.update_translation(msg_id, error, 0)
-                values[target_lang] = values[""] = error
-                for lang in extra_langs:
-                    values.setdefault(lang, error)
-            else:
-                if self._overlay:
-                    self._overlay.update_translation(msg_id, translated, elapsed)
-                values[target_lang] = values[""] = self._caption_translation(translated, warnings)
+            if self._overlay:
+                self._overlay.update_translation(msg_id, translated, elapsed)
+            values[target_lang] = values[""] = self._caption_translation(translated, warnings)
 
         self._publish_stats()
         # Resolve every requested line before starting either caption timer.
@@ -416,10 +426,12 @@ class LiveTranslateApp:
             translator = self._translator
             self._active_translator = translator
             target_lang = self._target_language
+            hide_same_language_subtitles = self._hide_same_language_subtitles
         try:
             shared = getattr(translator, "uses_shared_source_history", False) is True
             self._publish_translation(msg_id, text, source_lang, translator, target_lang,
-                                      remember=shared or history_text is None)
+                                      remember=shared or history_text is None,
+                                      hide_same_language_subtitles=hide_same_language_subtitles)
             # Legacy API calls remember successful translations themselves.
             # Periodic previews use "", while endpoints supply the full result.
             source = text if shared and history_text is None else history_text
@@ -566,11 +578,15 @@ class LiveTranslateApp:
         # Ignore punctuation/whitespace only for matching; accepted text stays unchanged.
         if not original_text or not any(c.isalnum() for c in original_text):
             return
-        content = "".join(c for c in original_text
-                          if not c.isspace() and not unicodedata.category(c).startswith("P"))
+        content = language_content(original_text)
         # One non-punctuation character or repetitions of that same character.
         if content in ASR_IGNORED_TEXTS or len(set(content)) == 1:
             return
+
+        detected = detect_source_language(content)
+        if detected is not None and detected != source_lang:
+            log.info("ASR source language override: %s -> %s", source_lang, detected)
+            source_lang = detected
 
         self._asr_count += 1
         self._msg_id += 1

@@ -12,6 +12,12 @@
   const lines = [];
 
   function lineText(row, line) {
+    if (row.original_only) {
+      const enabled = config.lines.filter(item => item.enabled);
+      const selected = enabled.find(item => item.type === 'original')
+        || enabled.find(item => item.type === 'primary_translation') || enabled[0];
+      return line === selected ? row.text || '' : '';
+    }
     if (line.type === 'original') return row.text || '';
     if (line.type === 'primary_translation') {
       return [row.translations?.[''], row.diagnostics].filter(Boolean).join(' ');

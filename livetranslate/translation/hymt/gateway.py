@@ -41,11 +41,11 @@ class HymtService:
     def update_settings(self, settings: GatewaySettings):
         self._settings.update(settings)
 
-    def translate(self, text, *, include_history=False, extra_slot=None):
+    def translate(self, text, *, include_history=False, extra_slot=None, source_language=None):
         import httpx
 
         settings = self._settings.get()
-        source_lang = settings.source_lang
+        source_lang = settings.source_lang if source_language is None else source_language
         target_lang = request_target(settings, extra_slot)
         if not include_history and same_translation_language(source_lang, target_lang):
             return text, {"prompt_tokens": 0, "completion_tokens": 0}, [], source_lang, "stop"

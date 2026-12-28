@@ -21,7 +21,7 @@ from livetranslate.translation.hymt import prompt as hymt, gateway as hymt_gatew
 from livetranslate.translation.hymt.diagnostics import ConsoleRelay
 from livetranslate.translation import history
 from livetranslate.translation.plamo import client, gateway, prompt as plamo
-from livetranslate.translation.protocol import EXTRA_TARGET_HEADER
+from livetranslate.translation.protocol import EXTRA_TARGET_HEADER, SOURCE_LANGUAGE_HEADER
 
 
 def response(text, pt=12, ct=4):
@@ -275,10 +275,13 @@ def test_plamo_http_pfml_context_glossary_and_flusher(plamo_session, local_http)
     s.server.service.update_settings(replace(
         settings, source_lang="en", target_lang="fr", context_turns=1, revision=settings.revision + 2,
     ))
-    s.translator.translate("ぶいすぽ", "ja")
+    s.translator.translate("ぶいすぽ")  # Omitted source still uses committed settings.
     raw = s.backend.requests[-1][1]["prompt"]
     assert "second" in raw and "first" not in raw
     assert plamo.TAG + "input" + plamo.KEY + "lang" + plamo.VAL + "en" in raw
+    s.translator.translate("ぶいすぽ", "ja")
+    raw = s.backend.requests[-1][1]["prompt"]
+    assert plamo.TAG + "input" + plamo.KEY + "lang" + plamo.VAL + "ja" in raw
     assert plamo.TAG + "output" + plamo.KEY + "lang" + plamo.VAL + "fr" in raw
     assert s.history.snapshot() == original_history
 
@@ -530,13 +533,16 @@ def test_hymt_gateway_reads_shared_context_glossary_and_extra_targets(monkeypatc
             assert "Reference the following translations:" not in submitted
         assert store.snapshot() == ("fresh in memory", current)
 
-        # A committed source-language change feeds both main and extra requests.
+        # Explicit per-segment source wins for both primary and extra requests.
+        # Requests without the source override still use the committed language.
         config = config_for(local, 1, source_lang="zh")
         service.update_settings(config)
-        assert t.translate(current, "ja") == "Translated"
+        assert t.translate(current) == "Translated"
         assert "Translate 中文 into 繁體中文." in backend.requests[-1][1]["prompt"]
+        assert t.translate(current, "ja") == "Translated"
+        assert "Translate 日本語 into 繁體中文." in backend.requests[-1][1]["prompt"]
         t.with_target_language("pt").translate(current, "ja")
-        assert "Translate 中文 into Português." in backend.requests[-1][1]["prompt"]
+        assert "Translate 日本語 into Português." in backend.requests[-1][1]["prompt"]
         t.set_context_turns(0)
         service.update_settings(replace(config, revision=2, context_turns=0))
         t.record_source("disabled", 7)
@@ -747,3 +753,60 @@ def test_invalid_or_overlapping_usage_does_not_corrupt_translation(usage, expect
 def test_invalid_token_prices_are_rejected_before_construction(price):
     with pytest.raises(ValueError, match="prices"):
         tm.Translator("https://example.test/v1/", "", "model", output_price=price)
+
+
+@pytest.mark.parametrize("profile,service_type,server_factory", [
+    (PLAMO_PROFILE, gateway.PlamoService, gateway.make_server),
+    (HYMT_PROFILE, hymt_gateway.HymtService, hymt_gateway.make_hymt_server),
+])
+def test_managed_gateway_source_override_is_request_local(local_http, profile, service_type, server_factory):
+    config = GatewaySettings.from_settings({
+        "asr_language": "en", "target_language": "fr",
+        "subtitle_mode": {"lines": [{"type": "translation", "lang": "de", "enabled": True}]},
+        "translation_prompts": {HYMT_PROFILE: "Translate {source_lang} into {target_lang}."},
+    }, profile)
+    backend = ThreadingHTTPServer(("127.0.0.1", 0), FakeLlama)
+    backend.requests, backend.responses = [], []
+    service = service_type(backend.server_port, "model", settings=config)
+    with serving(backend), serving(server_factory(0, service)) as server:
+        url = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
+        t = tm.Translator(url, "", "model", prompt_profile=profile, target_language="fr")
+        for source, source_text, expected_code, expected_name in (
+            ("ja", "こんにちは", "ja", "日本語"),
+            ("zh", "今天天氣很好", "zh-hans", "中文"),
+            ("ko", "안녕하세요", "ko", "한국어"),
+            ("ar", "مرحبا", "ar", "العربية"),
+            ("el", "Γειά σου", "el", "Ελληνικά"),
+            ("vi", "Xin chào bạn", "vi", "Tiếng Việt"),
+            ("pl", "Dzień dobry", "pl", "Polski"),
+            ("en", "Hello", "en", "English"),
+            ("auto", "Unknown", None, None),
+        ):
+            for translator, target_code, target_name in (
+                (t, "fr", "Français"), (t.with_target_language("de"), "de", "Deutsch"),
+            ):
+                assert translator.translate(source_text, source) == "Translated"
+                prompt = backend.requests[-1][1]["prompt"]
+                if profile == PLAMO_PROFILE:
+                    input_head = plamo.TAG + "input"
+                    if expected_code:
+                        input_head += plamo.KEY + "lang" + plamo.VAL + expected_code
+                    assert input_head + plamo.MSG + source_text in prompt
+                    assert plamo.TAG + "output" + plamo.KEY + "lang" + plamo.VAL + target_code in prompt
+                else:
+                    instruction = f"Translate {expected_name} into {target_name}." if expected_name else f"Translate into {target_name}."
+                    assert instruction in prompt
+        assert service._settings.get().source_lang == "en"
+        fields = {"messages": [{"role": "user", "content": "hello"}]}
+        # Unknown code on a managed request is rejected, while external and
+        # Flusher callers cannot override their committed source with this header.
+        assert local_http.post(url, json=fields, headers={
+            "X-LiveTranslate-Client": "LiveTranslate", SOURCE_LANGUAGE_HEADER: "invalid",
+        }).status_code == 400
+        for headers in ({SOURCE_LANGUAGE_HEADER: "ja"},
+                        {SOURCE_LANGUAGE_HEADER: "ja", "X-LiveTranslate-Client": "LiveTranslate",
+                         "Authorization": "Bearer flusher"}):
+            assert local_http.post(url, json=fields, headers=headers).status_code == 200
+            prompt = backend.requests[-1][1]["prompt"]
+            assert (plamo.TAG + "input" + plamo.KEY + "lang" + plamo.VAL + "en" in prompt
+                    if profile == PLAMO_PROFILE else "Translate English into Français." in prompt)

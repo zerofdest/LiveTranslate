@@ -220,6 +220,9 @@ def run(url, browser, tmp):
     settings.locator('nav button').nth(1).click()
     settings.wait_for_timeout(160)
     shot(settings,'translation')
+    assert settings.locator('#hide-same-language-subtitles').is_checked()
+    settings.locator('#hide-same-language-subtitles').uncheck()
+    assert app.settings()['hide_same_language_subtitles'] is True  # draft only
     settings.evaluate("signal('editor-intent',{device:'mic_device'})")
     settings.wait_for_function("document.activeElement.id==='mic_device'")
     settings.locator('nav button').nth(3).click()
@@ -259,6 +262,8 @@ def run(url, browser, tmp):
     assert not settings.evaluate("calls.some(x=>x.p?.method==='commit')")
     dialog.locator('button[type=button]').click()
     backend.select_option('llama_cpp_local')
+    assert settings.locator('#hide-same-language-subtitles').is_checked()  # previous draft was cancelled
+    settings.locator('#hide-same-language-subtitles').uncheck()
 
     source = Path(tmp) / 'terms.txt'
     source.write_text('invalid', encoding='utf-8')
@@ -281,6 +286,7 @@ def run(url, browser, tmp):
         settings.wait_for_selector('.editor', state='detached')
     assert app.settings()['llama_cpp_local']['glossary_path'] == ''
     saved = app.settings()
+    assert saved['hide_same_language_subtitles'] is False
     assert saved['ui_font_family'] == 'Arial'
     assert saved['style']['original_font_family'] == 'Consolas'
     assert saved['style']['translation_font_family'] == 'Yu Gothic UI'

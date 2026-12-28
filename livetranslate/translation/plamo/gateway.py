@@ -1,7 +1,7 @@
 """OpenAI-compatible local translation gateway and PLaMo service."""
 
 from livetranslate.config.defaults import LOCAL_HOST
-from livetranslate.config.languages import same_translation_language
+from livetranslate.config.languages import SOURCE_LANGUAGES, same_translation_language
 
 from livetranslate.config.snapshot import GatewaySettings, GatewaySettingsSlot
 
@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from livetranslate.paths import GLOSSARY_INDEX_FILE
 from livetranslate.translation.plamo.prompt import (
-    normalize_language_code, build_pfml3_prompt, sanitize, STOP_STRINGS, TAG, MSG,
+    normalize_source_language_code, build_pfml3_prompt, sanitize, STOP_STRINGS, TAG, MSG,
 )
 from livetranslate.translation.glossary import EMPTY_INDEX, get_glossary_index
 from livetranslate.translation.history import SourceHistoryStore
@@ -24,7 +24,8 @@ from livetranslate.translation.plamo.client import RETRY_FORMAT, RETRY_HEADER, _
 from livetranslate.translation.hymt.diagnostics import write_console
 from livetranslate.translation.protocol import (
     CHAT_COMPLETIONS_PATH, EXTRA_TARGET_HEADER, FLUSHER_API_KEY,
-    LIVE_TRANSLATE_CLIENT, LIVE_TRANSLATE_HEADER, MODELS_PATH, PLAMO_EMPTY_AFTER_RETRY, usage_counts,
+    LIVE_TRANSLATE_CLIENT, LIVE_TRANSLATE_HEADER, MODELS_PATH, PLAMO_EMPTY_AFTER_RETRY,
+    SOURCE_LANGUAGE_HEADER, usage_counts,
 )
 
 
@@ -213,6 +214,14 @@ class Handler(BaseHTTPRequestHandler):
         live_request = not flusher and self.headers.get(LIVE_TRANSLATE_HEADER) == LIVE_TRANSLATE_CLIENT
         extra_slot = self.headers.get(EXTRA_TARGET_HEADER) if live_request else None
         options = {}
+        # Source is per ASR segment, never a write to the committed settings.
+        # External OpenAI/Flusher requests retain the gateway's configured source.
+        source_language = self.headers.get(SOURCE_LANGUAGE_HEADER) if live_request else None
+        if source_language is not None:
+            if source_language not in dict(SOURCE_LANGUAGES):
+                self.send_api_error(400, "Invalid LiveTranslate source language")
+                return
+            options["source_language"] = source_language
         if (live_request and self.headers.get(RETRY_HEADER) == RETRY_FORMAT
                 and fields.get("stream") is not True and isinstance(self.server.service, PlamoService)):
             options["on_retry"] = self._retry_started
@@ -303,12 +312,14 @@ class PlamoService:
             return EMPTY_INDEX
         return get_glossary_index(self.glossary_output, settings.glossary_revision)
 
-    def translate(self, text, *, include_history=False, extra_slot=None, on_retry=None):
+    def translate(self, text, *, include_history=False, extra_slot=None, on_retry=None,
+                  source_language=None):
         # Capture once: retries and prompt construction use one committed revision.
         settings = self._settings.get()
-        source_lang = normalize_language_code(settings.source_lang)
+        effective_source = settings.source_lang if source_language is None else source_language
+        source_lang = normalize_source_language_code(effective_source)
         target_lang = request_target(settings, extra_slot)
-        if not include_history and same_translation_language(settings.source_lang, target_lang):
+        if not include_history and same_translation_language(effective_source, target_lang):
             return text, {"prompt_tokens": 0, "completion_tokens": 0}, [], source_lang, "stop"
         glossary = self._prepared_glossary(settings).match(sanitize(text))
         history = self.history_store.get_context(settings.context_turns) if include_history else ""

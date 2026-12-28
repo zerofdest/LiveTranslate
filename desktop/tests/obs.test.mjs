@@ -77,3 +77,24 @@ test('OBS updates held and queued captions without appending duplicates', () => 
   view.send([])
   assert.deepEqual(view.lines(), [])
 })
+
+
+test('OBS shows an original-only row once in source-first or translation-only layouts', () => {
+  const row = {seq:1, revision:1, text:'こんにちは',translations:{},original_only:true}
+  const both = overlay({lines:[
+    {type:'primary_translation',enabled:true},
+    {type:'original',enabled:true},
+    {type:'translation',lang:'en',enabled:true},
+  ]})
+  both.send([row])
+  assert.deepEqual(both.lines(), ['こんにちは'])
+  const primary = overlay({lines:[
+    {type:'original',enabled:false},
+    {type:'primary_translation',enabled:true},
+  ]})
+  primary.send([row])
+  assert.deepEqual(primary.lines(), ['こんにちは'])
+  const extra = overlay({lines:[{type:'translation',lang:'en',enabled:true}]})
+  extra.send([row])
+  assert.deepEqual(extra.lines(), ['こんにちは'])
+})

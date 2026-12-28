@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 
 from livetranslate.translation.protocol import (
     CHAT_COMPLETIONS_PATH, EXTRA_TARGET_HEADER, LIVE_TRANSLATE_CLIENT,
-    LIVE_TRANSLATE_HEADER, text_user_message,
+    LIVE_TRANSLATE_HEADER, SOURCE_LANGUAGE_HEADER, text_user_message,
 )
 
 
@@ -78,12 +78,14 @@ def _request(host, port, path, body, content_type, timeout, *, headers=None):
         connection.close()
 
 
-def request_live_translation(url, text, timeout, *, extra_slot=None):
+def request_live_translation(url, text, timeout, *, extra_slot=None, source_language=None):
     parts = urlsplit(url)
     if parts.scheme != "http" or not parts.hostname:
         raise ValueError("Local translation requires a local HTTP translation endpoint")
     body = json.dumps({"messages": [text_user_message(text)]}, ensure_ascii=False).encode("utf-8")
     headers = {LIVE_TRANSLATE_HEADER: LIVE_TRANSLATE_CLIENT, RETRY_HEADER: RETRY_FORMAT}
+    if source_language is not None:
+        headers[SOURCE_LANGUAGE_HEADER] = source_language
     if extra_slot is not None:
         headers[EXTRA_TARGET_HEADER] = extra_slot
     return _request(parts.hostname, parts.port or 80, parts.path or CHAT_COMPLETIONS_PATH,

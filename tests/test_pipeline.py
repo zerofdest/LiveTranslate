@@ -33,6 +33,7 @@ def pipeline(monkeypatch):
     app._subwin.isVisible.return_value = True
     app._subwin.get_target_languages.return_value = {"en", "zh-TW", "ko"}
     app._target_language = "zh-TW"
+    app._hide_same_language_subtitles = True
     for key in ("_asr_count", "_translate_count", "_total_prompt_tokens", "_total_completion_tokens",
                 "_msg_id"):
         setattr(app, key, 0)
@@ -100,25 +101,23 @@ def test_fifo_includes_extra_languages_same_language_and_errors(pipeline):
         worker.join(5)
     assert not worker.is_alive()
     expected = [("first", lang) for lang in ("zh-TW", "en", "ko")]
-    expected += [("same", lang) for lang in ("en", "ko")]
     expected += [("error", "zh-TW")]
     expected += [(f"next{i}", lang) for i in range(25) for lang in ("zh-TW", "en", "ko")]
     assert calls == expected
     assert completed == list(range(1, 29))
     rows = app._subwin.update_text.call_args_list
-    assert [row.kwargs["msg_id"] for row in rows] == completed
+    assert [row.kwargs["msg_id"] for row in rows] == [1, *range(3, 29)]
     assert all(not row.kwargs.get("update") for row in rows)
     assert rows[0].args[1] == {"ja": "first", "zh-TW": "first final", "": "first final",
                                 "en": "first en", "ko": "first ko"}
-    assert rows[1].args[1] == {"zh-TW": "same", "": "same", "en": "same en", "ko": "same ko"}
-    assert rows[2].args[1] == {"ja": "error", **dict.fromkeys(("", "zh-TW", "en", "ko"),
+    assert rows[1].args[1] == {"ja": "error", **dict.fromkeys(("", "zh-TW", "en", "ko"),
                                                             "[error: test failure]")}
     assert app._overlay.update_translation.call_count == 28
     assert history == ["first"] + [f"next{i}" for i in range(25)]
     assert app._translate_count == 26
-    # Includes 54 extra requests, two of which came from a primary bypass.
-    assert app._total_prompt_tokens == 26 * 2 + 54
-    assert app._total_completion_tokens == 26 * 3 + 54 * 4
+    # The hidden same-language result does not generate any extra requests.
+    assert app._total_prompt_tokens == 26 * 2 + 52
+    assert app._total_completion_tokens == 26 * 3 + 52 * 4
 
 
 
@@ -142,14 +141,18 @@ def test_asr_filler_filter_precedes_history_translation_and_subtitles(pipeline):
     assert app._overlay.add_message.call_count == len(accepted)
 
 
-@pytest.mark.parametrize("source,target,extras", [
-    ("ja", "ja", {"ja"}),
-    ("zh", "zh-hans", {"zh-hant"}),
-    ("zh", "zh-hant", {"zh-hans"}),
+@pytest.mark.parametrize("source,target,extras,hide", [
+    ("ja", "ja", {"ja", "en"}, True),
+    ("ja", "ja", {"ja", "en"}, False),
+    ("zh", "zh-hans", {"zh-hant", "en"}, True),
+    ("zh", "zh-hans", {"zh-hant", "en"}, False),
+    ("zh", "zh-hant", {"zh-hans", "en"}, True),
+    ("zh", "zh-hant", {"zh-hans", "en"}, False),
 ])
-def test_passthrough_publishes_subtitles_without_model_readiness(pipeline, source, target, extras):
+def test_passthrough_publishes_subtitles_without_model_readiness(pipeline, source, target, extras, hide):
     app = pipeline
     app._target_language = target
+    app._hide_same_language_subtitles = hide
     app._subwin.get_target_languages.return_value = extras
     app._translator = Mock(uses_plamo_gateway=True, uses_shared_source_history=True)
     app.translation_readiness = Mock()
@@ -161,8 +164,11 @@ def test_passthrough_publishes_subtitles_without_model_readiness(pipeline, sourc
     app._translator.translate.assert_not_called()
     app._translator.with_target_language.assert_not_called()
     app._overlay.update_translation.assert_called_once_with(1, "", 0)
-    app._subwin.update_text.assert_called_once_with(
-        "Original text", dict.fromkeys({"", source, target, *extras}, "Original text"), msg_id=1)
+    if hide:
+        app._subwin.update_text.assert_not_called()
+    else:
+        app._subwin.update_text.assert_called_once_with(
+            "Original text", {}, msg_id=1, original_only=True)
     app._translator.record_source.assert_called_once_with("Original text", 1)
 
 
@@ -429,12 +435,13 @@ def test_cost_uses_request_prices_including_errors_extras_and_inflight_switch(pi
         app._translate_segment(1, "第一句", "ja")
         assert app._total_cost == Decimal("0.0000074")
         assert app._overlay.update_stats.call_args.args[1:] == (1, 20, 6, .0000074)
-        app._translate_segment(2, "English", "en")  # Bypass primary, still request DE and FR.
-        assert app._total_cost == Decimal("0.000036215")
-        app._translate_segment(3, "第三句", "ja")  # Invalid choices, valid usage.
+        app._translate_segment(2, "English", "en")  # Bypass primary and every extra target.
+        assert app._total_cost == Decimal("0.0000074")
+        assert models == ["a", "a", "a"]
+        app._translate_segment(3, "第三句", "ja")  # Primary succeeds; an extra has invalid choices but valid usage.
         assert models == ["a", "a", "a", "b", "b", "b"]
         assert app._total_cost == Decimal("0.000039420")
-        assert app._overlay.update_stats.call_args.args[1:] == (1, 30, 10, .00003942)
+        assert app._overlay.update_stats.call_args.args[1:] == (2, 30, 10, .00003942)
     finally:
         app._translator.close()
 
@@ -486,3 +493,103 @@ def test_readiness_error_is_also_a_caption(pipeline):
     assert event.kwargs["msg_id"] == 1 and not event.kwargs.get("update")
     assert event.args[1][""] == "[error: Local translation model did not become ready]"
     app._translator.record_source.assert_called_once_with("unavailable", 1)
+
+
+@pytest.mark.parametrize("text,configured,expected", [
+    ("「今日は、いい天気ですね！」", "en", "ja"),
+    ("ｶﾀｶﾅ と漢字。", "fr", "ja"),
+    ("繁體中文。", "ja", "zh"),
+    ("안녕하세요!", "auto", "ko"),
+    ("مرحبا، بالعالم!", "en", "ar"),
+    ("Γειά σου!", "en", "el"),
+    ("Xin chào bạn!", "en", "vi"),
+    ("Dzień dobry!", "en", "pl"),
+    ("bạn Łódź", "en", "en"),  # Both marker-based rules match.
+    ("日本語 English", "fr", "fr"),
+    ("今日は2026年", "en", "en"),  # ASCII digits are not ignored.
+    ("今日は☀", "en", "en"),  # Symbols are not ignored.
+    ("Hello world", "auto", "auto"),
+    ("漢字のみ", "en", "ja"),
+    ("漢字漢字", "auto", "zh"),
+])
+def test_asr_source_override_reaches_primary_and_extra(pipeline, text, configured, expected):
+    app = pipeline
+    app._target_language = "de"
+    app._subwin.get_target_languages.return_value = {"fr"} if expected != "fr" else {"ko"}
+    translator = app._translator = stub_translator()
+    translator.translate.return_value = "primary"
+    translator.with_target_language.return_value.translate.return_value = "extra"
+    app._on_crispasr_result(1, text, 30, configured, 1000, "", False)
+    drain_results(app)
+    assert app._overlay.add_message.call_args.args[2:4] == (text, expected)
+    translator.translate.assert_called_once_with(text, expected, remember=False)
+    translator.with_target_language.return_value.translate.assert_called_once_with(text, expected)
+    assert app._subwin.update_text.call_args.args[1][expected] == text
+
+
+@pytest.mark.parametrize("configured,text,target,extras", [
+    ("en", "今日は晴れ。", "ja", {"ja"}),
+    ("en", "今天天氣晴朗。", "zh-hant", {"zh-hans"}),
+    ("zh", "Good morning", "zh-hans", {"zh-hant"}),
+])
+def test_asr_source_override_respects_same_language_bypass(pipeline, configured, text, target, extras):
+    app = pipeline
+    app._target_language = target
+    app._subwin.get_target_languages.return_value = extras
+    app._translator = stub_translator()
+    app.translation_readiness = Mock()
+    app._on_crispasr_result(1, text, 30, configured, 1000)
+    drain_results(app)
+    app.translation_readiness.wait.assert_not_called()
+    app._translator.translate.assert_not_called()
+    app._translator.with_target_language.assert_not_called()
+    app._subwin.update_text.assert_not_called()
+
+
+def test_detected_source_reverses_configured_same_language_bypass(pipeline):
+    app = pipeline
+    app._target_language = "en"
+    app._subwin.get_target_languages.return_value = {"ja"}
+    translator = app._translator = stub_translator()
+    translator.translate.return_value = "It is sunny today."
+    app._on_crispasr_result(1, "今日は晴れ。", 30, "en", 1000)
+    drain_results(app)
+    translator.translate.assert_called_once_with("今日は晴れ。", "ja")
+    translator.with_target_language.assert_not_called()
+    assert app._subwin.update_text.call_args.args[1] == {
+        "ja": "今日は晴れ。", "en": "It is sunny today.", "": "It is sunny today.",
+    }
+
+
+def test_same_language_switch_applies_without_restart(pipeline):
+    from livetranslate.desktop.runtime import _Display
+    from livetranslate.config.normalize import startup_values
+
+    app = pipeline
+    events = []
+    display = _Display(lambda event, data: events.append((event, data)))
+    display.configure(startup_values({"subtitle_mode": {
+        "enabled": False, "obs_enabled": True, "lines": [
+            {"type": "original", "enabled": True},
+            {"type": "translation", "lang": "en", "enabled": True},
+        ],
+    }}))
+    app._overlay = app._subwin = display
+    app._target_language = "ja"
+    app._translator = stub_translator(uses_shared_source_history=True)
+    app._runtime_settings = {"hide_same_language_subtitles": True}
+    app._configure_crispasr = Mock()
+    app._process_segment_text("今日は晴れ。", "en")
+    app._translate_segment(*app._translation_queue.get_nowait())
+    assert [e for e, _ in events if e == "subtitle"] == []
+    app._on_settings_changed({"hide_same_language_subtitles": False})
+    app._configure_crispasr.assert_not_called()
+    app._process_segment_text("明日は雨です。", "en")
+    app._translate_segment(*app._translation_queue.get_nowait())
+    assert [data for event, data in events if event == "subtitle"] == [
+        {"text": "明日は雨です。", "translations": {}, "id": 2, "update": False, "original_only": True}
+    ]
+    assert [data["language"] for event, data in events if event == "message"] == ["ja", "ja"]
+    app._translator.translate.assert_not_called()
+    app._translator.with_target_language.assert_not_called()
+    assert app._translator.record_source.call_count == 2

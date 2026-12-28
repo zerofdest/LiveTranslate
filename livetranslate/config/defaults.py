@@ -57,6 +57,7 @@ USER_DEFAULTS = {
     "mic_device": None,  # disabled
     "translation_backend": "llama_cpp_local",
     "timeout": API_TIMEOUT,
+    "hide_same_language_subtitles": True,
 }
 API_MODEL_DEFAULTS = {
     "name": "",

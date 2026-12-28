@@ -184,11 +184,9 @@ def test_real_fifo_and_preload_publish_structured_events(desktop, monkeypatch):
     assert captions == [
         {"id": 1, "update": False, "text": "おはようございます",
          "translations": {"ja": "おはようございます", "en": "Good morning", "": "Good morning", "zh-hant": "早安"}},
-        {"id": 2, "update": False, "text": "Morning",
-         "translations": {"en": "Morning", "": "Morning", "zh-hant": "早安"}},
     ]
     stats = [msg for event, msg in events if event == "stats"][-1]
-    assert stats == {"asr": 2, "translated": 1, "prompt": 17, "completion": 8, "cost": 0.0}
+    assert stats == {"asr": 2, "translated": 1, "prompt": 14, "completion": 7, "cost": 0.0}
     engine.shutdown.assert_called_once()
     translator.close.assert_called_once()
     json.dumps(events, allow_nan=False)

@@ -83,6 +83,10 @@ async function browseGlossary() {
           </button>
         </div>
       </div>
+      <label class="check wide" :title="t('hide_same_language_subtitles_hint')">
+        <input id="hide-same-language-subtitles" type="checkbox" v-model="draft.hide_same_language_subtitles">
+        {{ t('hide_same_language_subtitles') }}
+      </label>
     </div>
   </section>
   <ApiModels v-if="!useLocal"/>
@@ -122,13 +126,14 @@ async function browseGlossary() {
       </details>
     </div>
     <div v-if="gateway" class="gateway">
-      <div>
-        <button class="ghost" @click="openPath(meta.flusherUrl)">YoutubeLiveChatFlusher <ExternalLink :size="13"/></button>
-        <span class="muted">POST · {{ t('label_api_key') }} {{ meta.flusherKey }}</span>
-      </div>
+      <div class="muted">{{ t('local_openai_gateway_hint') }}</div>
       <div class="path-row">
         <input aria-label="Chat Completions URL" readonly :value="gateway" @click="$event.target.select()">
         <button @click="copyURL"><ClipboardCopy :size="15"/>{{ t(copied ? 'local_link_copied' : 'local_copy_link') }}</button>
+      </div>
+      <div>
+        <button class="ghost" @click="openPath(meta.flusherUrl)">YoutubeLiveChatFlusher <ExternalLink :size="13"/></button>
+        <span class="muted">POST · {{ t('label_api_key') }} {{ meta.flusherKey }}</span>
       </div>
     </div>
   </section>

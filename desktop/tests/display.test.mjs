@@ -42,3 +42,19 @@ test('opacity is clamped and invalid colors are ignored',()=>{
   assert.equal(rgba('#001234',6),'#00123406')
   assert.equal(rgba('bad',5),'transparent')
 })
+
+
+test('same-language original-only rows appear once, including translation-only layouts',()=>{
+  const row={text:'こんにちは', translations:{}, original_only:true}
+  const original={type:'original',enabled:true}
+  const primary={type:'primary_translation',enabled:true}
+  const extra={type:'translation',lang:'en',enabled:true}
+  const lines=[extra, primary, original]
+  assert.deepEqual(lines.map(line=>lineText(row,line,lines)),['','','こんにちは'])
+  original.enabled=false
+  assert.deepEqual(lines.map(line=>lineText(row,line,lines)),['','こんにちは',''])
+  primary.enabled=false
+  assert.deepEqual(lines.map(line=>lineText(row,line,lines)),['こんにちは','',''])
+  extra.enabled=false
+  assert.deepEqual(lines.map(line=>lineText(row,line,lines)),['','',''])
+})

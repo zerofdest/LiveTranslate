@@ -8,7 +8,7 @@ import { fitCaption, movedCaption, restore } from './geometry.js'
 const config=shallowRef(null), root=ref(), images=shallowRef({})
 const rows=ref([]), hidden=ref(false)
 const lines=computed(()=>config.value?.lines.filter(x=>x.enabled)||[])
-const content=computed(()=>lines.value.map(line=>rows.value.map(r=>lineText(r,line)).filter(Boolean).join(' | ')))
+const content=computed(()=>lines.value.map(line=>rows.value.map(r=>lineText(r,line,lines.value)).filter(Boolean).join(' | ')))
 let pending, queued, hideTimer, insertedAt, initial, rev=0, cleared=0, layoutReady=false
 let imageGeneration=0, anchor, drag
 function clear() {

@@ -12,7 +12,13 @@ export function updateRow(rows, event, data, limit=50) {
   return true
 }
 
-export function lineText(r, line) {
+export function lineText(r, line, lines) {
+  if (r.original_only) {
+    const enabled = lines?.filter(item => item.enabled) || [line]
+    const selected = enabled.find(item => item.type === 'original')
+      || enabled.find(item => item.type === 'primary_translation') || enabled[0]
+    return line === selected ? r.text || '' : ''
+  }
   if (line.type === 'original') return r.text || ''
   if (line.type === 'primary_translation') return [r.translations?.[''],r.diagnostics].filter(Boolean).join(' ')
   return line.lang ? r.translations?.[line.lang] || '' : ''
@@ -20,7 +26,7 @@ export function lineText(r, line) {
 
 export function holdTime(row, cfg) {
   if (!row) return 0
-  const lengths = cfg.lines.filter(x=>x.enabled && x.type!=='original').map(x=>Array.from(lineText(row,x)).length)
+  const lengths = cfg.lines.filter(x=>x.enabled && x.type!=='original').map(x=>Array.from(lineText(row,x,cfg.lines)).length)
   const count = Math.max(0,...lengths)
   if (count < cfg.translation_length_threshold_1) return cfg.min_display_ms_short
   if (count < cfg.translation_length_threshold_2) return cfg.min_display_ms_medium

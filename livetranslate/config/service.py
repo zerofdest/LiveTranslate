@@ -23,7 +23,7 @@ log = logging.getLogger("LiveTranslate.Settings")
 
 _RUNTIME_KEYS = {
     "asr_language", CRISPASR_SETTINGS, "audio_device", "mic_device", "timeout",
-    "target_language",
+    "target_language", "hide_same_language_subtitles",
 }
 
 
@@ -158,6 +158,7 @@ class SettingsService:
         if "ui_lang" in proposed and proposed["ui_lang"] not in dict(UI_LANGUAGES):
             raise ValueError("Invalid UI language")
         proposed["translation_prompts"] = translation_prompts(proposed)
+        proposed.setdefault("hide_same_language_subtitles", USER_DEFAULTS["hide_same_language_subtitles"])
 
     def _validate(self, proposed, previous, changes):
         if self._config is None:
@@ -173,6 +174,8 @@ class SettingsService:
             # Reuse the inference configuration validator; no model is loaded.
             from livetranslate.asr.crispasr import ASRSettings
             ASRSettings.from_settings(proposed.get(CRISPASR_SETTINGS) or {}, proposed.get("asr_language"))
+        if type(proposed.get("hide_same_language_subtitles")) is not bool:
+            raise ValueError("Invalid hide_same_language_subtitles")
         for key in ("overlay_w", "overlay_h", "panel_h"):
             if key in proposed and (type(proposed[key]) is not int or proposed[key] <= 0):
                 raise ValueError(f"Invalid {key}")

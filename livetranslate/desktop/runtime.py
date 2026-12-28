@@ -87,9 +87,12 @@ class _Display:
     def get_target_languages(self):
         return self._subtitle[1]
 
-    def update_text(self, text, translations, *, msg_id=None, update=False, diagnostics=""):
+    def update_text(self, text, translations, *, msg_id=None, update=False, diagnostics="",
+                    original_only=False):
         # Later languages must not mutate a snapshot still being serialized.
         row = {"text": text, "translations": dict(translations)}
+        if original_only:
+            row["original_only"] = True
         if msg_id is not None:
             row.update(id=msg_id, update=update)
         if diagnostics:
