@@ -56,9 +56,9 @@ echo [INFO] Parallel jobs: !jobs!
 
 git remote get-url upstream >nul 2>&1
 if not errorlevel 1 (
-    git pull --no-rebase upstream main && git push origin main
+    git pull --no-rebase upstream main && git submodule update --init --recursive && git push origin main
 ) else (
-    git pull --ff-only origin main
+    git pull --ff-only origin main && git submodule update --init --recursive
 )
 if errorlevel 1 (
     echo [ERROR] Git update failed.
@@ -119,7 +119,7 @@ call "!vcvars!" -vcvars_ver=!vc_version!
 if errorlevel 1 goto :failed
 
 :: Configure the selected build template.
-set "build_dir=..uild-!profile!"
+set "build_dir=..\build-!profile!"
 echo [INFO] Configuring !profile! in !build_dir!...
 
 if /i "!profile!"=="rtx50" (
