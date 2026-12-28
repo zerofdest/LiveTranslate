@@ -84,57 +84,16 @@ CrispASR在发布新模型支持或者较重大bug修复之后不会立刻发新
 官方编译教学见：
 https://github.com/CrispStrobe/CrispASR/blob/main/docs/install.md#windows-convenience-scripts
 
-检查编译依赖：
-```
-cmd
-set "vswhere=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
-set "vs_path="
-for /f "usebackq delims=" %i in (`"%vswhere%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.*.x86.x64 -property installationPath`) do set "vs_path=%i"
-set "vcvars=%vs_path%\VC\Auxiliary\Build\vcvars64.bat"
-call "%vcvars%"
-where cl
-where link
-where dumpbin
-where nvcc
-where cmake
-where ninja
+我做了两个更完善的编译bat：
+[check-environment.bat](docs\check-environment.bat)、[build-crispasr.bat](docs\build-crispasr.bat)
 
-cl /Bv
-nvcc --version
-cmake --version
-ninja --version
-
-echo %VCToolsVersion%
-echo %WindowsSDKVersion%
-echo %CUDA_PATH%
-
-```
-cuda编译示例命令，只安装了 Visual Studio 2022时（path需自行替换）：
-```
-cd /d F:\_repositories\CrispASR
-git pull --ff-only
-build-windows.bat -DGGML_CUDA=ON -DBUILD_SHARED_LIBS=ON
-
-```
-
-如果你像我一样是Visual Studio 2026 BuildTools + MSVC 14.44 + rtx50（这种情况下似乎至少需要CUDA ToolKit 13.2；path需自行替换）
-```
-cmd
-cd /d F:\_repositories\CrispASR
-git pull --ff-only
-call "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat" -vcvars_ver=14.44
-cmake --fresh -S . -B "..\build-cuda132-rtx50" -G Ninja ^
-  -DCMAKE_BUILD_TYPE=Release ^
-  -DBUILD_SHARED_LIBS=ON ^
-  -DGGML_CUDA=ON ^
-  -DCMAKE_CUDA_COMPILER="%CUDA_PATH%\bin\nvcc.exe" ^
-  -DCMAKE_CUDA_HOST_COMPILER="%VCToolsInstallDir%bin\HostX64\x64\cl.exe" ^
-  -DCUDAToolkit_ROOT="%CUDA_PATH%" ^
-  -DCMAKE_CUDA_FLAGS="--use-local-env -Xcompiler=/utf-8" ^
-  -DCMAKE_CUDA_ARCHITECTURES="120a-real;120-virtual"
-cmake --build "..\build-cuda132-rtx50" --target crispasr-cli crispasr-lib -j 16
-
-```
+- git clone 的 [CrispASR](https://github.com/CrispStrobe/CrispASR) 或者你的fork 到任意一个地方，将两个bat放在CrispASR文件夹同目录
+- 运行check-environment.bat解决环境问题
+- 运行build-crispasr.bat
+  - rtx50: `build-crispasr.bat rtx50 -j 16`
+  - 通用cuda: `build-crispasr.bat cuda -j 16`
+  - vulkan: `build-crispasr.bat vulkan -j 16`
+  - `-j `为平行编译数，cpu顶不住就调低
 ## OBS 与 YouTubeLiveChatFlusher
 
 - **OBS。** 在**设定 → 字幕**启用 OBS 字幕并套用设定。在 OBS 新增**浏览器来源**，贴上 LiveTranslate 显示的本机网址（默认 `http://127.0.0.1:8765/`），来源尺寸可先设成 **1920 × 300**。把字幕来源放在视频来源上方。隐藏桌面字幕窗口时，OBS 字幕仍可独立运作。

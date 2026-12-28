@@ -85,57 +85,17 @@ CrispASR在發佈新模型支持或者較重大bug修復之後不會立刻發新
 官方編譯教學見：
 https://github.com/CrispStrobe/CrispASR/blob/main/docs/install.md#windows-convenience-scripts
 
-檢查編譯依賴：
-```
-cmd
-set "vswhere=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
-set "vs_path="
-for /f "usebackq delims=" %i in (`"%vswhere%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.*.x86.x64 -property installationPath`) do set "vs_path=%i"
-set "vcvars=%vs_path%\VC\Auxiliary\Build\vcvars64.bat"
-call "%vcvars%"
-where cl
-where link
-where dumpbin
-where nvcc
-where cmake
-where ninja
+我做了兩個更完善的編譯bat：
+[check-environment.bat](docs\check-environment.bat)、[build-crispasr.bat](docs\build-crispasr.bat)
 
-cl /Bv
-nvcc --version
-cmake --version
-ninja --version
+- git clone 的 [CrispASR](https://github.com/CrispStrobe/CrispASR) 或者你的fork 到任意一個地方，將兩個bat放在CrispASR文件夾同目錄
+- 運行check-environment.bat解決環境問題
+- 運行build-crispasr.bat
+  - rtx50: `build-crispasr.bat rtx50 -j 16`
+  - 通用cuda: `build-crispasr.bat cuda -j 16`
+  - vulkan: `build-crispasr.bat vulkan -j 16`
+  - `-j `爲平行編譯數，cpu頂不住就調低
 
-echo %VCToolsVersion%
-echo %WindowsSDKVersion%
-echo %CUDA_PATH%
-
-```
-cuda編譯示例命令，只安裝了 Visual Studio 2022時（path需自行替換）：
-```
-cd /d F:\_repositories\CrispASR
-git pull --ff-only
-build-windows.bat -DGGML_CUDA=ON -DBUILD_SHARED_LIBS=ON
-
-```
-
-如果你像我一樣是Visual Studio 2026 BuildTools + MSVC 14.44 + rtx50（這種情況下似乎至少需要CUDA ToolKit 13.2；path需自行替換）
-```
-cmd
-cd /d F:\_repositories\CrispASR
-git pull --ff-only
-call "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat" -vcvars_ver=14.44
-cmake --fresh -S . -B "..\build-cuda132-rtx50" -G Ninja ^
-  -DCMAKE_BUILD_TYPE=Release ^
-  -DBUILD_SHARED_LIBS=ON ^
-  -DGGML_CUDA=ON ^
-  -DCMAKE_CUDA_COMPILER="%CUDA_PATH%\bin\nvcc.exe" ^
-  -DCMAKE_CUDA_HOST_COMPILER="%VCToolsInstallDir%bin\HostX64\x64\cl.exe" ^
-  -DCUDAToolkit_ROOT="%CUDA_PATH%" ^
-  -DCMAKE_CUDA_FLAGS="--use-local-env -Xcompiler=/utf-8" ^
-  -DCMAKE_CUDA_ARCHITECTURES="120a-real;120-virtual"
-cmake --build "..\build-cuda132-rtx50" --target crispasr-cli crispasr-lib -j 16
-
-```
 ## OBS 與 YouTubeLiveChatFlusher
 
 - **OBS。** 在**設定 → 字幕**啟用 OBS 字幕並套用設定。在 OBS 新增**瀏覽器來源**，貼上 LiveTranslate 顯示的本機網址（預設 `http://127.0.0.1:8765/`），來源尺寸可先設成 **1920 × 300**。把字幕來源放在影片來源上方。隱藏桌面字幕視窗時，OBS 字幕仍可獨立運作。

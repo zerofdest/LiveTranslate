@@ -87,59 +87,16 @@ CrispASRでは、新しいモデルへの対応や比較的大きなバグ修正
 公式ビルド手順：
 https://github.com/CrispStrobe/CrispASR/blob/main/docs/install.md#windows-convenience-scripts
 
-ビルドに必要な依存関係の確認：
+CrispASRのビルド用に、より完成度の高い2つのバッチスクリプトを作成しました：
+[check-environment.bat](docs/check-environment.bat)、[build-crispasr.bat](docs/build-crispasr.bat)。
 
-```cmd
-set "vswhere=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
-set "vs_path="
-for /f "usebackq delims=" %i in (`"%vswhere%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.*.x86.x64 -property installationPath`) do set "vs_path=%i"
-set "vcvars=%vs_path%\VC\Auxiliary\Build\vcvars64.bat"
-call "%vcvars%"
-where cl
-where link
-where dumpbin
-where nvcc
-where cmake
-where ninja
-
-cl /Bv
-nvcc --version
-cmake --version
-ninja --version
-
-echo %VCToolsVersion%
-echo %WindowsSDKVersion%
-echo %CUDA_PATH%
-
-```
-
-Visual Studio 2022のみがインストールされている環境でのCUDAビルドコマンド例（パスは各自の環境に合わせて変更してください）：
-
-```cmd
-cd /d F:\_repositories\CrispASR
-git pull --ff-only
-build-windows.bat -DGGML_CUDA=ON -DBUILD_SHARED_LIBS=ON
-
-```
-
-筆者と同様に、Visual Studio 2026 Build Tools + MSVC 14.44 + RTX 50シリーズGPUを使用している場合（この構成では少なくともCUDA Toolkit 13.2が必要と思われます。パスは各自の環境に合わせて変更してください）：
-
-```cmd
-cd /d F:\_repositories\CrispASR
-git pull --ff-only
-call "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat" -vcvars_ver=14.44
-cmake --fresh -S . -B "..\build-cuda132-rtx50" -G Ninja ^
-  -DCMAKE_BUILD_TYPE=Release ^
-  -DBUILD_SHARED_LIBS=ON ^
-  -DGGML_CUDA=ON ^
-  -DCMAKE_CUDA_COMPILER="%CUDA_PATH%\bin\nvcc.exe" ^
-  -DCMAKE_CUDA_HOST_COMPILER="%VCToolsInstallDir%bin\HostX64\x64\cl.exe" ^
-  -DCUDAToolkit_ROOT="%CUDA_PATH%" ^
-  -DCMAKE_CUDA_FLAGS="--use-local-env -Xcompiler=/utf-8" ^
-  -DCMAKE_CUDA_ARCHITECTURES="120a-real;120-virtual"
-cmake --build "..\build-cuda132-rtx50" --target crispasr-cli crispasr-lib -j 16
-
-```
+- [CrispASR](https://github.com/CrispStrobe/CrispASR) または自身のフォークを任意の場所にクローンし、2つのバッチスクリプトをCrispASRフォルダと同じ階層（フォルダの外側）に配置してください。
+- `check-environment.bat` を実行し、ビルド環境の問題を解消してください。
+- ビルドターゲットに応じて `build-crispasr.bat` を実行してください。
+  - RTX 50シリーズ向け：`build-crispasr.bat rtx50 -j 16`
+  - 汎用CUDA向け：`build-crispasr.bat cuda -j 16`
+  - Vulkan向け：`build-crispasr.bat vulkan -j 16`
+  - `-j` はビルド時の並列ジョブ数を指定するオプションです。CPUへの負荷が高すぎる場合は、この値を小さくしてください。
 ## OBS と YouTubeLiveChatFlusher
 
 - **OBS。** **設定 → 字幕** で OBS 字幕を有効にし、設定を適用します。OBS で **ブラウザソース** を追加し、LiveTranslate に表示されたローカル URL（デフォルトは `http://127.0.0.1:8765/`）を貼り付けます。ソースのサイズは、まず **1920 × 300** に設定します。字幕ソースを映像ソースの上に配置してください。デスクトップの字幕ウィンドウを非表示にしても、OBS 字幕は独立して動作します。

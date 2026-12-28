@@ -342,6 +342,12 @@ class PlamoService:
             display_pfml = pfml.replace(TAG, "\n" + TAG).replace(
                 context_header, context_header + "\n"
             )
+            input_start = display_pfml.find(f"{TAG}input")
+            if input_start != -1:
+                msg_pos = display_pfml.find(MSG, input_start)
+                if msg_pos != -1:
+                    msg_end = msg_pos + len(MSG)
+                    display_pfml = display_pfml[:msg_end] + "\n" + display_pfml[msg_end:]
             self._console(
                 f"{attempt_label} BEGIN PFML3\n{display_pfml}\n{attempt_label} END PFML3"
             )

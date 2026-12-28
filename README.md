@@ -88,59 +88,16 @@ CrispASR does not immediately publish a new release after adding support for new
 Official build instructions:
 https://github.com/CrispStrobe/CrispASR/blob/main/docs/install.md#windows-convenience-scripts
 
-Check build dependencies:
+I've created two improved batch scripts for building CrispASR:
+[check-environment.bat](docs/check-environment.bat) and [build-crispasr.bat](docs/build-crispasr.bat).
 
-```cmd
-set "vswhere=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
-set "vs_path="
-for /f "usebackq delims=" %i in (`"%vswhere%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.*.x86.x64 -property installationPath`) do set "vs_path=%i"
-set "vcvars=%vs_path%\VC\Auxiliary\Build\vcvars64.bat"
-call "%vcvars%"
-where cl
-where link
-where dumpbin
-where nvcc
-where cmake
-where ninja
-
-cl /Bv
-nvcc --version
-cmake --version
-ninja --version
-
-echo %VCToolsVersion%
-echo %WindowsSDKVersion%
-echo %CUDA_PATH%
-
-```
-
-Example CUDA build commands when only Visual Studio 2022 is installed (adjust the paths accordingly):
-
-```cmd
-cd /d F:\_repositories\CrispASR
-git pull --ff-only
-build-windows.bat -DGGML_CUDA=ON -DBUILD_SHARED_LIBS=ON
-
-```
-
-If, like me, you are using Visual Studio 2026 Build Tools + MSVC 14.44 + an RTX 50-series GPU (this configuration appears to require at least CUDA Toolkit 13.2; adjust the paths accordingly):
-
-```cmd
-cd /d F:\_repositories\CrispASR
-git pull --ff-only
-call "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat" -vcvars_ver=14.44
-cmake --fresh -S . -B "..\build-cuda132-rtx50" -G Ninja ^
-  -DCMAKE_BUILD_TYPE=Release ^
-  -DBUILD_SHARED_LIBS=ON ^
-  -DGGML_CUDA=ON ^
-  -DCMAKE_CUDA_COMPILER="%CUDA_PATH%\bin\nvcc.exe" ^
-  -DCMAKE_CUDA_HOST_COMPILER="%VCToolsInstallDir%bin\HostX64\x64\cl.exe" ^
-  -DCUDAToolkit_ROOT="%CUDA_PATH%" ^
-  -DCMAKE_CUDA_FLAGS="--use-local-env -Xcompiler=/utf-8" ^
-  -DCMAKE_CUDA_ARCHITECTURES="120a-real;120-virtual"
-cmake --build "..\build-cuda132-rtx50" --target crispasr-cli crispasr-lib -j 16
-
-```
+- Clone [CrispASR](https://github.com/CrispStrobe/CrispASR) or your fork to any location, and place both batch scripts alongside the CrispASR directory (not inside it).
+- Run `check-environment.bat` to resolve any build environment issues.
+- Run `build-crispasr.bat` with the appropriate build target:
+  - RTX 50 series: `build-crispasr.bat rtx50 -j 16`
+  - General CUDA: `build-crispasr.bat cuda -j 16`
+  - Vulkan: `build-crispasr.bat vulkan -j 16`
+  - `-j` specifies the number of parallel build jobs. Reduce this value if your CPU cannot handle the workload.
 ## OBS and YouTubeLiveChatFlusher
 
 - **OBS.** Enable OBS captions under **Settings → Captions** and apply the settings. Add a **Browser Source** in OBS and paste the local URL shown by LiveTranslate (default `http://127.0.0.1:8765/`). Start with a source size of **1920 × 300** and place the caption source above the video source. OBS captions keep running when the desktop caption window is hidden.
