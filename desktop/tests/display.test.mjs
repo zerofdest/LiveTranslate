@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { holdTime, lineText, rgba, updateRow } from '../src/display.js'
+import { updateRow } from '../src/display.js'
+import { holdTime, lineText, rgba } from '../../livetranslate/resources/obs/caption.mjs'
 
 test('delayed results never attach to another row',()=>{
   const rows=[]

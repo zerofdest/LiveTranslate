@@ -1,8 +1,7 @@
-"""Subtitle line roles and translation selection."""
+"""Subtitle line roles used to request additional translations."""
 
 from livetranslate.config.defaults import SUBTITLE_LINE_DEFAULTS
 
-PRIMARY_TRANSLATION = "primary_translation"
 EXTRA_TRANSLATION = "translation"
 
 
@@ -16,14 +15,3 @@ def extra_target_languages(lines):
         and line.get("lang")
     }
 
-
-def subtitle_translation(line, translations):
-    """Select the requested translation without substituting another language."""
-    if not isinstance(translations, dict):
-        return ""
-    if line.get("type") == PRIMARY_TRANSLATION:
-        return translations.get("") or ""
-    if line.get("type") == EXTRA_TRANSLATION:
-        lang = line.get("lang")
-        return (translations.get(lang) or "") if lang else ""
-    return ""

@@ -180,7 +180,7 @@ def test_real_fifo_and_preload_publish_structured_events(desktop, monkeypatch):
     assert [msg["text"] for event, msg in events if event == "translation"] == ["Good morning", ""]
     captions = [msg for event, msg in events if event == "subtitle"]
     assert captions == [
-        {"id": 1, "update": False, "text": "おはようございます",
+        {"id": 1, "text": "おはようございます",
          "translations": {"ja": "おはようございます", "en": "Good morning", "": "Good morning", "zh-hant": "早安"}},
     ]
     stats = [msg for event, msg in events if event == "stats"][-1]

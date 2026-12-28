@@ -17,6 +17,7 @@ HOST = "127.0.0.1"
 ASSETS = {
     "/": ("overlay.html", "text/html; charset=utf-8"),
     "/overlay.js": ("overlay.js", "text/javascript; charset=utf-8"),
+    "/caption.mjs": ("caption.mjs", "text/javascript; charset=utf-8"),
 }
 HOLD_FIELDS = ("min_display_ms_short", "min_display_ms_medium", "min_display_ms_long")
 STYLE_FIELDS = (
@@ -64,6 +65,7 @@ class OBSOutput:
         self._rows = deque(maxlen=MAX_SENTENCES)
         self._revision = 0
         self._sequence = 0
+        self._generation = 0
         self._requested_port = None
         self._server = None
 
@@ -116,27 +118,16 @@ class OBSOutput:
             if self._server is None:
                 return
             snapshot = {**data, "revision": self._revision + 1}
-            if data.get("update"):
-                # Replace the immutable snapshot in place. An old translation
-                # cannot append a new sentence or resurrect a cleared caption.
-                for index in range(len(self._rows) - 1, -1, -1):
-                    _, row = self._rows[index]
-                    if row.get("id") == data["id"]:
-                        snapshot["seq"] = row["seq"]
-                        self._rows[index] = (time.monotonic(), snapshot)
-                        break
-                else:
-                    return
-            else:
-                self._sequence += 1
-                snapshot["seq"] = self._sequence
-                self._rows.append((time.monotonic(), snapshot))
+            self._sequence += 1
+            snapshot["seq"] = self._sequence
+            self._rows.append((time.monotonic(), snapshot))
             self._changed()
 
     def clear(self):
         with self._ready:
             if self._rows:
                 self._rows.clear()
+                self._generation += 1
                 self._changed()
 
     def close(self):
@@ -147,6 +138,7 @@ class OBSOutput:
                 server, self._server = self._server, None
                 self._requested_port = None
                 self._rows.clear()
+                self._generation += 1
                 self._config, self._backgrounds = {}, {}
                 self._changed()
             if server is not None:
@@ -165,18 +157,13 @@ class OBSOutput:
             if self._revision == revision:
                 return revision, None, False
             limit = self._config["sentences"]
-            retained = list(self._rows)
-            rows = retained[-limit:]
+            rows = list(self._rows)[-limit:]
             state = {
                 "config": self._config,
+                "generation": self._generation,
                 "rows": [row for _, row in rows],
                 "age": time.monotonic() - rows[-1][0] if rows else 0,
             }
-            # A minimum display time can keep a previous row on screen while
-            # newer ASR results arrive. Only patch rows the client already saw.
-            if revision >= 0 and len(retained) > limit and any(self._config[key] for key in HOLD_FIELDS):
-                state["updates"] = [row for _, row in retained[:-limit]
-                                    if row.get("update") and row["revision"] > revision]
             return self._revision, state, False
 
     def image_path(self, server, url):

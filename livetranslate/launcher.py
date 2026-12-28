@@ -20,7 +20,7 @@ from livetranslate.config.settings import SettingsReadError, _load_saved_setting
 from livetranslate.config.ipc import SettingsChannel, request, PORT_ENV, TOKEN_ENV
 from livetranslate.startup import ENTRY_NS, ORIGIN_ENV, StartupTrace
 
-from livetranslate.launch_entry import LAUNCHED_ENV, RESTART_EXIT_CODE, _python_module_command, restart_after_exit, main
+from livetranslate.launch_entry import LAUNCHED_ENV, RESTART_EXIT_CODE, _python_module_command, main
 
 _IMPORTS_COMPLETED_NS = time.perf_counter_ns()
 

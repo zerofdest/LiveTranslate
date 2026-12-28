@@ -1,7 +1,7 @@
 """Subtitle layout defaults."""
 
 from livetranslate.config.defaults import (
-    DEFAULT_SUBTITLE_WIN_SETTINGS, PERIODIC_ASR_KEY, PERIODIC_ASR_DEFAULT,
+    PERIODIC_ASR_KEY, PERIODIC_ASR_DEFAULT,
 )
 from livetranslate.asr.local_settings import CRISPASR_SETTINGS
 

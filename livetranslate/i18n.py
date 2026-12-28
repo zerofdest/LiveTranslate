@@ -9,6 +9,15 @@ from livetranslate.assets import CRISPASR_TAG, CRISPASR_FEATURE_VERSION, LLAMA_T
 import locale
 import yaml
 
+# Retain the language catalog/selection API for existing importers.
+__all__ = [
+    "DEFAULT_TARGET_LANGUAGE", "DEFAULT_SOURCE_LANGUAGE", "DEFAULT_UI_LANGUAGE",
+    "SOURCE_LANGUAGES", "TARGET_LANGUAGES", "PLAMO_TARGET_CODES", "PLAMO_TARGET_LANGUAGES",
+    "source_language_selection", "source_languages_for_model",
+    "target_language_selection", "target_languages_for_model",
+    "UI_LANGUAGES", "set_lang", "get_lang", "t",
+]
+
 _strings: dict = {}
 _lang = DEFAULT_UI_LANGUAGE
 from livetranslate.paths import LOCALE_DIR as _dir

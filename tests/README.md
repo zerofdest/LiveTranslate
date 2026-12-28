@@ -22,6 +22,11 @@ boundary and assert observable results such as PCM ranges, request payloads,
 subtitle order or saved state. Share setup and avoid crossing independent options.
 
 For renderer changes, run `npm ci`, `npm run build` and `npm test` in `desktop/`.
+`caption.test.mjs` replays the same complete-caption events with desktop IDs and OBS
+sequences; `obs.test.mjs` exercises the SSE renderer with that same timeline.
+The Python OBS tests verify the shared module is served and clear generations survive
+a coalesced stream. Avoid emitting incremental caption updates: the backend
+publishes only a completed row after the requested translations have finished.
 From the root on Windows, run `cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml`.
 For browser integration, install Playwright with pip, run `python -m playwright install chromium`
 or set `CHROMIUM_PATH`, then run `python desktop/tests/smoke.py`.

@@ -2,7 +2,12 @@
 
 from livetranslate.config.defaults import PROMPT_PRESETS, OPENAI_PROFILE, PLAMO_PROFILE, HYMT_PROFILE, HYMT_PROMPT, PROMPT_DEFAULTS
 
-from livetranslate.i18n import SOURCE_LANGUAGES, TARGET_LANGUAGES
+from livetranslate.config.languages import SOURCE_LANGUAGES, TARGET_LANGUAGES
+
+__all__ = [
+    "PROMPT_PRESETS", "OPENAI_PROFILE", "PLAMO_PROFILE", "HYMT_PROFILE",
+    "HYMT_PROMPT", "PROMPT_DEFAULTS", "format_translation_prompt", "translation_prompts",
+]
 
 
 def format_translation_prompt(template, source_lang, target_lang):

@@ -6,7 +6,7 @@ This module is independent of UI, native runtimes and filesystem I/O.
 """
 
 
-from livetranslate.assets import ASR_DEFAULT, HAAS_ASR_MODEL, PLAMO_MODEL, VAD_DEFAULT
+from livetranslate.assets import ASR_DEFAULT, HAAS_ASR_MODEL, PLAMO_MODEL, VAD_DEFAULT as VAD_DEFAULT
 
 DEFAULT_TARGET_LANGUAGE = "en"
 DEFAULT_SOURCE_LANGUAGE = "auto"

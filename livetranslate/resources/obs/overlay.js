@@ -1,45 +1,11 @@
+import { captionLines, createCaptionTimeline, rgba } from './caption.mjs';
+
 (() => {
   const caption = document.getElementById('caption');
   let config = {};
-  let available = [];
-  let shown = [];
-  let arrival = 0;
-  let shownAt = 0;
-  let queued = false;
-  let holdTimer;
-  let hideTimer;
+  let generation;
   let hideMotion;
   const lines = [];
-
-  function lineText(row, line) {
-    if (row.original_only) {
-      const enabled = config.lines.filter(item => item.enabled);
-      const selected = enabled.find(item => item.type === 'original')
-        || enabled.find(item => item.type === 'primary_translation') || enabled[0];
-      return line === selected ? row.text || '' : '';
-    }
-    if (line.type === 'original') return row.text || '';
-    if (line.type === 'primary_translation') {
-      return [row.translations?.[''], row.diagnostics].filter(Boolean).join(' ');
-    }
-    if (line.type === 'translation' && line.lang) return row.translations?.[line.lang] || '';
-    return '';
-  }
-
-  function holdTime(row) {
-    const lengths = config.lines.filter(line => line.enabled && line.type !== 'original')
-      .map(line => Array.from(lineText(row, line)).length);
-    const count = Math.max(0, ...lengths);
-    if (count < config.translation_length_threshold_1) return config.min_display_ms_short;
-    if (count < config.translation_length_threshold_2) return config.min_display_ms_medium;
-    return config.min_display_ms_long;
-  }
-
-  function rgba(color, opacity) {
-    if (!/^#[0-9a-f]{6}$/i.test(color)) return 'transparent';
-    const alpha = Math.max(0, Math.min(255, Math.round(opacity)));
-    return color + alpha.toString(16).padStart(2, '0');
-  }
 
   function background(path) {
     return /^\/background\/[A-Za-z0-9_-]+$/.test(path) ? `url("${path}")` : 'none';
@@ -117,15 +83,11 @@
     }, () => {});
   }
 
-  function render() {
-    clearTimeout(hideTimer);
-    const content = config.lines.filter(line => line.enabled)
-      .map(line => ({ line, text: shown.map(row => lineText(row, line)).filter(Boolean).join(' | ') }))
-      .filter(item => item.text);
-    const remaining = config.auto_hide_timeout * 1000 - (performance.now() - shownAt);
-    const visible = content.length && (!config.auto_hide_timeout || remaining > 0);
-    if (!visible) hide();
+  function render(rows, hidden) {
+    const content = config.lines ? captionLines(rows, config).filter(item => item.text) : [];
+    if (!content.length) hide();
 
+    if (!config.lines) return;
     Object.assign(caption.style, {
       gap: `${config.line_spacing}px`,
       borderRadius: `${config.border_radius}px`,
@@ -143,71 +105,27 @@
       }
       renderLine(lines[index], line, text);
     });
-    if (!visible) return;
-    show();
-    if (config.auto_hide_timeout > 0) hideTimer = setTimeout(() => hide(true), Math.ceil(remaining));
+    if (!content.length) return;
+    if (hidden) hide(true);
+    else show();
   }
+
+  const timeline = createCaptionTimeline(render, {key: 'seq'});
 
   function clear() {
-    clearTimeout(holdTimer);
-    clearTimeout(hideTimer);
-    available = [];
-    shown = [];
-    arrival = 0;
-    shownAt = 0;
-    queued = false;
-    hide();
-    while (lines.length) removeLine(lines.pop());
-  }
-
-  function refresh() {
-    clearTimeout(holdTimer);
-    const newest = available.at(-1);
-    const previous = shown.at(-1);
-    const limit = Math.max(1, config.sentences);
-    const holdEnabled = [config.min_display_ms_short, config.min_display_ms_medium, config.min_display_ms_long]
-      .some(time => time > 0);
-    shown = shown.slice(-limit);
-
-    if (!previous) {
-      shown = available.slice(-limit);
-      shownAt = arrival;
-    } else if (previous.seq !== newest.seq) {
-      const now = performance.now();
-      const wait = holdTime(previous) - (now - shownAt);
-      if (wait > 0) {
-        queued = true;
-        holdTimer = setTimeout(refresh, Math.ceil(wait));
-      } else {
-        // Keep displayed history and take only the newest caption from each wait.
-        shown = holdEnabled ? [...shown, newest].slice(-limit) : available.slice(-limit);
-        shownAt = queued ? now : arrival;
-        queued = false;
-      }
-    } else if (!holdEnabled) {
-      shown = available.slice(-limit);
-    }
-    render();
+    timeline.clear();
+    generation = undefined;
   }
 
   function receive(event) {
-    const { config: next, rows, updates = [], age } = JSON.parse(event.data);
+    const {config: next, rows, age, generation: nextGeneration} = JSON.parse(event.data);
     config = next;
-    if (!config.enabled || !rows.length) {
-      clear();
-      return;
+    if (generation !== nextGeneration) {
+      timeline.clear();
+      generation = nextGeneration;
     }
-    const newest = rows.at(-1);
-    if (available.at(-1)?.revision !== newest.revision) {
-      arrival = performance.now() - Math.max(0, age) * 1000;
-      // Allow a late translation of the current caption to be read, without
-      // restarting the timer for an older row or a style/position change.
-      if (shown.at(-1)?.seq === newest.seq) shownAt = arrival;
-    }
-    const incoming = new Map([...rows, ...updates].map(row => [row.seq, row]));
-    shown = shown.map(row => incoming.get(row.seq) || row);
-    available = rows;
-    refresh();
+    if (!rows.length) timeline.clear();
+    timeline.configure(config, rows, age);
   }
 
   function connect() {

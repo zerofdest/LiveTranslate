@@ -1,7 +1,7 @@
 """Hy-MT3 raw prompt assembly and local matched glossary."""
 
 from livetranslate.translation.glossary import HYMT_SEPARATOR
-from livetranslate.translation.hymt.tokens import BOS, USER, ASSISTANT, EOS, CONTROL_TOKENS, sanitize
+from livetranslate.translation.hymt.tokens import BOS, USER, ASSISTANT, EOS as EOS, sanitize
 
 
 def build_prompt(source_text, prompt, *, background_text="", glossary_index=None):

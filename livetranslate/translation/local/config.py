@@ -10,7 +10,7 @@ from livetranslate.config.defaults import LOCAL_HOST, HY_MT_OPTIONS, PLAMO_OPTIO
 from livetranslate.config.languages import TARGET_LANGUAGES
 
 
-from livetranslate.assets import MODEL_ASSETS, PLAMO_MODEL, PLAMO_MODELS, HYMT_18B_MODELS, HYMT_7B_MODELS
+from livetranslate.assets import MODEL_ASSETS, PLAMO_MODELS, HYMT_18B_MODELS, HYMT_7B_MODELS
 from livetranslate.translation.protocol import CHAT_COMPLETIONS_PATH
 
 

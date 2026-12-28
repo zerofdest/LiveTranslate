@@ -107,7 +107,7 @@ def test_fifo_includes_extra_languages_same_language_and_errors(pipeline):
     assert completed == list(range(1, 29))
     rows = app._subwin.update_text.call_args_list
     assert [row.kwargs["msg_id"] for row in rows] == [1, *range(3, 29)]
-    assert all(not row.kwargs.get("update") for row in rows)
+    assert all(set(row.kwargs) == {"msg_id"} for row in rows)
     assert rows[0].args[1] == {"ja": "first", "zh-TW": "first final", "": "first final",
                                 "en": "first en", "ko": "first ko"}
     assert rows[1].args[1] == {"ja": "error", **dict.fromkeys(("", "zh-TW", "en", "ko"),
@@ -350,17 +350,38 @@ def test_plamo_fallback_is_an_error_only_for_the_affected_language(pipeline):
     }, msg_id=1)
 
 
-def test_model_switch_keeps_active_client_until_extra_languages_finish(pipeline):
+def bind_api_models(app, tmp_path, models, target=None):
     from copy import deepcopy
-    from livetranslate.config.defaults import STARTUP_CONFIG
+    from livetranslate.config.defaults import STARTUP_CONFIG, OPENAI_PROFILE
+    from livetranslate.config.service import SettingsService
 
-    app = pipeline
     app._config = deepcopy(STARTUP_CONFIG)
-    app._settings_service = None
+    app._runtime_settings = {}
+    app._configure_crispasr = Mock()
+    saved = {"translation_backend": OPENAI_PROFILE, "models": models}
+    if target is not None:
+        saved["target_language"] = target
+    service = SettingsService(app._config, saved, path=tmp_path / "settings.json",
+                              glossary_path=tmp_path / "glossary_index.json")
+    service.initialize_effective()
+    app.bind_settings(service)
+    service.publish_initial()
+    return service
+
+
+def test_model_switch_keeps_active_client_until_extra_languages_finish(pipeline, tmp_path, monkeypatch):
+    app = pipeline
     old = stub_translator()
     old.translate.return_value = "primary"
     old.with_target_language.return_value.translate.return_value = "extra"
-    app._translator = old
+    base = {"api_base": "http://localhost/v1", "api_key": "none"}
+    models = [{**base, "name": "Old", "model": "old"}, {**base, "name": "New", "model": "new"}]
+    real_factory = controller.Translator
+    monkeypatch.setattr(controller, "Translator", lambda **kwargs:
+                        old if kwargs["model"] == "old" else real_factory(**kwargs))
+    app._subwin.get_target_languages.return_value = {"en", "zh-hant", "ko"}
+    service = bind_api_models(app, tmp_path, models, target="zh-hant")
+    assert app._translator is old and app._target_language == "zh-hant"
     started, release = threading.Event(), threading.Event()
 
     def translate(*_):
@@ -380,8 +401,7 @@ def test_model_switch_keeps_active_client_until_extra_languages_finish(pipeline)
     worker.start()
     try:
         assert started.wait(2)
-        app._on_model_changed({"name": "New", "model": "new",
-                               "api_base": "http://localhost/v1", "api_key": "none"})
+        assert service.commit_changes({"active_model": 1})
         old.close.assert_not_called()
     finally:
         release.set()
@@ -395,17 +415,12 @@ def test_model_switch_keeps_active_client_until_extra_languages_finish(pipeline)
         app._translator.close()
 
 
-def test_cost_uses_request_prices_including_errors_extras_and_inflight_switch(pipeline, monkeypatch):
-    from copy import deepcopy
+def test_cost_uses_request_prices_including_errors_extras_and_inflight_switch(pipeline, monkeypatch, tmp_path):
     import json
     import httpx
-    from livetranslate.config.defaults import STARTUP_CONFIG
     from livetranslate.translation import translator as tm
 
     app = pipeline
-    app._config = deepcopy(STARTUP_CONFIG)
-    app._config["translation"]["target_language"] = "en"
-    app._settings_service = None
     app._subwin.get_target_languages.return_value = {"de", "fr", "en"}
     base = {"api_base": "https://example.test/v1/", "api_key": ""}
     models = []
@@ -415,8 +430,7 @@ def test_cost_uses_request_prices_including_errors_extras_and_inflight_switch(pi
         if len(models) == 1:
             # Switch inside the old model's first primary request. The rest of
             # this segment, including extras, must still use that first rate.
-            app._on_model_changed({**base, "name": "B", "model": "b",
-                                   "input_price": 3.2, "output_price": .005})
+            assert service.commit_changes({"active_model": 1})
         elif len(models) == 5:
             raise httpx.ReadTimeout("no usage")
         prompt, completion = {1: (10, 4), 2: (2, 0), 3: (8, 2), 4: (9, 3), 6: (1, 1)}[len(models)]
@@ -428,7 +442,10 @@ def test_cost_uses_request_prices_including_errors_extras_and_inflight_switch(pi
 
     monkeypatch.setattr(tm, "make_api_client", lambda url, *a, **kw: httpx.Client(
         base_url=url, transport=httpx.MockTransport(respond)))
-    app._on_model_changed({**base, "name": "A", "model": "a", "input_price": .01, "output_price": 1.2})
+    service = bind_api_models(app, tmp_path, [
+        {**base, "name": "A", "model": "a", "input_price": .01, "output_price": 1.2},
+        {**base, "name": "B", "model": "b", "input_price": 3.2, "output_price": .005},
+    ], target="en")
     try:
         app._translate_segment(1, "第一句", "ja")
         assert app._total_cost == Decimal("0.0000074")
@@ -586,7 +603,7 @@ def test_same_language_switch_applies_without_restart(pipeline):
     app._process_segment_text("明日は雨です。", "en")
     app._translate_segment(*app._translation_queue.get_nowait())
     assert [data for event, data in events if event == "subtitle"] == [
-        {"text": "明日は雨です。", "translations": {}, "id": 2, "update": False, "original_only": True}
+        {"text": "明日は雨です。", "translations": {}, "id": 2, "original_only": True}
     ]
     assert [data["language"] for event, data in events if event == "message"] == ["ja", "ja"]
     app._translator.translate.assert_not_called()

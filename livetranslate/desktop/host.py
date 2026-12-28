@@ -136,6 +136,7 @@ class Desktop:
         self._caption_lock = Lock()
         self._last_message_id = 0
         self._cleared_through = 0
+        self._last_caption_id = 0
         self.last_subtitle = None
         self.submitted = BoundedSemaphore(64)
 
@@ -162,11 +163,11 @@ class Desktop:
                     self.last_subtitle = None
                     self.obs.clear()
                 else:
-                    if "id" in data and data["id"] <= self._cleared_through:
-                        return
-                    last = self.last_subtitle
-                    if not data.get("update") or (last and last[1].get("id") == data["id"]):
-                        self.last_subtitle = (time.monotonic(), data)
+                    if "id" in data:
+                        if data["id"] <= max(self._cleared_through, self._last_caption_id):
+                            return
+                        self._last_caption_id = data["id"]
+                    self.last_subtitle = (time.monotonic(), data)
                     self.obs.publish(data)
                 self.out.put({"event": event, "data": data})
             return

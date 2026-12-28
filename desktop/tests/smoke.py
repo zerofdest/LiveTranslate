@@ -223,13 +223,9 @@ def run(url, browser, tmp):
     sub=open_view('subtitle',900,180)
     sub.wait_for_selector('main p')
     sub.wait_for_function("calls.some(x=>x.cmd==='plugin:window|set_size')")
-    sub.evaluate("backend('subtitle',{id:1,text:'原文',translations:{}})")
-    sub.get_by_text('原文',exact=True).wait_for()
-    sub.evaluate("backend('subtitle',{id:1,text:'原文',update:true,translations:{'':'[error: timeout]'}})")
+    sub.evaluate("backend('subtitle',{id:1,text:'原文',translations:{'':'[error: timeout]'}})")
     sub.get_by_text('[error: timeout]').wait_for()
-    sub.evaluate("backend('subtitle',{id:2,text:'テスト',translations:{}})")
-    sub.evaluate("backend('subtitle',{id:1,text:'古い',update:true,translations:{'':'old'}})")
-    sub.evaluate("backend('subtitle',{id:2,text:'テスト',update:true,translations:{'':'A live subtitle'}})")
+    sub.evaluate("backend('subtitle',{id:2,text:'テスト',translations:{'':'A live subtitle'}})")
     sub.get_by_text('A live subtitle').wait_for()
     assert sub.locator('p').all_text_contents() == ['テスト', 'A live subtitle']
     assert font(sub.locator('main p').first) == app.settings()['subtitle_mode']['lines'][0]['font_family']
@@ -240,7 +236,6 @@ def run(url, browser, tmp):
     sub.evaluate("s=>backend('settings',s)", app.settings())
     sub.wait_for_function("getComputedStyle(document.querySelector('main')).visibility==='hidden'")
     sub.evaluate("backend('clear',{})")
-    sub.evaluate("backend('subtitle',{id:2,text:'テスト',update:true,translations:{'':'stale'}})")
     assert sub.locator('p').all_text_contents() == ['', '']
     assert font_requests(sub) == 0
     sub.close()

@@ -87,16 +87,13 @@ class _Display:
     def get_target_languages(self):
         return self._subtitle[1]
 
-    def update_text(self, text, translations, *, msg_id=None, update=False, diagnostics="",
-                    original_only=False):
-        # Later languages must not mutate a snapshot still being serialized.
+    def update_text(self, text, translations, *, msg_id=None, original_only=False):
+        # Publish a complete, immutable-by-convention row after all translations.
         row = {"text": text, "translations": dict(translations)}
         if original_only:
             row["original_only"] = True
         if msg_id is not None:
-            row.update(id=msg_id, update=update)
-        if diagnostics:
-            row["diagnostics"] = diagnostics
+            row["id"] = msg_id
         self._emit("subtitle", row)
 
     def audio_device_error(self, device, name, detail):

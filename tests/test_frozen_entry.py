@@ -39,6 +39,7 @@ def test_bundle_data_is_separate_from_resources(frozen):
     assert layout["resolve_user_path"]("tools") == root / "tools"
     assert (layout["LOCALE_DIR"] / "zh_TW.yaml").is_file()
     assert (layout["CHANGELOG_DIR"] / "zh_TW.md").is_file()
+    assert (layout["RESOURCE_DIR"] / "obs" / "caption.mjs").is_file()
     assert not (root / "_internal" / "data").exists()
 
 

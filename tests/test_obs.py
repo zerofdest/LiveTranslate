@@ -64,6 +64,9 @@ def test_obs_is_an_independent_subtitle_consumer(tmp_path):
         assert headers["Cache-Control"] == "no-store"
         assert "frame-ancestors 'none'" in headers["Content-Security-Policy"]
         assert get(port, "/overlay.js")[0] == 200
+        code, headers, module = get(port, "/caption.mjs")
+        assert code == 200 and headers["Content-Type"].startswith("text/javascript")
+        assert b"createCaptionTimeline" in module
         assert get(port, "/events", {"Origin": "https://example.com"})[0] == 403
         assert get(port, "/", {"Host": f"example.com:{port}"})[0] == 403
         assert get(port, "/background/unknown")[0] == 404
@@ -187,10 +190,10 @@ def test_candidate_thread_failure_releases_new_port_and_keeps_old_service(monkey
         desktop.obs.close()
 
 
-def test_obs_caption_updates_fill_the_same_id_and_preserve_display_order():
+def test_obs_publishes_complete_rows_and_ignores_duplicate_or_old_ids():
     port = free_port()
     cfg = startup_values({"crispasr_local": {"periodic_asr": False}, "subtitle_mode": {
-        "obs_enabled": True, "obs_port": port, "sentences": 2,
+        "enabled": True, "obs_enabled": True, "obs_port": port, "sentences": 2,
     }})
     desktop = start_desktop(cfg)
     display = _Display(desktop.emit)
@@ -199,41 +202,33 @@ def test_obs_caption_updates_fill_the_same_id_and_preserve_display_order():
         with closing(HTTPConnection("127.0.0.1", port, timeout=2)) as connection:
             connection.request("GET", "/events")
             with connection.getresponse() as stream:
-                assert snapshot(stream)["rows"] == []
-                display.update_text("第一句", {}, msg_id=1)
-                first = snapshot(stream)["rows"][0]
-                assert first["text"] == "第一句" and first["translations"] == {}
-                display.update_text("第二句", {}, msg_id=2)
-                second = snapshot(stream)["rows"][-1]
-                display.update_text("第一句", {"": "[error: timeout]"}, msg_id=1, update=True)
+                initial = snapshot(stream)
+                assert initial["rows"] == []
+                display.update_text("第一句", {"": "[error: timeout]"}, msg_id=1)
+                first, = snapshot(stream)["rows"]
+                display.update_text("第二句", {"": "Two.", "en": "Two."}, msg_id=2)
                 rows = snapshot(stream)["rows"]
-                assert len(rows) == 2 and rows[1] == second
-                assert rows[0]["seq"] == first["seq"]
-                assert rows[0]["translations"][""] == "[error: timeout]"
-                display.update_text("第二句", {"": "Two."}, msg_id=2, update=True,
-                                    diagnostics="[error: fallback]")
-                row = snapshot(stream)["rows"][-1]
-                assert row["seq"] == second["seq"] and row["revision"] > second["revision"]
-                assert row["diagnostics"] == "[error: fallback]"
-
-                # With a one-sentence hold timer the browser may still show
-                # the first caption. Supply its update outside the newest row.
-                cfg["subtitle_mode"]["sentences"] = 1
-                desktop.emit("settings", cfg)
-                assert snapshot(stream)["rows"] == [row]
-                display.update_text("第一句", {"": "One."}, msg_id=1, update=True)
-                held = snapshot(stream)
-                assert held["rows"] == [row] and held["updates"][0]["translations"][""] == "One."
+                assert rows[0] == first and rows[1]["seq"] > first["seq"]
+                assert rows[1]["translations"] == {"": "Two.", "en": "Two."}
+                assert "update" not in rows[1]
+                revision = desktop.obs._revision
+                display.update_text("old", {"": "stale"}, msg_id=1)
+                display.update_text("duplicate", {"": "stale"}, msg_id=2)
+                assert desktop.obs._revision == revision
+                assert desktop.dispatch("subtitle", "subtitleState", {})["last"]["text"] == "第二句"
                 cfg["subtitle_mode"]["sentences"] = 2
                 cfg["crispasr_local"]["periodic_asr"] = True
                 desktop.emit("settings", cfg)
                 state = snapshot(stream)
-                assert state["config"]["sentences"] == 1 and state["rows"] == [row]
+                assert state["config"]["sentences"] == 1 and state["rows"] == [rows[1]]
                 desktop.emit("clear", {})
-                assert snapshot(stream)["rows"] == []
-                display.update_text("第二句", {"": "Stale"}, msg_id=2, update=True)
-                display.update_text("第三句", {}, msg_id=3)
-                assert [r["id"] for r in snapshot(stream)["rows"]] == [3]
+                cleared = snapshot(stream)
+                assert cleared["rows"] == []
+                assert cleared["generation"] > initial["generation"]
+                display.update_text("第三句", {"": "Three."}, msg_id=3)
+                state = snapshot(stream)
+                assert [r["id"] for r in state["rows"]] == [3]
+                assert state["generation"] == cleared["generation"]
     finally:
         desktop.obs.close()
 

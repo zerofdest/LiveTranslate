@@ -68,7 +68,8 @@ Paths in this section start at [livetranslate/translation/](livetranslate/transl
   `plamo/client.py` for managed requests and retry handling, and `plamo/gateway.py` or
   `hymt/gateway.py` for backend responses. See `plamo/prompt.py` and `hymt/prompt.py` for prompt formatting.
 - **Context and glossary.** `history.py` owns the shared local source history.
-  `glossary.py` compiles and matches terms. For a failed save, trace rollback in
+  `glossary.py` is the only glossary implementation and compiles/matches terms for both gateways.
+  The old per-backend artifacts are retained for settings migration/export. For a failed save, trace rollback in
   [config/service.py](livetranslate/config/service.py). Gateway settings live in
   [config/snapshot.py](livetranslate/config/snapshot.py).
 
@@ -80,11 +81,11 @@ Paths in this section start at [livetranslate/translation/](livetranslate/transl
 | Windows, click-through and tray | Under `desktop/src-tauri/src/`, see `windows.rs`, `passthrough.rs` and `tray.rs`. Shared quick actions live in `desktop/src/quick.js`. |
 | Setup and settings | `desktop/src/Setup.vue`, `desktop/src/Settings.vue`, `desktop/src/settings/` and `livetranslate/desktop/metadata.py` |
 | Overlay and monitoring | Under `desktop/src/`, see `Overlay.vue`, `Monitor.vue`, `LogView.vue` and `geometry.js`. |
-| Subtitle layout and timing | `livetranslate/subtitles/lines.py`, `desktop/src/Subtitle.vue`, `desktop/src/display.js` and `desktop/src/settings/SubtitlePanel.vue` |
-| OBS Browser Source | `livetranslate/desktop/obs.py` serves snapshots. `livetranslate/resources/obs/overlay.js` renders them. |
+| Subtitle layout and timing | `livetranslate/subtitles/lines.py` selects additional target languages; `livetranslate/resources/obs/caption.mjs` owns shared line selection, hold/replacement and auto-hide timing. `desktop/src/Subtitle.vue` and `desktop/src/settings/SubtitlePanel.vue` own the window and settings UI. |
+| OBS Browser Source | `livetranslate/desktop/obs.py` serves complete-row snapshots (sequence and clear generation). `livetranslate/resources/obs/overlay.js` renders them with the shared caption timeline. |
 | Font policy | `desktop/src/theme.css` owns UI/system/monospace families. `App.vue` applies the saved UI family; `UiText.vue` and `bridge.js` split localized copy from interpolated data. |
 | Localization | `desktop/src/strings.json`, `livetranslate/i18n.py` and `livetranslate/resources/locales/` |
-| Benchmark vs. changelog | `desktop/src/settings/reports.js` supplies benchmark summaries. `livetranslate/desktop/metadata.py` supplies the GitHub link and loads separate notes from `livetranslate/resources/changelog/`. |
+| Benchmark vs. changelog | `desktop/src/settings/reports.js` supplies benchmark summaries. `livetranslate/desktop/metadata.py` supplies the GitHub link and loads notes from `livetranslate/resources/changelog/`, the sole editable changelog source (included by the release spec). |
 
 ### UI fonts
 

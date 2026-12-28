@@ -20,7 +20,7 @@ from livetranslate.config.languages import same_translation_language
 from livetranslate.translation.history import normalize_source
 from livetranslate.translation.protocol import PLAMO_EMPTY_AFTER_RETRY
 from livetranslate.translation.translator import Translator, APITranslationError
-from livetranslate.translation.configuration import prepare_translator, close_translator
+from livetranslate.translation.configuration import close_translator
 from livetranslate.i18n import t, target_language_selection
 from livetranslate.asr.local_settings import CRISPASR_SETTINGS
 from livetranslate.startup import gui_step, mark
@@ -256,11 +256,6 @@ class LiveTranslateApp:
             if self._accept_asr_results and self._is_current_crispasr_session(generation):
                 self._enqueue_asr((generation, text, asr_ms, source_lang, vad_ms,
                                    history_text, defer_history))
-
-    def _on_model_changed(self, model_config: dict):
-        settings = self._settings_service.snapshot() if self._settings_service else self._config["translation"]
-        translator = prepare_translator(self._config, settings, model_config, Translator)
-        self._install_translator(translator, target_language_selection(settings.get("target_language"), model_config))
 
     def _install_translator(self, translator, target):
         # Preparation, including optional transport imports, already succeeded.
