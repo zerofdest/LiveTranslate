@@ -29,12 +29,16 @@ Use the symptom to pick a starting point. Python paths below are relative to
 | --- | --- | --- |
 | Gaps or drift | `audio/capture.py` and the frame constants in `config/defaults.py` | `test_capture_streaming.py` |
 | Early endpoint or missed periodic trigger | `VADEndpointDetector.process` and `update_parameters` in `asr/crispasr.py` | `test_audio_asr.py` |
-| Wrong punctuation cut | `sentence_end_count` and `ASRModel._sentence_cut` in `asr/native.py` | `test_audio_asr.py` |
+| Wrong punctuation cut | `sentence_end_count`, `_japanese_comma_skip` and `ASRModel._punctuation_cut` in `asr/native.py` | `test_audio_asr.py`, `test_japanese_comma_split.py` |
 | Old audio after switching devices | `_ModelWorkers.switch_source` in `asr/crispasr.py` and generation checks in `pipeline/controller.py` | `test_engine_lifetime.py` |
 | Missing or repeated context | `_CaptureSession._run_periodic_asr` in `asr/crispasr.py`, then `_translation_loop` in `pipeline/controller.py` | `test_pipeline.py` |
 
 A periodic hypothesis has a virtual end. The latest internal sentence mark needs a matching
-word timestamp before the audio window can advance. The worker translates the full hypothesis
+word timestamp before the audio window can advance. If no sentence cut succeeds and the
+effective source language (after the Unicode override) is Japanese, the latest Japanese comma
+(`、`) qualifies when the prefix has at least 18 and the suffix at least 5 non-whitespace,
+non-punctuation characters. This fallback uses the same word timestamp validation.
+The worker translates the full hypothesis
 and defers its accepted prefix for history. The next trigger commits that prefix only for the
 same generation and translator. A silence trigger discards it before replay.
 

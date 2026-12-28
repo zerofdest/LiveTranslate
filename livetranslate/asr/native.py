@@ -8,6 +8,7 @@ import unicodedata
 from pathlib import Path
 import threading
 
+from livetranslate.asr.language_detection import detect_source_language, language_content
 from livetranslate.config.defaults import ASR_SAMPLE_RATE, ASR_VAD_FRAME_SAMPLES
 
 log = logging.getLogger("LiveTranslate.ASR.Native")
@@ -36,6 +37,9 @@ FRAME_SAMPLES = ASR_VAD_FRAME_SAMPLES
 SAMPLE_RATE = ASR_SAMPLE_RATE
 _SENTENCE_END = re.compile(r"\.+|[。！？!?]")
 _SENTENCE_END_CHARS = ".。！？!?"
+_JA_COMMA = re.compile("、")
+_JA_COMMA_MIN_PREFIX = 18
+_JA_COMMA_MIN_SUFFIX = 5
 
 
 def _sentence_tail_start(text):
@@ -58,6 +62,26 @@ def sentence_end_count(text):
     if not text.strip():
         return 0
     return len(_SENTENCE_END.findall(text[:_sentence_tail_start(text)])) + 1
+
+
+def _japanese_comma_skip(text, source_lang):
+    """Count commas after the latest length-qualified Japanese comma, or None."""
+    if "、" not in text:
+        return None
+    content = language_content(text)
+    total = len(content)
+    if total < _JA_COMMA_MIN_PREFIX + _JA_COMMA_MIN_SUFFIX:
+        return None
+    # Match the pipeline's Unicode override, even for a manually selected language.
+    if (detect_source_language(content) or source_lang) != "ja":
+        return None
+    for skip, mark in enumerate(reversed(list(_JA_COMMA.finditer(text)))):
+        suffix_length = len(language_content(text[mark.end():]))
+        if total - suffix_length < _JA_COMMA_MIN_PREFIX:
+            break
+        if suffix_length >= _JA_COMMA_MIN_SUFFIX:
+            return skip
+    return None
 
 
 class VADContextParams(C.Structure):
@@ -252,6 +276,10 @@ class ASRModel:
                 cut = None
                 if sentence_end_count(text) >= 2:
                     cut = self._sentence_cut(result, parts, len(audio))
+                if cut is None:
+                    skip = _japanese_comma_skip(text, self.language)
+                    if skip is not None:
+                        cut = self._punctuation_cut(result, parts, len(audio), _JA_COMMA, skip)
                 return text, cut
             return text
         finally:
@@ -260,18 +288,21 @@ class ASRModel:
     def _sentence_cut(self, result, parts, sample_count):
         # Treat the end of this hypothesis as a virtual sentence mark. Ignore
         # all real terminal marks (including a run spanning multiple segments).
-        # Match backwards against native words to locate the latest *internal*
-        # mark; preserve the exact recognized prefix and a safe audio boundary.
         text = " ".join(part for part in parts if part)
         terminal = len(_SENTENCE_END.findall(text[_sentence_tail_start(text):]))
+        return self._punctuation_cut(result, parts, sample_count, _SENTENCE_END, terminal)
+
+    def _punctuation_cut(self, result, parts, sample_count, pattern, skip):
+        # Match backwards against native words, skipping marks after the selected
+        # one. Preserve the exact recognized prefix and a safe audio boundary.
         for segment in reversed(range(len(parts))):
-            marks = list(_SENTENCE_END.finditer(parts[segment]))
+            marks = list(pattern.finditer(parts[segment]))
             if not marks:
                 continue
             remaining = len(marks)
             for word in reversed(range(self.lib.asr_n_words(result, segment))):
                 word_text = (self.lib.asr_word_text(result, segment, word) or b"").decode("utf-8", "replace")
-                punct = list(_SENTENCE_END.finditer(word_text))
+                punct = list(pattern.finditer(word_text))
                 if not punct:
                     continue
                 first = remaining - len(punct)
@@ -279,15 +310,14 @@ class ASRModel:
                 if first < 0 or [mark.group()[0] for mark in marks[first:remaining]] != [
                         mark.group()[0] for mark in punct]:
                     return None
-                if terminal >= len(punct):
-                    terminal -= len(punct)
+                if skip >= len(punct):
+                    skip -= len(punct)
                     remaining = first
                     continue
-                # The desired boundary is in this word. If terminal marks or
+                # The desired boundary is in this word. If later marks or
                 # spoken characters follow it inside the same word, t1 cannot
                 # locate the internal mark safely. Do not cut off that speech.
-                if terminal or any(not c.isspace() and not unicodedata.category(c).startswith("P")
-                                   for c in word_text[punct[-1].end():]):
+                if skip or language_content(word_text[punct[-1].end():]):
                     return None
                 cut = self.lib.asr_word_t1(result, segment, word) * (SAMPLE_RATE // 100)
                 if 0 < cut < sample_count:

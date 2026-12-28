@@ -269,6 +269,38 @@ def test_periodic_prefix_is_decided_before_next_translation(pipeline, shared):
         assert [c.kwargs["segment_id"] for c in translator.remember_source.call_args_list] == [1, 4, 5, 6, 7]
 
 
+@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize("reason", ["periodic", "silence", "max speech"])
+def test_japanese_comma_prefix_uses_existing_history_policy(pipeline, shared, reason):
+    app = pipeline
+    store = history.SourceHistoryStore()
+    translator = app._translator = stub_translator(uses_plamo_gateway=shared, uses_shared_source_history=shared)
+    translator.record_source.side_effect = lambda text, msg_id: store.record(msg_id, text)
+    translator.remember_source.side_effect = lambda text, segment_id: store.record(segment_id, text)
+    app._subwin.get_target_languages.return_value = set()
+    seen = []
+
+    def translate(text, source, *, remember=True):
+        seen.append((text, source, store.snapshot()))
+        return text + " translated"
+
+    translator.translate.side_effect = translate
+    prefix = "これは日本語の文章を分割するための例、"
+    suffix = "その後の話"
+    text = prefix + suffix
+    app._on_crispasr_trigger(1, "periodic")
+    app._on_crispasr_result(1, text, 70, "auto", 2000, prefix, True)
+    app._on_crispasr_trigger(1, reason)
+    next_text = text + "です。" if reason == "silence" else suffix + "です。"
+    app._on_crispasr_result(1, next_text, 70, "auto", 3000,
+                            "" if reason == "periodic" else next_text, False)
+    drain_results(app)
+
+    previous = () if reason == "silence" else (prefix,)
+    assert seen == [(text, "ja", ()), (next_text, "ja", previous)]
+    assert store.snapshot() == previous + (() if reason == "periodic" else (next_text,))
+
+
 @pytest.mark.parametrize("reason,commits", [("silence", False), ("periodic", True), ("max speech", True)])
 def test_empty_next_inference_resolves_prefix_even_if_translation_failed(pipeline, reason, commits):
     app = pipeline

@@ -614,6 +614,8 @@ class _CaptureSession:
             defer_history = bool(text and history_text)
             next_ms = next_start * 1000 / SAMPLE_RATE
             decision = f"next start {next_ms:.0f} ms, defer history prefix until next ASR trigger: {history_text}"
+            if history_text.endswith("、"):
+                decision += " (Japanese comma fallback)"
         else:
             decision = f"keep start at {start_sample * 1000 / SAMPLE_RATE:.0f} ms"
             if marks >= 2:
