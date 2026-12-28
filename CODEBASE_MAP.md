@@ -1,103 +1,109 @@
-# LiveTranslate Codebase Map
+# LiveTranslate codebase map
 
-## Vue 3 and Tauri 2 desktop
+Use the symptom to pick a starting point. Python paths below are relative to
+[livetranslate/](livetranslate/). Desktop UI, build and test paths start at the repository root.
 
-Paths in this section start at the project root.
+## Follow one utterance
 
-| Area | Entry points |
+1. **Capture.** `audio/capture.py` mixes WASAPI loopback and microphone input.
+   Check `audio/endpoints.py` for device selection and `audio/resample.py` for rate conversion.
+   Silence during idle loopback comes from capture. The controller feeds PCM to the engine.
+2. **Segment.** In [asr/crispasr.py](livetranslate/asr/crispasr.py), follow
+   `_CaptureSession._run_vad` → `VADEndpointDetector.process` → `_CaptureSession._run_asr`.
+   [asr/native.py](livetranslate/asr/native.py) binds the CrispASR DLL and runs paired Silero/Euphon VAD and ASR.
+3. **Accept text.** In [pipeline/controller.py](livetranslate/pipeline/controller.py),
+   `_process_segment_text` filters noise, applies a unique language match from
+   `asr/language_detection.py`, posts the original to the overlay and queues translation.
+   The detected language applies to this result only.
+4. **Translate.** In the same controller, follow `_translation_loop` → `_translate_segment`
+   → `_publish_translation`. One FIFO worker handles the primary and extra targets.
+   If the effective source matches the primary target, all translation requests are skipped.
+   Check `config/languages.py` for `same_translation_language` (including zh → zh-hans/zh-hant).
+5. **Publish captions.** `desktop/runtime.py` builds the subtitle event. In `desktop/host.py`,
+   `Desktop.emit` suppresses late results after Clear and routes captions to the window and OBS.
+   For same-language audio, `hide_same_language_subtitles` selects hidden or original-only captions.
+
+## Diagnose ASR and history
+
+| Symptom | Inspect first | Regression tests under `tests/` |
+| --- | --- | --- |
+| Gaps or drift | `audio/capture.py` and the frame constants in `config/defaults.py` | `test_capture_streaming.py` |
+| Early endpoint or missed periodic trigger | `VADEndpointDetector.process` and `update_parameters` in `asr/crispasr.py` | `test_audio_asr.py` |
+| Wrong punctuation cut | `sentence_end_count` and `ASRModel._sentence_cut` in `asr/native.py` | `test_audio_asr.py` |
+| Old audio after switching devices | `_ModelWorkers.switch_source` in `asr/crispasr.py` and generation checks in `pipeline/controller.py` | `test_engine_lifetime.py` |
+| Missing or repeated context | `_CaptureSession._run_periodic_asr` in `asr/crispasr.py`, then `_translation_loop` in `pipeline/controller.py` | `test_pipeline.py` |
+
+A periodic hypothesis has a virtual end. The latest internal sentence mark needs a matching
+word timestamp before the audio window can advance. The worker translates the full hypothesis
+and defers its accepted prefix for history. The next trigger commits that prefix only for the
+same generation and translator. A silence trigger discards it before replay.
+
+## Startup and settings
+
+| Task | Python entry points |
 | --- | --- |
-| Start, setup and runtime | `livetranslate/app.py`, `livetranslate/first_run.py`, `livetranslate/desktop/setup.py`, `livetranslate/desktop/runtime.py` |
-| Python transport, metadata, downloads and validation | `livetranslate/desktop/host.py`, `livetranslate/desktop/metadata.py`, `livetranslate/desktop/editor.py` |
-| Desktop windows, tray, IPC and pointer handling | `desktop/src-tauri/src/{main,windows,tray,bridge,protocol,passthrough}.rs` |
-| Floating display, subtitle and logs | `desktop/src/{App,Overlay,Subtitle,Monitor,LogView}.vue`, `desktop/src/{bridge,display,geometry,quick}.js` |
-| Setup wizard, settings and localization | `desktop/src/{Setup,Settings}.vue`, `desktop/src/settings/`, `desktop/src/strings.json`, `livetranslate/resources/locales/` |
-| Build and release | `build_release.bat`, `scripts/build_release.ps1`, `requirements-build.txt`, `LiveTranslate.spec`, `build_ui.bat`, `README.md` |
-| Frozen process roles, Windows DLL search and offline self-check | `livetranslate/launch_entry.py`, `scripts/pyi_windows.py`, `livetranslate/bundle_check.py`, `tests/test_frozen_entry.py` |
-| Tests | `tests/test_desktop_host.py`, `tests/test_desktop_runtime.py`, `desktop/tests/` |
+| Trace process roles | `__main__.py` → `launch_entry.py`. The supervisor in `launcher.py` starts the GUI in `app.py` and helpers in `terminal_tabs.py`. |
+| Change Quick Setup | `first_run.py` and `desktop/setup.py` handle setup. `config/gpu_probe.py` probes adapters. `config/first_run.py` selects runtimes and models in `build_plan`. |
+| Debug preload or logs | `app.py` starts preload. See `startup.py` for timing and `asr/diagnostics.py` for native logs. |
+| Locate settings or repair a failed load | `paths.py`, `launcher.py` (`_load_bootstrap`), `config/settings.py`, `storage/atomic.py` |
+| Change a setting | See `config/defaults.py` for defaults, `config/normalize.py` for startup, `desktop/editor.py` for validation and `config/service.py` for `SettingsService.commit_changes`. |
+| Debug restart or stale settings | `desktop/runtime.py` tracks saved, acknowledged and running revisions. Follow `config/ipc.py` to `SettingsCoordinator` in `launcher.py`. |
+| Change ASR model or language | `desktop/runtime.py` (`Runtime._source`) handles model selection and the Haas download prompt. Check `config/languages.py` for constraints and `asr/local_settings.py` for `asr_restart_key`. |
 
-## Shared Python engine
+## Translation backends
 
-Snapshot: LiveTranslate with early native ASR/VAD preload, generation-scoped startup diagnostics and revisioned GatewaySettings. Navigation hints, not a substitute for current source. Search this map for the requested feature rather than loading it wholesale. Verify symbols before editing; update only affected entries when behavior or locations change.
+Paths in this section start at [livetranslate/translation/](livetranslate/translation/).
 
-Python module paths below use `livetranslate/` as their base. Vue, Rust, tests and startup scripts use the repository root. `path::Class.method` denotes a symbol, not a line number.
+- **API requests and billing.** Start with `configuration.py` for validation and client setup,
+  `translator.py` for requests, responses and cost, and `prompts.py` for prompt profiles.
+- **Local installation.** `local/catalog.py` lists assets. `local/downloads.py` verifies and installs them.
+  `local/config.py` builds the llama-server command and resolves gateway addresses.
+- **Chat Completions and Flusher.** Check `protocol.py` for shared headers and paths,
+  `plamo/client.py` for managed requests and retry handling, and `plamo/gateway.py` or
+  `hymt/gateway.py` for backend responses. See `plamo/prompt.py` and `hymt/prompt.py` for prompt formatting.
+- **Context and glossary.** `history.py` owns the shared local source history.
+  `glossary.py` compiles and matches terms. For a failed save, trace rollback in
+  [config/service.py](livetranslate/config/service.py). Gateway settings live in
+  [config/snapshot.py](livetranslate/config/snapshot.py).
 
-## Feature-to-code index
+## Desktop and OBS
 
-| Feature / search anchors | Primary location | Related locations |
-|---|---|---|
-| Startup, process lifetime, managed restart | `launch_entry.py::main`, `launcher.py::_launch`, `launch_entry.py::restart_after_exit` | `_start.bat`, `__main__.py`, `app.py::main` |
-| Canonical paths, portable install, user data | `paths.py` | `paths.py::resolve_user_path`, `config/settings.py`, `config/defaults.py` |
-| Cross-process startup trace, model readiness and early preload | `startup.py::StartupTrace`, `app.py::main`, `terminal_tabs.py::_wait_server_ready` | `pipeline/controller.py::LiveTranslateApp.adopt_preloaded`, `asr/crispasr.py::CrispASREngine.model_ready`, `config/ipc.py` |
-| ASR/VAD Terminal logs, native stdout/stderr | `asr/diagnostics.py::ASRConsole`, `terminal_tabs.py::_run_asr_log_tab` | `translation/hymt/diagnostics.py::ConsoleRelay`, `asr/native.py::_native_log`, `asr/crispasr.py::_CaptureSession._put_segment` |
-| First-run navigation and automatic runtime/model selection | `launcher.py::_launch`, `first_run.py::main`, `config/first_run.py::detect_hardware/build_plan` | `desktop/setup.py::Setup.handle`, `desktop/src/Setup.vue` |
-| Single-load startup, private IPC, restart snapshot | `launcher.py::_load_bootstrap`, `launcher.py::SettingsCoordinator.dispatch` | `config/ipc.py::SettingsChannel`, `app.py::main`, `config/normalize.py::startup_values`, `config/settings.py::_load_saved_settings` |
-| Settings draft, Confirm, Cancel, commit, validation and notification | `config/service.py::SettingsService.commit_changes` | `desktop/src/Settings.vue`, `desktop/runtime.py::Runtime.handle`, `config/settings.py::_merge_draft_changes` |
-| Shared font picker for the UI, overlay text and subtitle lines | `desktop/src/settings/FontPicker.vue`, `desktop/editor.py::fonts` | `desktop/src/Settings.vue`, `desktop/src/App.vue`, `config/defaults.py` |
-| ASR selector, fixed VAD, DLL path, version/download | `desktop/src/settings/AudioPanel.vue`, `desktop/editor.py::validate` | `asr/local_settings.py`, `asr/native.py::missing_runtime_files` |
-| VAD thresholds, minimum silence, minimum speech, Max speech | `asr/crispasr.py::VADEndpointDetector.process`, `asr/crispasr.py::VADEndpointDetector.update_parameters` | `asr/local_settings.py`, `asr/crispasr.py::ASRSettings.from_settings`, `desktop/src/settings/AudioPanel.vue` |
-| ASR hot update vs restart | `asr/local_settings.py::asr_restart_key`, `pipeline/controller.py::LiveTranslateApp._configure_crispasr` | `config/service.py::SettingsService._restart_key`, `asr/crispasr.py::ASRSettings.model_key`, `asr/crispasr.py::CrispASREngine.update_runtime_settings` |
-| Native DLL, ctypes ABI, paired VAD inference, ASR inference | `asr/native.py::CrispASRLibrary`, `asr/native.py::SileroEuphonVAD.probability`, `asr/native.py::ASRModel.transcribe` | `asr/native.py::_bind`, `asr/native.py::get_library` |
-| Audio capture, WASAPI loopback, microphone, resampling | `audio/capture.py::AudioCapture`, `audio/resample.py::StreamingResampler`, `audio/endpoints.py::active_endpoints` | `pipeline/controller.py::LiveTranslateApp._capture_loop`, `config/defaults.py` |
-| PCM buffering, VAD/ASR worker queues, segmentation | `asr/crispasr.py::_CaptureSession._run_vad`, `asr/crispasr.py::_CaptureSession._run_asr` | `asr/crispasr.py::_CaptureSession._put_segment`, `asr/crispasr.py::_CaptureSession.feed_audio`, `asr/crispasr.py::VADEndpointDetector` |
-| Audio source changes, session invalidation | `pipeline/controller.py::LiveTranslateApp._start_crispasr_session`, `pipeline/controller.py::LiveTranslateApp._is_current_crispasr_session` | `asr/crispasr.py::CrispASREngine`, `app.py::main` |
-| ASR result processing, translation ordering, extra subtitle languages | `pipeline/controller.py::LiveTranslateApp._process_segment_text`, `pipeline/controller.py::LiveTranslateApp._translation_loop` | `pipeline/controller.py::LiveTranslateApp._translate_segment`, `pipeline/controller.py::LiveTranslateApp._publish_translation`, `subtitles/lines.py` |
-| OpenAI-compatible request, API/proxy, timeout, reasoning, JSON, usage and pricing | `translation/translator.py::Translator._build_request_kwargs`, `translation/translator.py::Translator._translate_sync` | `translation/configuration.py::prepare_translator`, `translation/translator.py::Translator.last_cost`, `pipeline/controller.py::LiveTranslateApp._translate_request`, `translation/translator.py::make_api_client`, `translation/translator.py::thinking_disable_body`, `desktop/src/settings/ApiModels.vue` |
-| Local translation models, llama-server arguments, port, host, sampling | `translation/local/config.py::server_command`, `translation/local/config.py::local_model_config` | `translation/local/catalog.py`, `desktop/src/settings/TranslationPanel.vue`, `terminal_tabs.py::_run_server_tab` |
-| Runtime path checks, version probe, Confirm/download retry and cancel | `desktop/editor.py::validate` | `desktop/src/Settings.vue`, `desktop/src/settings/AssetPath.vue` |
-| Pinned model revisions, SHA-256 and verification of installed files | `translation/local/catalog.py`, `asr/local_settings.py`, `translation/local/downloads.py::verify_model` | `desktop/editor.py::validate`, `desktop/runtime.py::Runtime._source` |
-| Runtime/model download and installation | `translation/local/downloads.py::download_asset`, `translation/local/downloads.py::_install_runtime` | `desktop/editor.py::Downloads`, `desktop/src/bridge.js` |
-| Local Chat Completions gateways and Flusher response format | `translation/plamo/gateway.py::PlamoService.translate`, `translation/hymt/gateway.py::HymtService.translate` | `translation/plamo/client.py::request_live_translation`, `translation/local/config.py::gateway_url`, `launcher.py::_prepare_committed_local`, `config/snapshot.py::GatewaySettings` |
-| Shared local source-only history (latest 21 records), PLaMo and Hy-MT3 context | `translation/history.py::SourceHistoryStore`, `launcher.py::SettingsCoordinator.dispatch` | `translation/plamo/gateway.py::PlamoService.translate`, `translation/hymt/gateway.py::HymtService.translate`, `translation/translator.py::Translator.record_source` |
-| Hy-MT3 raw prompt, diagnostics, sampling | `translation/hymt/prompt.py::build_prompt`, `translation/hymt/diagnostics.py` | `translation/hymt/gateway.py::HymtService.translate`, `translation/local/config.py::sampling_options` |
-| Shared glossary index, Unicode normalization, matching, compilation, rollback | `translation/glossary.py::GlossaryIndex.match`, `translation/glossary.py::prepare_glossary_settings`, `translation/glossary.py::get_glossary_index` | `data/glossary_index.json`, `config/service.py::SettingsService.commit_changes`, `launcher.py::_prepare_committed_local`, `translation/plamo/gateway.py::PlamoService._prepared_glossary`, `translation/hymt/prompt.py::build_prompt`, `desktop/src/settings/TranslationPanel.vue` |
-| Prompt profiles and overrides | `translation/prompts.py`, `translation/translator.py::Translator._build_system_prompt` | `desktop/src/settings/TranslationPanel.vue`, `desktop/src/settings/ApiModels.vue` |
-| Overlay, original and translated text, monitor, drag controls | `desktop/src/Overlay.vue` | `desktop/src/Monitor.vue`, `desktop/src/display.js`, `desktop/src/geometry.js` |
-| Standalone subtitle window, wrapping, animation, timing, auto-hide | `desktop/src/Subtitle.vue`, `desktop/src-tauri/src/windows.rs` | `desktop/src/settings/SubtitlePanel.vue`, `subtitles/defaults.py`, `subtitles/lines.py` |
-| OBS Browser Source, loopback caption snapshots and rendering | `desktop/obs.py`, `resources/obs/overlay.html`, `resources/obs/overlay.js` | `desktop/host.py::Desktop.emit`, `desktop/runtime.py::_Display`, `desktop/src/settings/SubtitlePanel.vue`, `tests/test_obs.py` |
-| Shared Overlay/tray ASR & translation model/language selectors | `desktop/src/quick.js`, `desktop/src-tauri/src/tray.rs` | `desktop/src/Overlay.vue`, `desktop/runtime.py::Runtime._source` |
-| Overlay controls, native tray checks, left-click minimize/restore and notifications | `desktop/src/Overlay.vue`, `desktop/src-tauri/src/tray.rs` | `desktop/src-tauri/src/windows.rs`, `desktop/src-tauri/src/passthrough.rs` |
-| Language codes, locale strings, translated labels | `i18n.py`, `resources/locales/` | `translation/plamo/prompt.py::normalize_language_code`, `desktop/src/strings.json` |
-| Log files | `desktop/src/LogView.vue` | `app.py::setup_logging`, `paths.py` |
-| Translation benchmark reports (read-only Markdown) | `desktop/src/settings/reports.js`, `desktop/src/Settings.vue` | `resources/changelog/` |
+| Feature | Repository paths |
+| --- | --- |
+| Vue ↔ Tauri ↔ Python | `desktop/src/bridge.js` ↔ `desktop/src-tauri/src/bridge.rs` ↔ `livetranslate/desktop/host.py` |
+| Windows, click-through and tray | Under `desktop/src-tauri/src/`, see `windows.rs`, `passthrough.rs` and `tray.rs`. Shared quick actions live in `desktop/src/quick.js`. |
+| Setup and settings | `desktop/src/Setup.vue`, `desktop/src/Settings.vue`, `desktop/src/settings/` and `livetranslate/desktop/metadata.py` |
+| Overlay and monitoring | Under `desktop/src/`, see `Overlay.vue`, `Monitor.vue`, `LogView.vue` and `geometry.js`. |
+| Subtitle layout and timing | `livetranslate/subtitles/lines.py`, `desktop/src/Subtitle.vue`, `desktop/src/display.js` and `desktop/src/settings/SubtitlePanel.vue` |
+| OBS Browser Source | `livetranslate/desktop/obs.py` serves snapshots. `livetranslate/resources/obs/overlay.js` renders them. |
+| Localization | `desktop/src/strings.json`, `livetranslate/i18n.py` and `livetranslate/resources/locales/` |
+| Benchmark vs. changelog | `desktop/src/settings/reports.js` supplies benchmark summaries. `livetranslate/desktop/metadata.py` supplies the GitHub link and loads separate notes from `livetranslate/resources/changelog/`. |
 
-## Critical execution paths
+## Build and verify
 
-- The PyInstaller onedir build keeps Python resources in `_internal/livetranslate/resources` and resolves tools, user settings and model paths relative to the executable. The same console executable accepts `--first-run`, `--app` and the existing Terminal and restart options. The Windows runtime hook registers the private DLL directory in each process before Python starts any workers. The offline `--check-bundle` command runs before publishing a build.
-- Startup: `_start.bat or LiveTranslate.exe → __main__.py → launch_entry.main → launcher._run_launcher → app.main → desktop.host.run_gui`. The outer Launcher loads user_settings.json at startup. A failed read blocks startup until repair or confirmed backup and reset. Each subsequent atomic write checks readability again before replacement. During startup, an authenticated loopback handoff carries the snapshot and startup clock origin/events to the Terminal Launcher. If the settings file does not exist, the supervisor first runs the isolated first_run module, before startup_values, ASR/VAD relay/tabs, gateway or native preload. Quick setup enumerates adapters using config/gpu_probe.py (DXGI), prioritizes NVIDIA and probes nvidia-smi for its CUDA version and GPU 0 memory. Otherwise it matches DXGI dedicated VRAM >2 GiB against discrete Vulkan compute devices and selects the largest eligible adapter to determine model size, using the pinned Vulkan packages. Unsupported/undetectable adapters go directly to Custom. Quick setup downloads the pinned CrispASR and llama.cpp packages, the selected ASR and translation models, Silero and Euphon. It runs no preflight CLI probes. Custom opens only Settings, disables geometry autosaves, and defaults to llama.cpp Local (API remains selectable), and requires successful Confirm. Cancel/failure does not create user settings; unsupported CUDA exits. On success the supervisor reloads the newly created file once and starts a fresh startup trace. After settings normalization, the supervisor starts the GUI and requests ASR & VAD and (for local translation) llama.cpp tabs concurrently; ConsoleRelay accepts early messages before the tabs connect. The selected gateway stays in the supervisor. Terminal helper tabs dispatch directly to terminal_tabs.py. The llama tab validates its own executable/model and launches the server, then probes its actual private /health endpoint until status=ok. The supervisor shares readiness over settings IPC; external gateway requests return 503 before readiness and the GUI translation worker waits on its own thread. The GUI normalizes its bootstrap, starts a generation-0 ASR/VAD session before launching Tauri or loading NumPy; NumPy loads for PCM processing, then adopts the same engine at initial settings publication. The VAD worker validates its own model early but waits for ASR to register native GGML backends before opening the paired Silero/Euphon context. Input is accepted only once ASR/VAD are ready. Native ASR callbacks and process-wide stdout/stderr fd/Win32 handle capture go through a bounded asynchronous ASR log relay; recognized text, normal Python logs and startup trace remain on the main console. Legacy VAD segments log their PCM duration in the ASR/VAD tab. Periodic mode logs the actual input range, complete native text and cut decision together in both consoles. In legacy mode the duration travels with its ASR result and is printed before the corresponding accepted recognition log on the main console. StartupTrace records producer perf_counter_ns timestamps, sorts all events relative to the common launcher origin, and reports actual pipeline readiness or a failure/incomplete summary. Desktop startup events are collected locally and sent in one batch after initial settings publication and pipeline startup, while native workers and llama.cpp continue to report independently. Vue receives the effective settings before mounting the overlay. Managed restarts reset the trace and readiness but reuse the latest acknowledged persisted snapshot, including glossary recovery. Standalone GUI startup loads once. API translation uses a reusable HTTPX client without OpenAI SDK; local gateways do not construct it. The FIFO worker keeps the active client through primary and extra languages, closes retired clients after the segment and closes the current client after shutdown drain. No per-request settings disk access; source history is submitted once per accepted local segment over the same authenticated IPC.
-- The Vue editor loads a settings snapshot, keeps a draft until Confirm, and uses the Python editor for runtime validation and pending downloads. Confirm merges the draft against its baseline in `SettingsService.commit_changes`. The translation client is prepared offline before the atomic write. Runtime tracks written, launcher-acknowledged and running revisions. Any pending client stays staged until acknowledgement. A failed startup offers a controlled restart on explicit confirmation. Overlay and tray share model and language actions through `desktop/src/quick.js`. Source-language changes follow the configured ASR defaults, including the optional Haas download prompt.
-- ASR configuration: `asr_restart_key` controls managed restart; `ASRSettings.model_key` identifies runtime/model/backend. VAD parameters, the periodic ASR mode and source language are runtime settings. The periodic mode keeps separate Max speech and silence confirmation values and enforces a single sentence with zero minimum display time for OBS and the desktop. The normal count stays in the saved profile. Source-language capability is centralized in `config/languages.py::source_languages_for_model`; Haas-ja-v1.5 forces `ja` at the settings transaction and ASR configuration boundaries. The Overlay and tray offer all source languages. A language change uses the model set in Settings under Audio and Language (Haas-ja for Japanese and Cohere Transcribe 2 for other languages and Auto by default). Selecting Japanese with Haas-ja as the preferred model checks its checksum in a background worker. An unavailable Haas-ja model can be downloaded from the reminder, which can be dismissed permanently. Returning from Haas-ja to a multilingual model commits the model and source language together after any needed download. The controller preserves the engine for unchanged model identity; audio source changes swap the PCM and segment queues in `_ModelWorkers.switch_source`. Each native model remains on its owner thread. The new capture session resets the paired VAD on the first frame. Generation checks discard results from in-flight calls on old sources.
-- Audio/ASR: `AudioCapture → LiveTranslateApp._capture_loop → CrispASREngine.feed_audio → _CaptureSession._run_vad → VADEndpointDetector.process → segment queue → _run_asr (PCM duration + recognized text + inference time) → controller ASR result queue → _process_segment_text`. Native silero+euphon probability and ASR inference use ctypes bindings, not a WebSocket. An open idle WASAPI loopback stream can stop providing packets; AudioCapture fills missing chunks on a monotonic real-time cadence after one extra chunk of jitter allowance, preserving partial packets and mixing microphone audio normally. This keeps the VAD sample clock moving during playback gaps. The controller never synthesizes additional PCM on queue timeouts. Mic-only capture consumes callback packets as soon as a full 320-sample frame is available. Streaming resamplers use independent per-source state and a Kaiser-windowed sinc filter based on SpeexDSP Q5. Loss of a named endpoint pauses the mix and sends a deviceError to the main window. The ASR segment queue has no capacity limit. Capture defaults to 20 ms chunks and still accepts arbitrary PCM chunk sizes; VAD reblocks into 320-sample / 20 ms frames at 16 kHz, and ASR inference runs separately. The native paired context is loaded with silero-path+euphon-path, resets once at stream start, then continues across ASR cuts. The single-Silero context helper must not be used for the pair. Each processed frame publishes an immutable `VADReading` (native probability, applied thresholds, detector state); the capture monitor forwards the latest reading to the overlay at its existing cadence, independent of ASR inference.
-- VAD hot update: `CrispASREngine.update_runtime_settings → _CaptureSession.update_runtime_settings → _run_vad → VADEndpointDetector.update_parameters` on a frame boundary. Preserve active audio, timestamps, pending silence, and worker state. In legacy mode, Max speech forces a segment boundary without resetting speech state, and confirmed PCM ends on the first low-probability frame. In periodic mode, Max speech ends the VAD round after the configured duration since the latest successful punctuation cut (or the round start if none). A cut resets only that clock at the accepted audio boundary, not the periodic schedule or pending silence. Late cuts cannot extend an already-ended round. ASR releases whole frames before the most recent ASR window start. VAD queues its first periodic request at 2000 ms, then every configured periodic_interval_ms (default 2000 ms, 20 ms steps, at most half of Max speech; Settings row visible only in periodic mode) in the round, keeping deadlines on the original sample clock to avoid drift, and at the endpoint (including the silence confirmation wait). For Periodic ASR, the hypothesis end counts as one virtual sentence mark, irrespective of actual terminal punctuation. The complete trailing run of sentence marks, whitespace and closing quotes/brackets is ignored; the latest remaining sentence mark is the candidate cut, even when the hypothesis has no final punctuation. Only matching native words with an independently usable t1 can advance the next periodic or Max speech request to the accepted word end. A silent endpoint starts at the previous ASR window start, or at the round start if there was no previous request. Minimum speech duration filters endpoint requests using the detected speech interval.
-- Glossary: Settings Confirm reads the configured source once and synchronizes `data/glossary.json`, `data/glossary_index.json` and `data/Hy-MT3_glossary.txt`. The files use atomic replacements and are restored on a failed write or settings save. Compilation failure preserves the committed settings and opens a choice to edit or disable the glossary. Disabling detaches the revision and retains the files. Both local gateways load the persisted revision into memory and match each request independently. Launcher migrates legacy committed artifacts or recovers a missing/invalid index. Only the current source is matched; the backend-specific prompt then formats matching terms.
-- Translation: `_process_segment_text → translation queue → _translation_loop → _translate_segment → Translator.translate`. Filler-only, single-character and single-character repetition segments are dropped before queues and overlays (ASR_IGNORED_TEXTS in defaults). The accepted text is classified in asr/language_detection.py using exact Unicode ranges after removing whitespace/punctuation for matching. A unique ja/zh/ko/ar/el/vi/pl match overrides the configured source per result (including Auto and periodic results); zero or multiple matches retain the original source. Original text and ASR model settings are unchanged. The overlay receives the original immediately. The FIFO sends the subtitle window and OBS a single new row with the original, primary translation and all enabled extra translations after the last result. Empty responses and failures produce errors on the corresponding lines. Desktop.emit discards captions for messages cleared while queued or in flight. OBS binds a new port before closing the previous listener. The settings editor uses obsStatus and retryObs to distinguish requested and active ports. One FIFO translation worker completes primary and additional subtitle targets in order. Matching effective source and primary target languages skip all translation requests, including extra targets. Chinese (zh) also matches zh-hans and zh-hant. The Translation tab setting hide_same_language_subtitles defaults to true: no subtitle event is emitted to the subtitle window or OBS; when disabled one original-only event is emitted, rendered on the enabled original line, otherwise the primary line, otherwise the first enabled line. Overlay continues to display the source and source history handling is unchanged. Every managed llama model sends committed sources and monotonically increasing segment IDs through authenticated loopback TCP IPC after the primary and extra targets finish, including same-language and failed translations. Periodic mode translates the full native result with context. The FIFO retains each valid punctuation prefix until the next ASR trigger in that generation. A silence trigger discards it before the replay is translated. Other triggers commit the prefix before translating the next result. This decision also runs for empty or filtered results. Confirmed endpoints still record their complete accepted text. The same rule applies to local and API history. The Launcher gateway owns one bounded, locked SourceHistoryStore per process generation. Lost ACK retries reuse the ID and cannot append duplicates; identical text with distinct IDs is retained. Both gateways attach prior sources to marked LiveTranslate requests. The optional X-LiveTranslate-Target-Slot header selects a configured extra subtitle language. X-LiveTranslate-Source-Language carries the per-result effective source for managed primary and extra requests; external and Flusher requests ignore it. External requests use the committed language pair, prompt, and glossary with isolated history. The shared endpoint is POST /v1/chat/completions and returns a chat completion with the translation in choices[0].message.content. The flusher bearer value selects a JSON string containing sentence and src in that same field. GET /v1/models lists the selected model. A stream request emits Chat Completions SSE events after translation finishes. Each request captures an immutable GatewaySettings with languages, prompt, timeout, glossary revision, and context count. Startup loads the snapshot and successful settings commits update it. Local GUI requests send a single user message with the current source in a text part, plus the X-LiveTranslate-Client header. Managed PLaMo requests negotiate a two-record response only for an actual empty retry. The first record resets the waiting client’s socket timeout and carries usage already incurred. The second carries the final status and body. The FIFO accumulates reported usage and Decimal cost per request at its original rates, including extra targets and billed failures. The Hy-MT3 launcher reports its loopback gateway URL and preserves the configured raw llama-server port. Context count is shared in llama_cpp_local.context_turns and pushed to the gateway; 0 bypasses history reads but still retains the latest 21 sources for re-enabling. History clears after draining translation on GUI shutdown; every managed restart creates a fresh store. No source-history text file is created or read; the outer launcher removes the retired file once during startup if present. API models keep prior source texts as separate user messages with string content. The final user message has a text part containing the translation instructions and current source.
-- The desktop host closes its transport and stops the runtime when Tauri exits. Runtime cleanup joins the maintenance thread, removes the log handler and drains the pipeline. A managed restart returns code 75 after the launcher acknowledges the committed revision. The launcher reuses the acknowledged snapshot. Local server restart compares the effective `server_command`. Local gateways use 127.0.0.1.
-- Paths: `paths.py` is the canonical location resolver. Persistent settings: `data/user_settings.json`; defaults: `config/defaults.py` (all application default settings; other modules import them). Direct audio capture shares the startup chunk duration. GUI, Translator and both local gateways share the translation API timeout; OpenAI-compatible clients preserve the separate connect timeout on hot update. Locale resources are under `resources/locales/`.
+- **Development.** `install.bat` sets up Python. `build_ui.bat` builds the desktop executable used by `_start.bat`.
+- **Release.** Follow `build_release.bat` → `scripts/build_release.ps1` → `LiveTranslate.spec`.
+  Check `scripts/pyi_windows.py` for DLL setup and `livetranslate/bundle_check.py` for `--check-bundle`.
+- **Tests.** Run `python -m pytest -q tests` at the root or pass one test file.
+  Run `npm test` in `desktop/`. See [tests/README.md](tests/README.md) for dependencies,
+  test selection, Rust checks and Windows smoke tests.
 
-## Focused regression-test routing
+## Maintenance rules
 
-Run `python -m pytest -q` from the repository root, or
-`python -m pytest -q tests/test_<area>.py` during focused development.
-The deliberately small suite is organized by core behavior, not one file per
-helper or UI control. Test production code at the closest meaningful boundary;
-see `tests/README.md` for coverage, maintenance criteria and Windows smoke checks.
+Keep this map between roughly 5 and 10 KB. Its purpose is to locate feature
+entry points, module responsibilities, and important dependencies across modules.
 
-| Area | Core tests |
-|---|---|
-| Audio capture, VAD segmentation, native ASR, live settings and session switching | `tests/test_audio_asr.py`, `tests/test_capture_streaming.py`, `tests/test_engine_lifetime.py` |
-| FIFO translation, shutdown drain and subtitle routing | `tests/test_pipeline.py` |
-| Backend protocols (OpenAI, Hy-MT3, PLaMo/Flusher), context, error/usage handling | `tests/test_translation.py`, `tests/test_plamo_retry.py` |
-| Shared persistent glossary matching, cache, revision and migration | `tests/test_glossary.py` |
-| Settings validation, persistence, draft merge and glossary rollback | `tests/test_settings.py`, `tests/test_settings_transactions.py`, `tests/test_settings_recovery.py` |
-| Launcher, local model routing/ports/paths, runtime assets and index recovery | `tests/test_runtime.py` |
-| GUI startup trace batching, light imports | `tests/test_startup_critical_path.py` |
-
-Add a permanent regression only for a distinct critical behavior or demonstrated
-high-impact failure. Extend the relevant scenario rather than adding a new
-module for every small feature. Do not infer full coverage of removed fine-grained
-checks; exercise affected minor features specifically when modifying them.
-
-## Maintenance
-
-Keep this as a small feature index, not a complete symbol dump. Use current source for details, update affected paths/symbols when files move or behavior changes, and avoid line-number references that become stale. Older `resources/CLAUDE.md` architecture descriptions of WebSocket/FireRed are not authoritative for this snapshot.
-
-- Shared ASR timing: config/defaults.py defines ASR_SAMPLE_RATE, ASR_VAD_FRAME_MS, ASR_VAD_FRAME_SAMPLES and PERIODIC_FIRST_TRIGGER_MS. Capture, native ABI input, interval validation and desktop metadata derive from these values. The UI uses meta.asrTiming for interval steps and Max speech bounds (0.020 s legacy, 0.040 s periodic). Saved 2048 ms migrates to 2000 ms; other legacy 32 ms intervals floor to the 20 ms grid at load/startup, while new invalid transactions are rejected.
+- Update existing entries in place when features change. Remove stale paths,
+  symbols, descriptions, and redundant entries. Add a new entry only when it
+  materially improves navigation.
+- Use brief paths, key symbols, and dependency directions. Link to the relevant
+  source or regression test for details. Avoid duplicating the same information
+  in tables, lists, and execution flows.
+- Leave algorithms, parameter values, protocol schemas, implementation details,
+  migration history, and exhaustive test inventories in their respective source
+  files, tests, or dedicated documentation. Include a behavioral invariant only
+  when it is necessary to understand a cross-module dependency.
+- For every edit, verify the affected paths and symbols against current source.
+  Review the diff and file size before finishing. If the map approaches or
+  exceeds 10 KB, consolidate related entries and remove obsolete material before
+  expanding it further. Keep any necessary exception focused on navigation.
