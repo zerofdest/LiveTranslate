@@ -60,7 +60,7 @@ def validate(settings, group="all"):
     targets = {
         "crispasr": (asr.get("crispasr_path"), None),
         "asr": (asr.get("model_path"), asr["asr_model"]),
-        "vad": (asr.get("vad_model_path"), VAD_DEFAULT),
+        "vad": (asr.get("model_path"), VAD_DEFAULT),
         "llama": (local.get("llama_path"), None),
         "translation": (local.get("model_path"), local["model"]),
     }

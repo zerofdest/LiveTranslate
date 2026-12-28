@@ -1,3 +1,12 @@
+// ASR and VAD intentionally share a directory, while their asset keys remain independent.
+export function assetTarget(settings, group) {
+  const a = settings.crispasr_local, l = settings.llama_cpp_local
+  return {
+    crispasr:[a.crispasr_path], llama:[l.llama_path], asr:[a.model_path,a.asr_model],
+    vad:[a.model_path,a.vad_model], translation:[l.model_path,l.model],
+  }[group]
+}
+
 // Draft snapshots are plain values shared with Python. A deep copy also unwraps Vue proxies.
 export const clone = value => JSON.parse(JSON.stringify(value))
 

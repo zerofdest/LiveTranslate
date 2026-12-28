@@ -71,7 +71,6 @@ export async function connect() {
     if (event === 'settings' && view === 'main') settings.value = data
     if (event === 'settings' && view === 'settings' && settings.value)
       settings.value = {...data, models:settings.value.models}
-    if (event === 'restart' && view === 'main') quit()
     publish(event, data)
   })
   await win.listen('native', ({payload}) => publish('native', payload))

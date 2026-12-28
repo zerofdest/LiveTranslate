@@ -2,6 +2,12 @@
 use serde_json::{json, Value};
 
 pub const MAX_FRAME: u64 = 16 * 1024 * 1024;
+// Reserved native request, independent of any webview's RPC promises.
+pub const RESTART_REQUEST_ID: &str = "main-native-restart";
+
+pub fn is_restart_event(msg: &Value) -> bool {
+    msg.get("id").is_none() && msg["event"].as_str() == Some("restart")
+}
 
 pub fn encode(label: &str, id: &str, method: &str, params: &Value) -> Result<Vec<u8>, String> {
     if !params.is_object() || id.len() > 100 {
@@ -63,6 +69,19 @@ mod tests {
         assert!(encode("subtitle", "subtitle-abc", "commit", &json!({})).is_err());
         assert!(encode("subtitle", "subtitle-abc", "background", &json!({})).is_ok());
         assert!(encode("main", "main-abc", "ready", &Value::Null).is_err());
+    }
+
+    #[test]
+    fn native_restart_uses_main_request_and_only_backend_event_closes_app() {
+        let bytes = encode("main", RESTART_REQUEST_ID, "restart", &json!({})).unwrap();
+        let request: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(request["method"], "restart");
+        assert_eq!(request["id"], RESTART_REQUEST_ID);
+        assert!(encode("subtitle", "subtitle-abc", "restart", &json!({})).is_err());
+        assert!(is_restart_event(&json!({"event":"restart","data":{}})));
+        assert!(!is_restart_event(&json!({"id":RESTART_REQUEST_ID,"result":{"restart":true}})));
+        assert!(!is_restart_event(&json!({"id":"main-1","event":"restart"})));
+        assert!(!is_restart_event(&json!({"event":"shutdown"})));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 import { emitTo } from '@tauri-apps/api/event'
 import { computed, ref, watch } from 'vue'
+import { assetTarget } from './settings/fields.js'
 import { win, settings as s, native, rpc, t, patch, ask, show, download, apply, notify } from './bridge.js'
 
 const local = 'llama_cpp_local'
@@ -83,12 +84,11 @@ export function useQuick(meta) {
     const status = await rpc('validate',{settings:next,group:'all'})
     for (const [group,item] of Object.entries(status)) {
       if (item.ready) continue
-      const a=next.crispasr_local, l=next[local]
-      const target = {asr:[a.asr_model,a.model_path],vad:[a.vad_model,a.vad_model_path],translation:[l.model,l.model_path]}[group]
-      if (!target) { notify(item.message); return show('settings') }
+      const [path, model] = assetTarget(next, group) || []
+      if (!model) { notify(item.message); return show('settings') }
       await win.show()
       if (!await ask(item.message,[[false,t('local_cancel')],[true,t('local_download')]])) return
-      if (!await download(group,target[0],target[1] || meta.folders[group])) return
+      if (!await download(group,model,path?.trim() || meta.folders[group])) return
     }
     await patch(changes)
   }

@@ -161,6 +161,7 @@ class Runtime:
         self._pipeline = None
         self._pending = None
         self._restart = False
+        self._manual_restart = False
         self._startup_failed = False
         self._ack_revision = 0 if managed else None
         self._running_revision = None
@@ -275,7 +276,7 @@ class Runtime:
                 pending = self._pending
                 if pending and self._flush():
                     self.service.activate_pending()
-                    self._restart = pending["restart"]
+                    self._restart = pending["restart"] or self._manual_restart
                     if not self._restart and self._running_revision is not None:
                         self._running_revision = self.service.revision
                     self._publish_status()
@@ -315,13 +316,33 @@ class Runtime:
             self._publish_status()
         return self._reply()
 
+    def _request_restart(self):
+        """Restart the committed configuration, without another settings write."""
+        if self._stopped.is_set():
+            raise RuntimeError("Desktop runtime is closing")
+        if self._manual_restart:
+            return {"restart": self._restart}
+        self._manual_restart = True
+        # Already persisted changes may still be awaiting the supervisor.
+        # Keep the same immutable revision and let the maintenance loop retry.
+        if self._pending is None:
+            self._restart = True
+            self._emit("restart", {})
+        else:
+            self._warn(t("settings_sync_pending"))
+        return {"restart": self._restart}
+
     def handle(self, method, params):
         if method == "devices":
             return devices()
         if method == "source":
             return self._source(params)
         with self._lock:
-            if self._stopped.is_set() or self._restart:
+            if method == "restart":
+                if params:
+                    raise ValueError("Unexpected restart parameters")
+                return self._request_restart()
+            if self._stopped.is_set() or self._restart or self._manual_restart:
                 raise RuntimeError("Desktop runtime is closing")
             if method == "patch":
                 return self._commit(params["changes"])
@@ -352,7 +373,7 @@ class Runtime:
         if language not in dict(SOURCE_LANGUAGES):
             raise ValueError("Unsupported source language")
         with self._lock:
-            if self._stopped.is_set() or self._restart:
+            if self._stopped.is_set() or self._restart or self._manual_restart:
                 raise RuntimeError("Desktop runtime is closing")
             local = self.service.get(CRISPASR_SETTINGS)
             preferences = self.service.get(ASR_LANGUAGE_MODELS_KEY)
@@ -375,7 +396,8 @@ class Runtime:
             asset, path, lambda: generation != self._source_generation or self._stopped.is_set()
         )
         with self._lock:
-            if generation != self._source_generation or self._stopped.is_set() or self._restart:
+            if (generation != self._source_generation or self._stopped.is_set()
+                    or self._restart or self._manual_restart):
                 return self._reply()
             if not available:
                 if model == HAAS_ASR_MODEL and self.service.get(_DISMISSED) is True:
@@ -392,7 +414,7 @@ class Runtime:
             self._stopped.set()
             if self._pending is not None:
                 pending = self._pending
-                self._restart = self._flush() and pending["restart"]
+                self._restart = self._flush() and (pending["restart"] or self._manual_restart)
             self.service.discard_pending()
         if self._maintenance is not None:
             self._maintenance.join()

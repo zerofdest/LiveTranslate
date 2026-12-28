@@ -1,13 +1,15 @@
 <script setup>
 import { computed, inject, watch } from 'vue'
-import { RefreshCw } from '@lucide/vue'
+import { Download, RefreshCw } from '@lucide/vue'
 import AssetPath from './AssetPath.vue'
+import AssetProbe from './AssetProbe.vue'
 import FontPicker from './FontPicker.vue'
 import NumberInput from './NumberInput.vue'
 import { maxInterval } from './fields.js'
 
-const { t, draft, meta, devices, refreshDevices, scanning } = inject('editor')
+const { t, draft, meta, devices, refreshDevices, scanning, check, chooseDownload } = inject('editor')
 const asr = draft.crispasr_local
+watch(() => asr.asr_model, () => check('asr'))
 const timing = meta.asrTiming
 const intervalStep = timing.periodicIntervalStepMs
 const mode = computed(() => asr.periodic_asr ? asr.periodic_asr_parameters : asr)
@@ -64,16 +66,29 @@ function withSaved(list, saved, special) {
     <h3>{{ t('group_crispasr_local') }}</h3>
     <div class="fields">
       <AssetPath group="crispasr" :label="t('crispasr_path')" />
-      <label>{{ t('crispasr_asr_model') }}
-        <select v-model="asr.asr_model">
-          <option v-for="model in meta.asrModels" :key="model">{{ model }}</option>
-        </select>
-      </label>
-      <label>{{ t('crispasr_vad_model') }}
-        <input value="silero+euphon" readonly aria-readonly="true" spellcheck="false">
-      </label>
       <AssetPath group="asr" :label="t('local_model_path')" />
-      <AssetPath group="vad" :label="t('crispasr_vad_model_path')" />
+      <div id="asset-asr" class="model-row wide">
+        <label for="asr-model">{{ t('crispasr_asr_model') }}</label>
+        <div class="path-row">
+          <select id="asr-model" v-model="asr.asr_model">
+            <option v-for="model in meta.asrModels" :key="model">{{ model }}</option>
+          </select>
+          <button :aria-label="t('local_download') + ' · ' + t('crispasr_asr_model')" @click="chooseDownload('asr')">
+            <Download :size="15"/>{{ t('local_download') }}
+          </button>
+        </div>
+        <AssetProbe group="asr" />
+      </div>
+      <div id="asset-vad" class="model-row wide">
+        <label for="vad-model">{{ t('crispasr_vad_model') }}</label>
+        <div class="path-row">
+          <input id="vad-model" :value="asr.vad_model" readonly aria-readonly="true" spellcheck="false">
+          <button :aria-label="t('local_download') + ' · ' + t('crispasr_vad_model')" @click="chooseDownload('vad')">
+            <Download :size="15"/>{{ t('local_download') }}
+          </button>
+        </div>
+        <AssetProbe group="vad" />
+      </div>
     </div>
   </section>
 
@@ -98,6 +113,7 @@ function withSaved(list, saved, special) {
 </template>
 
 <style scoped>
+.model-row { display:grid; gap:6px; }
 .spinning { animation: checking 1s infinite linear; }
 @keyframes checking { to { transform: rotate(360deg); } }
 </style>

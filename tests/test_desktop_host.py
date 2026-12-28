@@ -213,13 +213,35 @@ def test_first_run_can_cancel_failed_download_then_retry_over_tcp(monkeypatch, t
         assert len(calls) == 8
 
 
+def test_native_restart_request_exits_managed_host_without_renderer_reply(monkeypatch, tmp_path):
+    path = tmp_path / "settings.json"
+    monkeypatch.setattr(store, "SETTINGS_FILE", path)
+    saved = {"translation_backend": "openai_compatible"}
+    path.write_text(json.dumps(saved), encoding="utf-8")
+    before = path.read_bytes()
+    desktop = host.Desktop()
+    app = runtime.Runtime(deepcopy(STARTUP_CONFIG), saved, True,
+                          None, None, Mock(), desktop.emit)
+    app._pipeline = Mock()
+    ack = Mock(side_effect=AssertionError("Manual restart must not write settings"))
+    monkeypatch.setattr(runtime, "managed_request", ack)
+    with _connected(monkeypatch, tmp_path, desktop, app, exit_code=RESTART_EXIT_CODE) as (peer, _):
+        peer.send("main-native-restart", "restart")
+        # The native shell can close immediately on this trusted event. It
+        # need not wait for the reserved RPC reply or any renderer callback.
+        assert peer.read() == {"event": "restart", "data": {}}
+    assert path.read_bytes() == before
+    ack.assert_not_called()
+    app._pipeline.stop.assert_called_once()
+
+
 def test_validation_checks_dll_model_paths_versions_and_api_bypass(monkeypatch, tmp_path):
     settings = setup.Setup().settings()
     folder = tmp_path / "模型 目錄"
     folder.mkdir()
     asr = settings["crispasr_local"]
     local = settings["llama_cpp_local"]
-    asr.update(crispasr_path=str(folder), model_path=str(folder), vad_model_path=str(folder))
+    asr.update(crispasr_path=str(folder), model_path=str(folder))
     local.update(llama_path=str(folder), model_path=str(folder))
     assert all(not status["ready"] for status in editor.validate(settings).values())
     for name in (editor.CRISPASR_EXECUTABLE, editor.LLAMA_EXECUTABLE,

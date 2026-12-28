@@ -28,6 +28,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             bridge::request,
+            bridge::restart_app,
             passthrough::overlay_through,
             windows::open_window,
             tray::tray_labels,

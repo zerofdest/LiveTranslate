@@ -118,7 +118,14 @@ def run(url, browser, tmp):
         return main.evaluate("calls.findLast(c=>c.cmd==='tray_choices').p")
 
     labels = main.evaluate("calls.findLast(c=>c.cmd==='tray_labels').p.labels")
-    assert set(labels) == {'settings','logs','subtitle','source','target','asr','models','ui','glossary','quit'}
+    assert set(labels) == {'settings','logs','subtitle','source','target','asr','models','ui','glossary','restart','quit'}
+    assert labels['restart'] == i18n.t('restart')
+    assert main.locator('.top button').evaluate_all(
+        "buttons=>buttons.slice(-3).map(button=>button.title)"
+    ) == [i18n.t('restart'), i18n.t('hide'), i18n.t('quit')]
+    # The browser shim records the native command but does not exit the app.
+    main.get_by_role('button', name=i18n.t('restart'), exact=True).click()
+    main.wait_for_function("calls.some(c=>c.cmd==='restart_app')")
     assert all(not name.startswith((' ', '✓')) for name in labels.values())
     menu = tray()
     assert menu['subtitle'] is True and set(menu['choices']) == {'source','target','asr','translation','ui'}
@@ -214,6 +221,29 @@ def run(url, browser, tmp):
     shot(settings,'settings')
     # Any editor mount, including automatic recovery, probes once before interaction.
     assert font_requests(settings) == 1
+    # Both download dialogs use the single editable ASR/VAD folder; cancel
+    # without fetching any model files.
+    shared_path = settings.locator('#dir-asr')
+    assert shared_path.count() == 1 and settings.locator('#dir-vad').count() == 0
+    assert settings.locator('#asset-model-path .path-row button').count() == 2
+    original_path = shared_path.input_value()
+    model_folder = str(Path(tmp) / 'shared-models')
+    shared_path.fill(model_folder)
+    shared_path.press('Tab')
+    for group in ('asr', 'vad'):
+        button = settings.locator(f'#asset-{group} .path-row button')
+        assert button.count() == 1
+        button.click()
+        download_dialog = settings.locator('dialog[open]')
+        download_dialog.wait_for()
+        assert model_folder in download_dialog.locator('code').inner_text()
+        if group == 'vad':
+            assert 'ggml-silero-v6.3.0.bin' in download_dialog.inner_text()
+            assert 'euphon-vad-r-q8_0.gguf' in download_dialog.inner_text()
+        download_dialog.locator('.actions button').first.click()
+        download_dialog.wait_for(state='hidden')
+    shared_path.fill(original_path)
+    shared_path.press('Tab')
     settings.evaluate("signal('editor-intent',{language:'ja'})")
     settings.wait_for_function("document.querySelectorAll('.editor select')[2].value==='ja'")
     assert app.settings()['ui_lang']=='zh_TW'

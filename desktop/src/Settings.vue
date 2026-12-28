@@ -9,7 +9,7 @@ import AudioPanel from './settings/AudioPanel.vue'
 import TranslationPanel from './settings/TranslationPanel.vue'
 import StylePanel from './settings/StylePanel.vue'
 import SubtitlePanel from './settings/SubtitlePanel.vue'
-import { clone } from './settings/fields.js'
+import { assetTarget, clone } from './settings/fields.js'
 import { reportNames } from './settings/reports.js'
 
 const props = defineProps({ settings: Object, meta: Object, firstRun: Boolean, initialTab: String })
@@ -112,7 +112,7 @@ function probeSettings() {
     translation_backend: draft.translation_backend,
     crispasr_local: {
       crispasr_path: a.crispasr_path, asr_model: a.asr_model, model_path: a.model_path,
-      vad_model: a.vad_model, vad_model_path: a.vad_model_path,
+      vad_model: a.vad_model,
     },
     llama_cpp_local: { llama_path: l.llama_path, model: l.model, model_path: l.model_path },
   }
@@ -156,11 +156,7 @@ async function copyLink() {
 }
 async function chooseDownload(group, confirming = false) {
   if (closed || resolveChoice || (busy.value && !confirming)) return false
-  const a = draft.crispasr_local, l = draft.llama_cpp_local
-  const [path, key] = {
-    crispasr:[a.crispasr_path], llama:[l.llama_path], asr:[a.model_path,a.asr_model],
-    vad:[a.vad_model_path,a.vad_model], translation:[l.model_path,l.model],
-  }[group]
+  const [path, key] = assetTarget(draft, group)
   const directory = path?.trim() || meta.folders[group]
   choice.value = { group, directory, key:key || Object.keys(meta.assets[group])[0], runtime:!key }
   copied.value = false

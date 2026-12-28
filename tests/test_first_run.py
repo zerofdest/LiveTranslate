@@ -65,6 +65,8 @@ def test_plan_matrix(version, choice, crisp, llama, memory, asr, plamo):
     patch = plan.settings_patch()
     assert patch["translation_backend"] == "llama_cpp_local"
     assert patch["crispasr_local"]["asr_model"] == asr
+    assert patch["crispasr_local"]["model_path"] == ""
+    assert "vad_model_path" not in patch["crispasr_local"]
     assert patch["llama_cpp_local"]["model"] == filenames[3]
 
 

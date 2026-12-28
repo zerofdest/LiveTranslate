@@ -126,5 +126,4 @@ def asr_restart_key(settings):
         local.get("asr_model") or ASR_DEFAULT,
         resolve_user_path(local.get("model_path") or MODEL_DIR).resolve(),
         VAD_DEFAULT,
-        resolve_user_path(local.get("vad_model_path") or MODEL_DIR).resolve(),
     )

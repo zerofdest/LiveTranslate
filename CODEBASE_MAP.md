@@ -51,7 +51,8 @@ same generation and translator. A silence trigger discards it before replay.
 | Debug preload or logs | `app.py` starts preload. See `startup.py` for timing and `asr/diagnostics.py` for native logs. |
 | Locate settings or repair a failed load | `paths.py`, `launcher.py` (`_load_bootstrap`), `config/settings.py`, `storage/atomic.py` |
 | Change a setting | See `config/defaults.py` for defaults, `config/normalize.py` for startup, `desktop/editor.py` for validation and `config/service.py` for `SettingsService.commit_changes`. |
-| Debug restart or stale settings | `desktop/runtime.py` tracks saved, acknowledged and running revisions. Follow `config/ipc.py` to `SettingsCoordinator` in `launcher.py`. |
+| Debug restart or stale settings | `desktop/runtime.py` tracks saved, acknowledged and running revisions. Manual restart uses `restart_app` / `request_restart` in the Tauri bridge, waits for pending settings acknowledgement, and closes the native shell on the backend restart event. Follow `config/ipc.py` to `SettingsCoordinator` in `launcher.py`. |
+| Change the shared ASR/VAD model folder | `crispasr_local.model_path` is used for both model types: `asr/crispasr.py` loads them, `desktop/editor.py` validates them, and `desktop/src/settings/AudioPanel.vue` provides separate ASR/VAD download buttons. `config/settings.py` removes the legacy VAD path without moving files. |
 | Change ASR model or language | `desktop/runtime.py` (`Runtime._source`) handles model selection and the Haas download prompt. Check `config/languages.py` for constraints and `asr/local_settings.py` for `asr_restart_key`. |
 
 ## Translation backends

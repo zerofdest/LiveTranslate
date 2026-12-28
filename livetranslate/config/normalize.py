@@ -54,7 +54,7 @@ def startup_values(saved):
     asr = dict(raw_asr) if isinstance(raw_asr, dict) else {}
     asr["asr_model"] = asr.get("asr_model") if asr.get("asr_model") in ASR_MODELS else ASR_DEFAULT
     asr["vad_model"] = VAD_DEFAULT  # Fixed ensemble, including legacy saved selections.
-    for key, default in (("crispasr_path", CRISPASR_DIR), ("model_path", MODEL_DIR), ("vad_model_path", MODEL_DIR)):
+    for key, default in (("crispasr_path", CRISPASR_DIR), ("model_path", MODEL_DIR)):
         asr[key] = _path(asr.get(key), default)
     asr_ranges = {
         "max_speech": (MAX_SPEECH_MIN_S, MAX_SPEECH_MAX_S, False),

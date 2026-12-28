@@ -74,6 +74,7 @@ impl Contents {
         }
         menu.append(&item("glossary", "Glossary")?)?;
         separator()?;
+        menu.append(&item("restart", "Restart")?)?;
         menu.append(&item("quit", "Quit")?)?;
         Ok((menu, checks))
     }
@@ -147,6 +148,13 @@ pub async fn tray_choices(
 }
 
 fn action(app: &AppHandle, id: &str) {
+    // Native restart and quit remain available even if the renderer is hidden.
+    if id == "restart" {
+        if let Err(error) = crate::bridge::request_restart(app) {
+            crate::bridge::restart_warning(app, &error);
+        }
+        return;
+    }
     // Native quit remains available even if the renderer failed to initialize.
     if id == "quit" {
         crate::passthrough::stop(app);

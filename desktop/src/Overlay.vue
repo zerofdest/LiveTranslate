@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, reactive, shallowReactive, onMounted, watch, nextTick } from 'vue'
 import { AudioLines, Captions, ArrowRight, Pin, ChevronUp, ChevronDown, Settings2, Ellipsis,
-  Minus, X, Check, Trash2, Copy, ArrowDownToLine, Terminal, BookOpen, MousePointer2, PanelsTopLeft } from '@lucide/vue'
+  RotateCw, Minus, X, Check, Trash2, Copy, ArrowDownToLine, Terminal, BookOpen, MousePointer2, PanelsTopLeft } from '@lucide/vue'
 import { win, settings as s, native, rpc, on, t, patch, show, quit, session, notify, ask, modal, progress, glossaryChoice, savePosition, apply } from './bridge.js'
 import { rgba, updateRow } from './display.js'
 import { restore, resize, observe } from './geometry.js'
@@ -30,7 +30,7 @@ const panel=computed(()=>({
   borderRadius:style.value.border_radius+'px',opacity:style.value.window_opacity/100
 }))
 const trayKeys={
-  ui:'tray_menu_ui_lang',settings:'settings',logs:'window_log',subtitle:'subwin_show',glossary:'tray_glossary',quit:'quit',
+  ui:'tray_menu_ui_lang',settings:'settings',logs:'window_log',subtitle:'subwin_show',glossary:'tray_glossary',restart:'restart',quit:'quit',
   source:'tray_menu_asr_lang',target:'tray_menu_target_lang',asr:'tray_menu_asr_model',models:'tray_menu_translation_model',
 }
 const labels={...trayKeys,clear:'clear_list',through:'click_through',scroll:'auto_scroll',taskbar:'taskbar',subthrough:'subwin_click_through_tray'}
@@ -122,6 +122,7 @@ async function action(key) {
     return select(key.slice(0,i),key.slice(i+1))
   }
   if (key==='settings') return openEditor(null)
+  if (key==='restart') return native('restart_app')
   if (key==='quit') return quit()
   if (key==='hide') return win.hide()
   if (key==='show') { options.through=false; return syncThrough() }
@@ -187,6 +188,7 @@ onMounted(async()=>{
       <button class="ico" :title="t('settings')" @click="action('settings')"><Settings2/></button>
       <button class="ico" :title="t('tray_menu_overlay')" @pointerdown.stop @click="menu=!menu;context=null"><Ellipsis/></button>
       <div class="divider"></div>
+      <button class="ico" :title="t('restart')" :aria-label="t('restart')" @click="action('restart').catch(notify)"><RotateCw/></button>
       <button class="ico" :title="t('hide')" @click="action('hide')"><Minus/></button>
       <button class="ico exit" :title="t('quit')" @click="action('quit')"><X/></button>
     </div>

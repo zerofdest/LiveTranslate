@@ -237,9 +237,11 @@ class Desktop:
         if method == "cancel":
             self.downloads.cancel()
             return True
+        if method == "restart" and (self.setup or view != "main"):
+            raise ValueError("Restart is only available in the running overlay")
         if self.setup:
             return self.runtime.handle(method, params, self.downloads)
-        if method not in {"patch", "source", "commit", "disableGlossary"}:
+        if method not in {"patch", "source", "commit", "disableGlossary", "restart"}:
             raise ValueError("Unknown desktop request")
         result = self.runtime.handle(method, params)
         if isinstance(result, dict) and result.get("settings"):

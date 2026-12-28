@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { bounded, clone, imagePath, maxInterval, modelRecord, parseExtra } from '../src/settings/fields.js'
+import { assetTarget, bounded, clone, imagePath, maxInterval, modelRecord, parseExtra } from '../src/settings/fields.js'
 
 test('periodic intervals use the configured VAD frame step up to half Max speech', () => {
   const step = 20
@@ -75,4 +75,19 @@ test('subtitle images inside the install folder remain portable', () => {
   for (const file of ['C:/backgrounds/pic.png', 'D:/LiveTranslate-backup/demo.png']) {
     assert.equal(imagePath(file, root), file)
   }
+})
+
+test('ASR and VAD downloads always use the shared model directory', () => {
+  const settings = {
+    crispasr_local: { crispasr_path:'C:/crispasr', model_path:'D:/models', asr_model:'haas-ja-v1.5',
+      vad_model:'silero+euphon', vad_model_path:'D:/obsolete-vad' },
+    llama_cpp_local: { llama_path:'C:/llama', model_path:'E:/translation', model:'plamo' }
+  }
+  assert.deepEqual(assetTarget(settings, 'asr'), ['D:/models','haas-ja-v1.5'])
+  assert.deepEqual(assetTarget(settings, 'vad'), ['D:/models','silero+euphon'])
+  assert.deepEqual(assetTarget(settings, 'translation'), ['E:/translation','plamo'])
+  assert.deepEqual(assetTarget(settings, 'crispasr'), ['C:/crispasr'])
+  settings.crispasr_local.model_path = ''
+  assert.deepEqual(assetTarget(settings, 'asr'), ['', 'haas-ja-v1.5'])
+  assert.deepEqual(assetTarget(settings, 'vad'), ['', 'silero+euphon'])
 })

@@ -100,7 +100,6 @@ class QuickSetupPlan:
                 "crispasr_path": "",
                 "model_path": "",
                 "asr_model": self.asr_model,
-                "vad_model_path": "",
                 "vad_model": VAD_DEFAULT,
             },
             LOCAL_BACKEND: {

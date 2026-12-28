@@ -1,5 +1,5 @@
 //! The launcher is the only server. The webviews never receive its port or token.
-use crate::protocol::{encode, targets, MAX_FRAME};
+use crate::protocol::{encode, is_restart_event, targets, MAX_FRAME, RESTART_REQUEST_ID};
 use serde_json::{json, Value};
 use std::{
     env,
@@ -9,7 +9,7 @@ use std::{
     thread,
     time::Duration,
 };
-use tauri::{AppHandle, Emitter, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
 pub struct Bridge(SyncSender<Vec<u8>>);
 
@@ -35,8 +35,33 @@ pub fn request(
     method: String,
     params: Value,
 ) -> Result<(), String> {
+    if id == RESTART_REQUEST_ID {
+        return Err("Reserved desktop request ID".into());
+    }
     let bytes = encode(window.label(), &id, &method, &params)?;
     bridge.0.try_send(bytes).map_err(|e| e.to_string())
+}
+
+// Use the same authenticated backend queue for both restart entry points.
+// No process is terminated until Python confirms that it can restart safely.
+pub fn request_restart(app: &AppHandle) -> Result<(), String> {
+    let bridge = app.state::<Bridge>();
+    let bytes = encode("main", RESTART_REQUEST_ID, "restart", &json!({}))?;
+    bridge.0.try_send(bytes).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn restart_app(window: WebviewWindow) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Only the overlay can request restart".into());
+    }
+    request_restart(window.app_handle())
+}
+
+pub fn restart_warning(app: &AppHandle, error: &str) {
+    let _ = app.emit_to("main", "backend-main", json!({
+        "event": "warning", "data": {"text": error}
+    }));
 }
 
 // A bounded writer queue keeps the UI thread free, including during Python shutdown.
@@ -90,6 +115,18 @@ fn read_frames(app: &AppHandle, stream: TcpStream) -> io::Result<()> {
             ));
         }
         let msg: Value = serde_json::from_slice(&line)?;
+        // Acknowledged restart events are handled by the native shell, even
+        // when the overlay webview is hidden or unresponsive. The reader's
+        // normal exit path closes Tauri and lets Python drain its workers.
+        if is_restart_event(&msg) {
+            return Ok(());
+        }
+        if msg["id"].as_str() == Some(RESTART_REQUEST_ID) {
+            if let Some(error) = msg["error"].as_str() {
+                restart_warning(app, error);
+            }
+            continue;
+        }
         // Scope both the target AND the event name. Tauri's unscoped listen()
         // would otherwise also observe events targeted at a different window.
         for &label in targets(&msg) {

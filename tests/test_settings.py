@@ -64,7 +64,7 @@ def test_haas_source_language_is_normalized_in_committed_settings(service):
     assert effective["asr_model"] == "haas-ja-v1.5"
     assert effective["model_path"] == "custom-models"
     assert effective["vad_model"] == "silero+euphon"
-    assert effective["vad_model_path"] == "custom-vad"
+    assert "vad_model_path" not in effective
     restored = SettingsService(deepcopy(STARTUP_CONFIG), saved, path=path)
     assert restored.snapshot()["asr_language"] == "ja"
 

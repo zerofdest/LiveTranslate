@@ -36,7 +36,7 @@ LiveTranslate では、音声認識と翻訳の言語をそれぞれのメニュ
 
 1. [Releases](https://github.com/zerofdest/LiveTranslate/releases) から `Livetranslate-Windows-x64.zip` をダウンロードして展開し、`LiveTranslate.exe` を実行します。ソースコードから起動する場合は、[ソースコードからの起動手順](docs/INSTALLATION.md#run-from-source)を参照してください。
 2. 初回起動時に **クイックセットアップ** を選び、GPU の検出が終わったら **ダウンロード** を押します。LiveTranslate がハードウェアに合わせて CrispASR v0.8.62、llama.cpp b13141、モデルを選択し、Silero と Euphon をダウンロードします。既存の実行環境や外部翻訳サービスを利用する場合は、**Custom（カスタム）** を選びます。
-3. カスタムを選んだ場合は、**設定 → VAD / ASR** で CrispASR のディレクトリ、ASR モデル、2 つの VAD モデルファイルを格納したディレクトリを指定します。続いて、再生デバイス、マイク、またはその両方を選びます。
+3. カスタムを選んだ場合は、**設定 → VAD / ASR** で CrispASR のディレクトリ、ASR と 2 つの VAD モデルファイルに共通のモデルパス、ASR モデルを指定します。各モデルの横にあるダウンロードボタンからモデルを取得できます。続いて、再生デバイス、マイク、またはその両方を選びます。
 4. ローカル翻訳を手動で設定するには、**設定 → 翻訳** で **llama.cpp Local** を選び、llama.cpp と GGUF モデルのディレクトリを指定します。既存の翻訳サービスを使う場合は、**OpenAI-compatible API** を選び、API のベース URL、モデル ID、サービスが要求する API キーを入力します。原文と翻訳先の言語を選んで **確認** を押し、音声を再生するかマイクに向かって話して、字幕が表示されることを確認します。
 
 ## Custom

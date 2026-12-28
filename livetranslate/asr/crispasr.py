@@ -83,14 +83,14 @@ class ASRSettings:
                 raise ValueError(f"Periodic ASR interval must be a positive multiple of {PERIODIC_INTERVAL_STEP_MS} ms, at most half of Max speech")
         if not (0 <= neg <= threshold <= 1) or not (0 <= silence <= 2**31 - 1):
             raise ValueError("VAD requires 0 <= neg_threshold <= threshold <= 1 and nonnegative silence duration")
-        vad_dir = resolve_user_path(settings.get("vad_model_path") or MODEL_DIR).resolve()
+        model_dir = resolve_user_path(settings.get("model_path") or MODEL_DIR).resolve()
         silero, euphon = VAD_MODELS[VAD_DEFAULT]
         return cls(
             resolve_user_path(settings.get("crispasr_path") or CRISPASR_DIR).resolve(),
-            resolve_user_path(settings.get("model_path") or MODEL_DIR).resolve() / ASR_MODELS[asr_model].filename,
-            vad_dir / silero.filename,
+            model_dir / ASR_MODELS[asr_model].filename,
+            model_dir / silero.filename,
             BACKENDS[asr_model], source_language_selection(language, asr_model), threshold, neg, silence,
-            max_speech, speech, periodic, interval, euphon_path=vad_dir / euphon.filename,
+            max_speech, speech, periodic, interval, euphon_path=model_dir / euphon.filename,
         )
 
 

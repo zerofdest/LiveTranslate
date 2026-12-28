@@ -23,6 +23,9 @@ def _migrate_settings(settings, *, migrate_periodic_timing=False):
     asr = settings.get(CRISPASR_SETTINGS)
     if isinstance(asr, dict):
         asr = {**asr, "vad_model": VAD_DEFAULT}
+        # Keep the existing ASR directory (or its default). Both model types
+        # now use it; never move or delete files from the retired VAD folder.
+        asr.pop("vad_model_path", None)
         if asr.get("asr_model") == "haas-ja-v1.0":
             asr["asr_model"] = HAAS_ASR_MODEL
         periodic = asr.get("periodic_asr_parameters")
