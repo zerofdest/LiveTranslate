@@ -28,7 +28,7 @@ function background(color, opacity) {
     <div class="sample">
       <div :style="{ background:background(style.bg_color, style.bg_opacity), borderRadius:style.border_radius + 'px', opacity:style.window_opacity / 100 }">
         <div :style="{ background:background(style.header_color, style.header_opacity) }">
-          <small :style="{color:style.timestamp_color}">LiveTranslate · 12:34:56</small>
+          <small :style="{color:style.timestamp_color}">LiveTranslate · <span class="font-mono">12:34:56</span></small>
         </div>
         <div>
           <div :style="{ color:style.original_color, fontFamily:style.original_font_family, fontSize:style.original_font_size + 'pt' }">

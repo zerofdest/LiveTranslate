@@ -1,12 +1,12 @@
 import { emitTo } from '@tauri-apps/api/event'
 import { computed, ref, watch } from 'vue'
 import { assetTarget } from './settings/fields.js'
-import { win, settings as s, native, rpc, t, patch, ask, show, download, apply, notify } from './bridge.js'
+import { win, settings as s, native, rpc, t, uiParts, validationMessage, patch, ask, show, download, apply, notify } from './bridge.js'
 
 const local = 'llama_cpp_local'
 const api = 'openai_compatible'
 const choices = () => [[false,t('local_cancel')],[true,t('settings_confirm')]]
-const confirmSwitch = name => ask(t('switch_model',{name}),choices())
+const confirmSwitch = name => ask(uiParts('switch_model',{name}),choices())
 
 export function useQuick(meta) {
   const busy=ref(false)
@@ -53,7 +53,7 @@ export function useQuick(meta) {
       const options=[[false,t('local_cancel')]]
       if (name==='haas-ja-v1.5') options.push(['dismiss',t('dismiss_reminder')])
       options.push([true,t('local_download')])
-      const answer=await ask(t('download_model',{name}),options)
+      const answer=await ask(uiParts('download_model',{name}),options)
       if (answer==='dismiss') return apply(await rpc('source',{language,dismiss:true}))
       if (!answer || !await download('asr',name,result.directory)) return
     }
@@ -85,9 +85,9 @@ export function useQuick(meta) {
     for (const [group,item] of Object.entries(status)) {
       if (item.ready) continue
       const [path, model] = assetTarget(next, group) || []
-      if (!model) { notify(item.message); return show('settings') }
+      if (!model) { notify(validationMessage(item)); return show('settings') }
       await win.show()
-      if (!await ask(item.message,[[false,t('local_cancel')],[true,t('local_download')]])) return
+      if (!await ask(validationMessage(item),[[false,t('local_cancel')],[true,t('local_download')]])) return
       if (!await download(group,model,path?.trim() || meta.folders[group])) return
     }
     await patch(changes)

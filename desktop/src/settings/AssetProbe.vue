@@ -1,19 +1,21 @@
 <script setup>
 import { computed, inject } from 'vue'
+import { uiParts, validationMessage } from '../bridge.js'
+import UiText from '../UiText.vue'
 import { CircleCheck, CircleAlert, RefreshCw } from '@lucide/vue'
 
 const props = defineProps({ group: String })
-const { t, status, check } = inject('editor')
+const { status, check } = inject('editor')
 const result = computed(() => status[props.group])
 </script>
 
 <template>
-  <button class="probe ghost" :class="result?.ready === false ? 'failed' : ''"
+  <button class="probe ghost" :class="{failed:result?.ready === false}"
           :disabled="result?.pending" @click="check(group)">
     <CircleCheck v-if="result?.ready" :size="14" class="valid"/>
     <CircleAlert v-else-if="result?.ready === false" :size="14"/>
     <RefreshCw v-else :size="13" :class="{ spinning: result?.pending }"/>
-    {{ result?.message || t('local_check_on_focus_out') }}
+    <span><UiText :message="validationMessage(result) || uiParts('local_check_on_focus_out')"/></span>
   </button>
 </template>
 

@@ -82,8 +82,20 @@ Paths in this section start at [livetranslate/translation/](livetranslate/transl
 | Overlay and monitoring | Under `desktop/src/`, see `Overlay.vue`, `Monitor.vue`, `LogView.vue` and `geometry.js`. |
 | Subtitle layout and timing | `livetranslate/subtitles/lines.py`, `desktop/src/Subtitle.vue`, `desktop/src/display.js` and `desktop/src/settings/SubtitlePanel.vue` |
 | OBS Browser Source | `livetranslate/desktop/obs.py` serves snapshots. `livetranslate/resources/obs/overlay.js` renders them. |
+| Font policy | `desktop/src/theme.css` owns UI/system/monospace families. `App.vue` applies the saved UI family; `UiText.vue` and `bridge.js` split localized copy from interpolated data. |
 | Localization | `desktop/src/strings.json`, `livetranslate/i18n.py` and `livetranslate/resources/locales/` |
 | Benchmark vs. changelog | `desktop/src/settings/reports.js` supplies benchmark summaries. `livetranslate/desktop/metadata.py` supplies the GitHub link and loads separate notes from `livetranslate/resources/changelog/`. |
+
+### UI fonts
+
+Fixed interface copy (including labels, buttons, fixed language/menu choices, units,
+localized state labels, and bundled reports/notes) inherits the UI family.
+Editable values, hardware/model/font names, paths, runtime errors and other variable data
+use the system family (`font-system`); logs, timestamps, diagnostic numbers, code and prompt
+editors use `font-mono`. For mixed messages use `uiParts(key, values)` with `UiText`;
+opaque backend messages use the system family. Validation retains its formatted message
+and provides its localization key and values separately. Native Windows menus, dialogs
+and tooltips remain system-managed; caption and preview text retain their independent settings.
 
 ## Build and verify
 

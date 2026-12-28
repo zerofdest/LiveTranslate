@@ -32,17 +32,17 @@ function withSaved(list, saved, special) {
     </h3>
     <div class="fields">
       <label>{{ t('label_audio') }}
-        <select id="audio_device" v-model="draft.audio_device">
-          <option :value="null">{{ t('system_default') }}</option>
-          <option value="__disabled__">{{ t('audio_disabled') }}</option>
-          <option v-for="device in withSaved(devices.outputs, draft.audio_device, '__disabled__')" :key="device">{{ device }}</option>
+        <select id="audio_device" v-model="draft.audio_device" :class="{'font-system':draft.audio_device != null && draft.audio_device !== '__disabled__'}">
+          <option class="font-ui" :value="null">{{ t('system_default') }}</option>
+          <option class="font-ui" value="__disabled__">{{ t('audio_disabled') }}</option>
+          <option class="font-system" v-for="device in withSaved(devices.outputs, draft.audio_device, '__disabled__')" :key="device">{{ device }}</option>
         </select>
       </label>
       <label>{{ t('label_mic') }}
-        <select id="mic_device" v-model="draft.mic_device">
-          <option :value="null">{{ t('mic_disabled') }}</option>
-          <option value="__default__">{{ t('system_default') }}</option>
-          <option v-for="device in withSaved(devices.inputs, draft.mic_device, '__default__')" :key="device">{{ device }}</option>
+        <select id="mic_device" v-model="draft.mic_device" :class="{'font-system':draft.mic_device != null && draft.mic_device !== '__default__'}">
+          <option class="font-ui" :value="null">{{ t('mic_disabled') }}</option>
+          <option class="font-ui" value="__default__">{{ t('system_default') }}</option>
+          <option class="font-system" v-for="device in withSaved(devices.inputs, draft.mic_device, '__default__')" :key="device">{{ device }}</option>
         </select>
       </label>
       <label>{{ t('label_ui_lang') }}
@@ -55,7 +55,7 @@ function withSaved(list, saved, special) {
     <h4>{{ t('label_asr_language_models') }}</h4>
     <div class="fields">
       <label v-for="(models, group) in meta.languageModels" :key="group">{{ t('asr_language_model_' + group) }}
-        <select v-model="draft.asr_language_models[group]">
+        <select class="font-system" v-model="draft.asr_language_models[group]">
           <option v-for="model in models" :key="model">{{ model }}</option>
         </select>
       </label>
@@ -70,7 +70,7 @@ function withSaved(list, saved, special) {
       <div id="asset-asr" class="model-row wide">
         <label for="asr-model">{{ t('crispasr_asr_model') }}</label>
         <div class="path-row">
-          <select id="asr-model" v-model="asr.asr_model">
+          <select class="font-system" id="asr-model" v-model="asr.asr_model">
             <option v-for="model in meta.asrModels" :key="model">{{ model }}</option>
           </select>
           <button :aria-label="t('local_download') + ' · ' + t('crispasr_asr_model')" @click="chooseDownload('asr')">
@@ -101,7 +101,7 @@ function withSaved(list, saved, special) {
       </label>
       <label v-if="asr.periodic_asr">{{ t('crispasr_periodic_interval') }}
         <NumberInput v-model="mode.periodic_interval_ms" :min="intervalStep" :max="limit" :step="intervalStep" unit="ms" />
-        <small class="muted">{{ intervalStep }} – {{ limit }} ms · Δ {{ intervalStep }} ms</small>
+        <small class="muted"><span class="font-mono">{{ intervalStep }} – {{ limit }}</span> ms · Δ <span class="font-mono">{{ intervalStep }}</span> ms</small>
       </label>
       <label>--vad-min-silence-duration-ms<NumberInput v-model="mode.vad_min_silence_duration_ms" unit="ms" /></label>
       <label>--vad-min-speech-duration-ms<NumberInput v-model="asr.vad_min_speech_duration_ms" unit="ms" /></label>

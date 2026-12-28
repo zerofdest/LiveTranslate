@@ -1,7 +1,8 @@
 <script setup>
 import { computed, inject, nextTick, onMounted, ref } from 'vue'
 import { ArrowUp, ArrowDown, ClipboardCopy, Plus, RotateCcw, Trash2 } from '@lucide/vue'
-import { rpc } from '../bridge.js'
+import { rpc, uiParts } from '../bridge.js'
+import UiText from '../UiText.vue'
 import { clone } from './fields.js'
 import ImagePath from './ImagePath.vue'
 import NumberInput from './NumberInput.vue'
@@ -56,9 +57,8 @@ const languages = computed(() => {
   return isPlamo ? meta.plamoTargets : meta.targets
 })
 const primary = computed(() => languages.value.some(([lang]) => lang === draft.target_language) ? draft.target_language : 'en')
-function label(line) {
-  const lang = line.type === 'primary_translation' ? primary.value : line.lang
-  return t(choices[line.type] || 'subwin_original') + (lang ? ' · ' + lang : '')
+function lineLanguage(line) {
+  return line.type === 'primary_translation' ? primary.value : line.lang
 }
 function changeType() {
   if (active.value.type === 'translation') active.value.lang ||= meta.extraLine.lang
@@ -133,7 +133,7 @@ function reset() {
       <label class="check"><input type="checkbox" v-model="sub.obs_enabled">{{ t('obs_subtitle_enable') }}</label>
       <label>{{ t('obs_subtitle_port') }}<NumberInput v-model="sub.obs_port" :min="1024" :max="65535"/></label>
       <div class="wide actions" v-if="obsFailed">
-        <span role="alert">{{ t('obs_bind_failed', {port: obsStatus.requestedPort}) }}</span>
+        <span role="alert"><UiText :message="uiParts('obs_bind_failed', {port: obsStatus.requestedPort})"/></span>
         <button v-if="sub.obs_enabled && sub.obs_port === obsStatus.requestedPort"
                 :disabled="obsBusy" @click="refreshObs(true)"><RotateCcw :size="15"/>{{ t('obs_retry') }}</button>
       </div>
@@ -156,8 +156,8 @@ function reset() {
     <div class="layers">
       <button v-for="(line, i) in sub.lines" :key="i" :aria-pressed="i===index" @click="index = i"
               :class="{selected: index === i, off: !line.enabled}">
-        <i :style="{backgroundColor:line.color}" />{{ label(line) }}
-        <small>{{ line.font_family }} · {{ line.font_size }} pt</small>
+        <i :style="{backgroundColor:line.color}" /><span>{{ t(choices[line.type] || 'subwin_original') }}<span v-if="lineLanguage(line)" class="font-system"> · {{ lineLanguage(line) }}</span></span>
+        <small><span class="font-system">{{ line.font_family }}</span> · <span class="font-mono">{{ line.font_size }}</span> pt</small>
       </button>
     </div>
     <template v-if="active">
@@ -174,9 +174,10 @@ function reset() {
           </select>
         </label>
         <label>{{ t('subwin_target_lang') }}
-          <select v-if="active.type === 'translation'" v-model="active.lang">
-            <option v-if="!languages.some(([code]) => code === active.lang)" :value="active.lang" disabled>{{ active.lang }}</option>
-            <option v-for="[code,name] in languages" :key="code" :value="code">{{ code }} · {{ name }}</option>
+          <select v-if="active.type === 'translation'" v-model="active.lang"
+                  :class="{'font-system':!languages.some(([code]) => code === active.lang)}">
+            <option class="font-system" v-if="!languages.some(([code]) => code === active.lang)" :value="active.lang" disabled>{{ active.lang }}</option>
+            <option class="font-ui" v-for="[code,name] in languages" :key="code" :value="code">{{ code }} · {{ name }}</option>
           </select>
           <input v-else disabled :value="active.type === 'primary_translation' ? primary : draft.asr_language">
         </label>

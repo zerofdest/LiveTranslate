@@ -2,7 +2,7 @@
 import { computed, ref, reactive, shallowReactive, onMounted, watch, nextTick } from 'vue'
 import { AudioLines, Captions, ArrowRight, Pin, ChevronUp, ChevronDown, Settings2, Ellipsis,
   RotateCw, Minus, X, Check, Trash2, Copy, ArrowDownToLine, Terminal, BookOpen, MousePointer2, PanelsTopLeft } from '@lucide/vue'
-import { win, settings as s, native, rpc, on, t, patch, show, quit, session, notify, ask, modal, progress, glossaryChoice, savePosition, apply } from './bridge.js'
+import { win, settings as s, native, rpc, on, t, uiParts, patch, show, quit, session, notify, ask, modal, progress, glossaryChoice, savePosition, apply } from './bridge.js'
 import { rgba, updateRow } from './display.js'
 import { restore, resize, observe } from './geometry.js'
 import { useQuick } from './quick.js'
@@ -141,7 +141,7 @@ async function action(key) {
   if (Object.hasOwn(options,key)) {
     const enabled=!options[key]
     if (key==='pin') await win.setAlwaysOnTop(enabled)
-    if (key==='through' && enabled) notify(t('through_hint'),3500)
+    if (key==='through' && enabled) notify(uiParts('through_hint'),3500)
     if (key==='taskbar') await win.setSkipTaskbar(!enabled)
     options[key]=enabled
     if(key==='scroll') follow()
@@ -195,7 +195,7 @@ onMounted(async()=>{
     <div v-if="!compact && !logsOpen" class="selection">
       <template v-for="(key,i) in ['source','target','asr','translation']" :key="key">
         <label :class="{model:i>1}"><span v-if="i>1">{{ i===2?'ASR':'MT' }}</span>
-          <select :aria-label="t(labels[key==='translation'?'models':key])" :title="selected[key]" :disabled="busy"
+          <select :class="{'font-system':i>1}" :aria-label="t(labels[key==='translation'?'models':key])" :title="selected[key]" :disabled="busy"
              :value="selected[key]" @change="choose(key,$event)">
             <option v-for="[value,name] in lists[key]" :key="value" :value="value">{{name}}</option>
           </select>
@@ -210,14 +210,14 @@ onMounted(async()=>{
     <div ref="scroller" class="stream" aria-live="polite">
       <div v-if="!entries.length" class="empty"><AudioLines :size="32"/><p>{{t('waiting_audio')}}</p></div>
       <article v-for="r in entries" :key="r.id" @contextmenu.prevent.stop="contextMenu($event,r)">
-        <div v-if="!compact" class="meta"><time>{{r.time}}</time><b>{{r.language}}</b>
-          <span>ASR {{Math.round(r.asrMs)}} ms</span><span v-if="r.ms>0">TL {{Math.round(r.ms)}} ms</span>
+        <div v-if="!compact" class="meta"><time class="font-mono">{{r.time}}</time><b class="font-mono">{{r.language}}</b>
+          <span>ASR <span class="font-mono">{{Math.round(r.asrMs)}}</span> ms</span><span v-if="r.ms>0">TL <span class="font-mono">{{Math.round(r.ms)}}</span> ms</span>
           <button class="ico" :title="t('copy_all')" @click="contextMenu($event,r)"><Copy :size="13"/></button>
         </div>
         <p class="orig" dir="auto">{{r.text}}</p>
         <p class="tl" v-if="r.translated" dir="auto">{{r.translated}}</p>
         <small v-else-if="r.translated===null && !r.error" class="muted">{{t('translating')}}</small>
-        <p class="err" v-if="r.error">{{ r.error }}</p>
+        <p class="err font-system" v-if="r.error">{{ r.error }}</p>
       </article>
     </div>
     <Monitor v-show="!compact" :vad-model="s.crispasr_local.vad_model">
@@ -252,14 +252,14 @@ header { background:var(--header); border-bottom:1px solid var(--edge) }
 .selection select { width:100%; font-size:13px; font-weight:600; background:transparent; padding:5px 3px; height:30px; border:0 }
 .selection .model { background:none; border-color:transparent }
 .selection .model select { font-weight:400; color:var(--muted); font-size:12px; padding:0; height:22px }
-.selection label span { font:11px Consolas,monospace; color:var(--muted) }
+.selection label span { font-size:11px; color:var(--muted) }
 .output { display:flex; flex-direction:column; flex:1; min-height:0 }
 .stream { flex:1; min-height:0; padding:2px 16px; overflow:auto; user-select:text }
 .empty { height:100%; display:flex; flex-direction:column; gap:10px; align-items:center; justify-content:center; color:var(--stamp); font-size:13px }
 article { padding:10px 0 12px; overflow-wrap:anywhere }
 article+article { border-top:1px solid var(--edge) }
 .compact article { padding:5px 0 }
-.meta { color:var(--stamp); font:11px/1.4 Consolas,monospace; gap:12px; margin-bottom:2px; height:19px }
+.meta { color:var(--stamp); font-size:11px; line-height:1.4; gap:12px; margin-bottom:2px; height:19px }
 .meta .ico { margin-left:auto; opacity:0 }
 article:hover .ico,.meta .ico:focus { opacity:1 }
 .meta b { color:var(--accent); font-weight:500; text-transform:uppercase }

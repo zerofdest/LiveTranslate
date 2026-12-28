@@ -95,7 +95,7 @@ async function browseGlossary() {
     <div class="fields">
       <AssetPath group="llama" :label="t('local_llama_path')" />
       <label>{{ t('local_model') }}
-        <select v-model="local.model" :title="local.model">
+        <select class="font-system" v-model="local.model" :title="local.model">
           <option v-for="key in meta.translationModels" :key="key">{{ key }}</option>
         </select>
       </label>
@@ -133,7 +133,7 @@ async function browseGlossary() {
       </div>
       <div>
         <button class="ghost" @click="openPath(meta.flusherUrl)">YoutubeLiveChatFlusher <ExternalLink :size="13"/></button>
-        <span class="muted">POST · {{ t('label_api_key') }} {{ meta.flusherKey }}</span>
+        <span class="muted">POST · {{ t('label_api_key') }} <span class="font-system">{{ meta.flusherKey }}</span></span>
       </div>
     </div>
   </section>

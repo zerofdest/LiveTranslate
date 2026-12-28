@@ -4,7 +4,8 @@ import {
   AudioLines, Languages, Captions, Palette, ChartNoAxesCombined, History,
   ExternalLink, Check, Download, Copy, CircleAlert, LoaderCircle,
 } from '@lucide/vue'
-import { rpc, t, download, glossaryChoice, session } from './bridge.js'
+import { rpc, t, uiParts, validationMessage, download, glossaryChoice, session } from './bridge.js'
+import UiText from './UiText.vue'
 import AudioPanel from './settings/AudioPanel.vue'
 import TranslationPanel from './settings/TranslationPanel.vue'
 import StylePanel from './settings/StylePanel.vue'
@@ -50,9 +51,9 @@ async function navigate({language,glossary,device}) {
 defineExpose({navigate})
 const resetPositions = ref(false)
 const busy = ref(false)
-const error = ref('')
+const error = ref(null)
 watch(() => draft.crispasr_local.neg_threshold <= draft.crispasr_local.vad_threshold, valid => {
-  if (valid && error.value === t('crispasr_invalid_thresholds')) error.value = ''
+  if (valid && error.value?.messageKey === 'crispasr_invalid_thresholds') error.value = null
 })
 const status = reactive({})
 const fonts = shallowRef([])
@@ -60,7 +61,7 @@ const loadingFonts = ref(false)
 const scanning = ref(false)
 const devices = ref({ inputs: [], outputs: [] })
 let closed = false
-const report = e => { error.value = e?.message || String(e) }
+const report = e => { error.value = {message:e?.message || String(e)} }
 const cancel = () => { if (!busy.value) emit('close') }
 const title = computed(() => t('tab_' + tab.value))
 
@@ -126,7 +127,7 @@ function invalidate(group) {
 async function check(group) {
   const generation = invalidate(group)
   const key = group === 'crispasr' ? 'crispasr_checking_version' : 'local_checking_version'
-  status[group] = { pending:true, message:meta.releases[group] ? t(key) : '…' }
+  status[group] = meta.releases[group] ? {pending:true, messageKey:key} : {pending:true, message:'…'}
   try {
     const result = await rpc('validate', { settings: probeSettings(), group })
     if (!closed && generations[group] === generation) status[group] = result[group]
@@ -183,10 +184,10 @@ async function chooseDownload(group, confirming = false) {
 async function confirm() {
   if (busy.value) return
   document.activeElement?.blur()
-  error.value = ''
+  error.value = null
   if (draft.crispasr_local.neg_threshold > draft.crispasr_local.vad_threshold) {
     tab.value = 'vad_asr'
-    error.value = t('crispasr_invalid_thresholds')
+    error.value = {messageKey:'crispasr_invalid_thresholds'}
     await nextTick()
     if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
     return
@@ -203,13 +204,13 @@ async function confirm() {
       }
       const missing = Object.keys(checks).find(key => !checks[key].ready)
       if (!missing) break
-      error.value = checks[missing].message
+      error.value = checks[missing]
       tab.value = ['llama','translation'].includes(missing) ? 'translation' : 'vad_asr'
       await nextTick()
       document.getElementById('asset-' + missing)?.scrollIntoView({ block:'center' })
       if (attempted.has(missing) || !await chooseDownload(missing, true)) return
       attempted.add(missing)
-      error.value = ''
+      error.value = null
     }
     if (closed) return
     const submit = () => rpc('commit', { settings:clone(draft), baseline, resetPositions:resetPositions.value })
@@ -280,13 +281,13 @@ const reports = computed(() => reportNames(draft.ui_lang))
     </div>
 
     <div class="editor-footer">
-      <span v-if="error" role="alert"><CircleAlert :size="15"/>{{ error }}</span>
+      <span v-if="error" role="alert"><CircleAlert :size="15"/><span><UiText :message="validationMessage(error)"/></span></span>
       <span v-else-if="busy" class="muted"><LoaderCircle class="spin" :size="17"/></span>
       <span v-else-if="config?.failed" role="alert">{{ t('config_failed') }}</span>
       <span v-else-if="config" class="muted revisions">
-        {{ t('config_written') }} #{{ config.written }}
-        <template v-if="config.acknowledged != null"> · {{ t('config_ack') }} #{{ config.acknowledged }}</template>
-        · {{ t('config_running') }} {{ config.running == null ? '—' : '#' + config.running }}
+        <span>{{ t('config_written') }} <span class="font-mono">#{{ config.written }}</span></span>
+        <span v-if="config.acknowledged != null">· {{ t('config_ack') }} <span class="font-mono">#{{ config.acknowledged }}</span></span>
+        <span>· {{ t('config_running') }} <span class="font-mono">{{ config.running == null ? '—' : '#' + config.running }}</span></span>
       </span>
       <div class="buttons">
         <button :disabled="busy" @click="cancel">{{ t('local_cancel') }}</button>
@@ -297,19 +298,19 @@ const reports = computed(() => reportNames(draft.ui_lang))
     <dialog ref="choiceDialog" aria-labelledby="install-title" @keydown.esc.stop @cancel.prevent="finishChoice(false)">
       <template v-if="choice">
         <h3 id="install-title">{{ t(choice.runtime ? 'local_download_update' : 'local_download') }}</h3>
-        <p v-if="!choice.runtime && status[choice.group]?.ready">{{ t('local_replace_model', {filename:selected.filename}) }}</p>
-        <p v-else-if="status[choice.group]">{{ status[choice.group].message }}</p>
+        <p v-if="!choice.runtime && status[choice.group]?.ready"><UiText :message="uiParts('local_replace_model', {filename:selected.filename})"/></p>
+        <p v-else-if="status[choice.group]"><UiText :message="validationMessage(status[choice.group])"/></p>
         <div class="fields">
-          <select v-if="choice.runtime" class="wide" v-model="choice.key" @change="copied = false" aria-labelledby="install-title">
+          <select v-if="choice.runtime" class="wide font-system" v-model="choice.key" @change="copied = false" aria-labelledby="install-title">
             <option v-for="(item,key) in meta.assets[choice.group]" :value="key" :key="key">
               {{ item.filename }} · {{ item.size }}
             </option>
           </select>
-          <strong class="wide" v-else-if="!selected.components">{{ selected.filename }} {{ selected.size }}</strong>
-          <code class="wide">{{ t('local_download_destination',{path:choice.directory}) }}</code>
+          <strong class="wide font-system" v-else-if="!selected.components">{{ selected.filename }} {{ selected.size }}</strong>
+          <code class="wide font-ui"><UiText :message="uiParts('local_download_destination',{path:choice.directory})"/></code>
           <template v-if="selected.components">
             <label class="wide" v-for="file in selected.components" :key="file.filename">
-              <strong>{{ file.filename }} {{ file.size }}</strong>
+              <strong class="font-system">{{ file.filename }} {{ file.size }}</strong>
               <input readonly :value="file.url" :aria-label="file.filename + ' URL'" @click="$event.target.select()">
             </label>
           </template>
@@ -344,7 +345,7 @@ nav button:not([aria-current]):hover { background-color:var(--raised); color:var
 h2 { font-size:21px; font-weight:620; line-height:1.25; letter-spacing:-.02em; margin:0 0 16px; }
 .editor-footer { display:flex; flex:none; gap:14px; align-items:center; padding:12px 20px; border-top:1px solid var(--border); background:var(--panel); }
 .editor-footer > span { display:flex; gap:6px; align-items:center; min-width:0; max-height:64px; overflow:auto; }
-.revisions { font-size:12px; font-variant-numeric:tabular-nums; }
+.revisions { flex-wrap:wrap; font-size:12px; font-variant-numeric:tabular-nums; }
 .buttons { display:flex; gap:9px; margin-left:auto; }
 .buttons button { min-width:82px; min-height:34px; }
 .editor :deep(.group) { background:var(--panel); border:1px solid var(--border); padding:17px 19px 18px; margin-bottom:14px; border-radius:12px; }
@@ -360,7 +361,7 @@ h2 { font-size:21px; font-weight:620; line-height:1.25; letter-spacing:-.02em; m
 .editor :deep(input:not([type="color"]):not([type="checkbox"]):not([type="radio"])), .editor :deep(select), .editor :deep(textarea) { width:100%; min-width:0; }
 .editor :deep(input[type="checkbox"]), .editor :deep(input[type="radio"]) { width:15px; height:15px; margin:0; flex:none; cursor:pointer; }
 .editor :deep(input) { accent-color:var(--accent); }
-.editor :deep(textarea) { resize:vertical; font-family:Consolas,monospace; line-height:1.5; }
+.editor :deep(textarea) { resize:vertical; line-height:1.5; }
 .editor :deep(code), .editor :deep([role=alert]) { overflow-wrap:anywhere; }
 .editor :deep([role=alert]) { color:var(--danger); font-size:12px; }
 .editor :deep(.path-row), .editor :deep(.range) { display:flex; gap:7px; align-items:center; }

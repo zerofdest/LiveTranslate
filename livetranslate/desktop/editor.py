@@ -21,19 +21,26 @@ from livetranslate.translation.local.config import LLAMA_SERVER_EXECUTABLE, LOCA
 from livetranslate.translation.local.downloads import DownloadCancelled, download_asset, verify_model
 
 
+def _validation_result(ready, key, **values):
+    # Keep the formatted message for existing callers; the renderer can style
+    # the fixed localized copy separately from filenames and version numbers.
+    return {"ready": ready, "message": t(key).format(**values),
+            "messageKey": key, "messageValues": values}
+
+
 def _probe(group, directory):
     is_asr = group == "crispasr"
     name = CRISPASR_EXECUTABLE if is_asr else LLAMA_EXECUTABLE
     exe = directory / name
     if not exe.is_file():
-        return False, t("crispasr_missing" if is_asr else "local_llama_missing")
+        return _validation_result(False, "crispasr_missing" if is_asr else "local_llama_missing")
     if not is_asr and not (directory / LLAMA_SERVER_EXECUTABLE).is_file():
-        return False, t("local_llama_server_missing")
+        return _validation_result(False, "local_llama_server_missing")
     if is_asr:
         from livetranslate.asr.native import missing_runtime_files
         missing = missing_runtime_files(directory)
         if missing:
-            return False, t("local_model_missing").format(filename=", ".join(missing))
+            return _validation_result(False, "local_model_missing", filename=", ".join(missing))
     try:
         output = subprocess.run(
             [str(exe), "--version"], cwd=directory, check=True, timeout=5,
@@ -46,13 +53,13 @@ def _probe(group, directory):
     if is_asr:
         version = parse_crispasr_version(output)
         key = version_status(version)
-        return key == "crispasr_version_ok", t(key).format(version=".".join(map(str, version or ())))
+        return _validation_result(key == "crispasr_version_ok", key, version=".".join(map(str, version or ())))
     match = re.search(r"\bbuild\s+b?(\d+)\b", output, re.I) or re.search(r"(?m)^\s*version:\s*(\d+)\s*\(", output)
     if not match:
-        return False, t("local_version_failed")
+        return _validation_result(False, "local_version_failed")
     build = int(match.group(1))
     key = "local_version_ok" if build >= MIN_LLAMA_BUILD else "local_version_old"
-    return True, t(key).format(build=build, minimum=MIN_LLAMA_BUILD)
+    return _validation_result(True, key, build=build, minimum=MIN_LLAMA_BUILD)
 
 
 def validate(settings, group="all"):
@@ -71,7 +78,7 @@ def validate(settings, group="all"):
         folder, model = targets[key]
         directory = resolve_user_path(folder or FOLDERS[key])
         if model is None:
-            ready, message = _probe(key, directory)
+            results[key] = _probe(key, directory)
         else:
             asset = ASSETS[key][model]
             assets = asset if isinstance(asset, tuple) else (asset,)
@@ -82,8 +89,7 @@ def validate(settings, group="all"):
             ready = not (missing or invalid)
             names = missing or invalid or [item.filename for item in assets]
             status = "local_model_missing" if missing else "local_model_invalid" if invalid else "local_model_found"
-            message = t(status).format(filename=" + ".join(names))
-        results[key] = {"ready": ready, "message": message}
+            results[key] = _validation_result(ready, status, filename=" + ".join(names))
     return results
 
 

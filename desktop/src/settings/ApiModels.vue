@@ -1,5 +1,7 @@
 <script setup>
 import { inject, nextTick, ref } from 'vue'
+import { uiParts } from '../bridge.js'
+import UiText from '../UiText.vue'
 import NumberInput from './NumberInput.vue'
 import { clone, modelRecord, parseExtra } from './fields.js'
 
@@ -50,7 +52,7 @@ function save() {
   try {
     const data = modelRecord(model.value, proxyMode.value, proxyUrl.value, parseExtra(extra.value))
     if (!data.name || !data.model) {
-      error.value = [t('label_display_name'), t('label_model')].join(' / ')
+      error.value = [...uiParts('label_display_name'), {text:' / ',data:false}, ...uiParts('label_model')]
       return
     }
     if (editing.value < 0) {
@@ -62,7 +64,7 @@ function save() {
     dialog.value.close()
   } catch (e) {
     error.value = ['invalid_api_base','invalid_proxy'].includes(e.message)
-      ? t(e.message) : t('extra_body_invalid') + ' · ' + e.message
+      ? uiParts(e.message) : [...uiParts('extra_body_invalid'), {text:' · ',data:false}, {text:e.message,data:true}]
   }
 }
 </script>
@@ -74,7 +76,7 @@ function save() {
       <label v-for="(item, i) in draft.models" :key="i" class="choice"
              :class="{ chosen: draft.active_model === i }" @dblclick="edit(i)">
         <input v-model="draft.active_model" type="radio" :value="i" name="active_model">
-        <span><b>{{ item.name }}</b><small>{{ item.model }} · {{ item.api_base }}</small></span>
+        <span class="font-system"><b>{{ item.name }}</b><small>{{ item.model }} · {{ item.api_base }}</small></span>
       </label>
     </div>
     <div class="actions">
@@ -133,7 +135,7 @@ function save() {
           </details>
         </div>
         <div class="actions">
-          <span v-if="error" role="alert">{{ error }}</span>
+          <span v-if="error" role="alert"><UiText :message="error"/></span>
           <button type="button" @click="dialog.close()">{{ t('local_cancel') }}</button>
           <button type="submit" class="primary">{{ t('settings_confirm') }}</button>
         </div>

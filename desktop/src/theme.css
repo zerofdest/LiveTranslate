@@ -1,5 +1,10 @@
 :root {
-  font-family: var(--ui, 'Segoe UI'), 'Microsoft JhengHei UI', system-ui, sans-serif;
+  /* UI chrome is customizable; runtime values and technical text are not.
+     Keep font families here so all webviews share the same policy. */
+  --font-system: 'Segoe UI', 'Microsoft JhengHei UI', system-ui, sans-serif;
+  --font-mono: Consolas, monospace;
+  --font-ui: var(--ui, var(--font-system));
+  font-family: var(--font-ui);
   color-scheme:dark;
   font-size:13px;
   --bg:#10141b; --panel:#181e27; --raised:#202937; --border:#313b49;
@@ -22,6 +27,10 @@ button.ghost:hover:not(:disabled) { color:var(--text) }
 button.primary { color:#0a2620; background:var(--accent); border-color:transparent; font-weight:600 }
 button.primary:hover:not(:disabled) { color:#0a2620; background:#8ceacf; border-color:transparent }
 button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,[tabindex]:focus-visible { outline:2px solid var(--accent); outline-offset:1px }
+/* Editable values, filenames, device/model identifiers, and runtime text. */
+input,textarea,output,.font-system { font-family:var(--font-system) }
+textarea,code,.font-mono { font-family:var(--font-mono) }
+.font-ui { font-family:var(--font-ui) }
 input,textarea { user-select:text }
 input[type=checkbox],input[type=radio] { width:15px; height:15px; margin:0; vertical-align:middle }
 input[type=checkbox],input[type=radio],input[type=range],select { accent-color:var(--accent); cursor:pointer }

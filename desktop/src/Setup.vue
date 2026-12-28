@@ -1,7 +1,8 @@
 <script setup>
 import { ref } from 'vue'
 import { AudioLines, ArrowRight, SlidersHorizontal, Cpu, LoaderCircle } from '@lucide/vue'
-import { rpc, quit, notify, t, transfer, apply, ask } from './bridge.js'
+import { rpc, quit, notify, t, transfer, apply, ask, uiParts } from './bridge.js'
+import UiText from './UiText.vue'
 const emit=defineEmits(['custom'])
 const detecting=ref(false)
 const gpu=ref(null)
@@ -11,18 +12,18 @@ async function detect() {
   try {
     const hw=await rpc('detect')
     if (hw.unsupported) {
-      await ask(t('setup_cuda_unsupported',{version:hw.cuda}),[[true,t('local_close')]])
+      await ask(uiParts('setup_cuda_unsupported',{version:hw.cuda}),[[true,t('local_close')]])
       return quit()
     }
     gpu.value=hw
   } catch(e) {
-    notify(t('setup_detect_failed',{error:e.message}))
+    notify(uiParts('setup_detect_failed',{error:e.message}))
     emit('custom')
   } finally { detecting.value=false }
 }
 async function install() {
   try { await apply(await transfer('install',{cuda:cuda.value})) }
-  catch(e) { notify(t('local_download_failed',{error:e.message})) }
+  catch(e) { notify(uiParts('local_download_failed',{error:e.message})) }
 }
 </script>
 <template>
@@ -38,9 +39,9 @@ async function install() {
       </div>
     </template>
     <template v-else>
-      <p>{{ t(gpu.cuda?'setup_download_start':'setup_vulkan_download_start',{...gpu,version:gpu.cuda}) }}</p>
-      <p v-if="gpu.choice">{{ t('setup_cuda_choice',{version:gpu.cuda}) }}</p>
-      <select v-if="gpu.choice" v-model="cuda"><option>12.4</option><option>13.5</option></select>
+      <p><UiText :message="uiParts(gpu.cuda?'setup_download_start':'setup_vulkan_download_start',{...gpu,version:gpu.cuda})"/></p>
+      <p v-if="gpu.choice"><UiText :message="uiParts('setup_cuda_choice',{version:gpu.cuda})"/></p>
+      <select v-if="gpu.choice" v-model="cuda" class="font-system"><option>12.4</option><option>13.5</option></select>
       <div class="actions"><button @click="gpu=null">{{ t('local_cancel') }}</button><button class="primary" @click="install"><ArrowRight :size="17"/>{{ t('local_download') }}</button></div>
     </template>
   </section>

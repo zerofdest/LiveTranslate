@@ -72,7 +72,7 @@ def run(url, browser, tmp):
     engine = host.Desktop()
     engine.setup = False
     app = runtime.Runtime(deepcopy(STARTUP_CONFIG), {
-        'ui_lang': 'zh_TW', 'asr_language': 'ja', 'target_language': 'zh-hant',
+        'ui_lang': 'zh_TW', 'ui_font_family': 'Georgia', 'asr_language': 'ja', 'target_language': 'zh-hant',
         'crispasr_local': {'periodic_asr': True},
         'subtitle_mode': {'enabled': True, 'sentences': 4, 'auto_hide_timeout': 0, 'window_width': 900},
     }, False, None, None, Mock(), engine.emit)
@@ -84,7 +84,7 @@ def run(url, browser, tmp):
         def dispatch(method, params):
             try:
                 if method == 'devices':
-                    return {'result': {'inputs':[],'outputs':[]}, 'changes':[]}
+                    return {'result': {'inputs':['Test microphone'],'outputs':['Test speakers']}, 'changes':[]}
                 result = engine.dispatch(name, method, params)
                 changes = list(engine.out.queue)
                 engine.out.queue.clear()
@@ -104,6 +104,9 @@ def run(url, browser, tmp):
     def font_requests(page):
         return page.evaluate("calls.filter(c=>c.p?.method==='fonts').length")
 
+    def font(locator):
+        return locator.evaluate("el=>getComputedStyle(el).fontFamily").split(',')[0].strip(" \"'")
+
     def shot(page, name):
         if target := os.environ.get("SMOKE_SHOTS"):
             page.screenshot(path=str(Path(target)/(name+'.png')))
@@ -113,6 +116,11 @@ def run(url, browser, tmp):
     main.wait_for_timeout(120)
     assert app.start.call_count == 1, errors
     assert font_requests(main) == 0
+    assert font(main.locator('.brand')) == 'Georgia'
+    assert font(main.locator('.selection label span').first) == 'Georgia'
+    assert font(main.locator('.selection select').first) == 'Georgia'
+    assert font(main.locator('.selection .model select').first) == 'Segoe UI'
+    assert font(main.locator('.empty p')) == 'Georgia'
 
     def tray():
         return main.evaluate("calls.findLast(c=>c.cmd==='tray_choices').p")
@@ -147,6 +155,23 @@ def run(url, browser, tmp):
     }""", i18n.t('crispasr_connected'))
     main.wait_for_selector('article .tl')
     check_status(main)
+    assert font(main.locator('.meter-label').first) == 'Georgia'
+    assert font(main.locator('.meter-value').first) == 'Consolas'
+    assert font(main.locator('.stats > span').first) == 'Georgia'
+    assert font(main.locator('.stats b').first) == 'Consolas'
+    assert font(main.locator('.vad-model')) == 'Segoe UI'
+    assert font(main.locator('.meta time').first) == 'Consolas'
+    assert font(main.locator('.meta > span').first) == 'Georgia'
+    assert font(main.locator('.orig').first) == app.settings()['style']['original_font_family']
+    assert font(main.locator('.tl').first) == app.settings()['style']['translation_font_family']
+    # A settings update changes fixed copy without affecting data and captions.
+    changed = {**app.settings(), 'ui_font_family':'Arial'}
+    main.evaluate("s=>backend('settings',s)", changed)
+    assert font(main.locator('.meter-label').first) == 'Arial'
+    assert font(main.locator('.meta time').first) == 'Consolas'
+    assert font(main.locator('.orig').first) == app.settings()['style']['original_font_family']
+    main.evaluate("s=>backend('settings',s)", app.settings())
+    assert font(main.locator('.meter-label').first) == 'Georgia'
     shot(main,'main')
     assert main.locator('article').count()==2
     main.locator('select').nth(1).select_option('en')
@@ -156,6 +181,8 @@ def run(url, browser, tmp):
     assert [value for value, _, checked in tray()['choices']['target'] if checked] == ['en']
     main.evaluate("signal('native','logs')")
     main.wait_for_selector('.logs .INFO')
+    assert font(main.locator('.logs header b')) == 'Georgia'
+    assert font(main.locator('.logs .INFO')) == 'Consolas'
     main.evaluate("signal('native','logs')")
     main.wait_for_selector('.meters')
     assert '40%' in main.locator('.meters').inner_text()
@@ -166,6 +193,8 @@ def run(url, browser, tmp):
     main.wait_for_function("calls.some(x=>x.cmd==='overlay_through' && !x.p.enabled)")
     main.evaluate("backend('deviceError',{device:'mic_device',text:'Missing USB microphone'})")
     main.get_by_text('Missing USB microphone').wait_for()
+    assert font(main.locator('[role=dialog] p span')) == 'Segoe UI'
+    assert font(main.locator('[role=dialog] button')) == 'Georgia'
     main.wait_for_function("calls.some(x=>x.cmd==='open_window' && x.p.label==='settings')")
     main.evaluate("signal('editor-visibility',true)")
     main.wait_for_function("calls.some(x=>x.p?.event==='editor-intent' && x.p.payload.device==='mic_device')")
@@ -203,6 +232,7 @@ def run(url, browser, tmp):
     sub.evaluate("backend('subtitle',{id:2,text:'テスト',update:true,translations:{'':'A live subtitle'}})")
     sub.get_by_text('A live subtitle').wait_for()
     assert sub.locator('p').all_text_contents() == ['テスト', 'A live subtitle']
+    assert font(sub.locator('main p').first) == app.settings()['subtitle_mode']['lines'][0]['font_family']
     shot(sub,'sub')
     test_subtitle_drag(sub, main, app)
     main.close()
@@ -221,6 +251,22 @@ def run(url, browser, tmp):
     shot(settings,'settings')
     # Any editor mount, including automatic recovery, probes once before interaction.
     assert font_requests(settings) == 1
+    assert font(settings.locator('nav button').first) == 'Georgia'
+    assert font(settings.locator('.font-field label').first) == 'Georgia'
+    assert font(settings.locator('.font-picker input').first) == 'Segoe UI'
+    assert font(settings.locator('#asr-model')) == 'Segoe UI'
+    assert font(settings.locator('#dir-asr')) == 'Segoe UI'
+    assert font(settings.locator('.number-field input').first) == 'Segoe UI'
+    assert font(settings.locator('.number-field > span').first) == 'Georgia'
+    audio = settings.locator('#audio_device')
+    audio.select_option(label='Test speakers')
+    assert font(audio) == 'Segoe UI'
+    audio.select_option(label=i18n.t('system_default'))
+    assert font(audio) == 'Georgia'
+    settings.locator('.font-picker input').first.click()
+    option = settings.get_by_role('option', name='Arial', exact=True)
+    assert font(option.locator('span')) == 'Segoe UI'
+    settings.locator('.font-picker input').first.press('Escape')
     # Both download dialogs use the single editable ASR/VAD folder; cancel
     # without fetching any model files.
     shared_path = settings.locator('#dir-asr')
@@ -237,6 +283,9 @@ def run(url, browser, tmp):
         download_dialog = settings.locator('dialog[open]')
         download_dialog.wait_for()
         assert model_folder in download_dialog.locator('code').inner_text()
+        assert font(download_dialog.locator('h3')) == 'Georgia'
+        assert font(download_dialog.locator('code')) == 'Georgia'
+        assert font(download_dialog.locator('code span')) == 'Segoe UI'
         if group == 'vad':
             assert 'ggml-silero-v6.3.0.bin' in download_dialog.inner_text()
             assert 'euphon-vad-r-q8_0.gguf' in download_dialog.inner_text()
@@ -250,6 +299,8 @@ def run(url, browser, tmp):
     settings.locator('nav button').nth(1).click()
     settings.wait_for_timeout(160)
     shot(settings,'translation')
+    assert font(settings.locator('textarea')) == 'Consolas'
+    assert font(settings.locator('h2')) == 'Georgia'
     assert settings.locator('#hide-same-language-subtitles').is_checked()
     settings.locator('#hide-same-language-subtitles').uncheck()
     assert app.settings()['hide_same_language_subtitles'] is True  # draft only

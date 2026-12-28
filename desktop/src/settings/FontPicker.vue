@@ -94,7 +94,7 @@ function keydown(event) {
           :class="{above}" :style="{maxHeight:height + 'px'}" @mousedown.prevent>
         <li v-for="(name, i) in options" :key="name" :id="id + '-' + i" role="option"
             :aria-selected="name === family" :class="{active:i === index}" @click="finish(name)">
-          {{ name }}<small v-if="!matches.length"> · {{ t('preset_custom') }}</small>
+          <span class="font-system">{{ name }}</span><small v-if="!matches.length"> · {{ t('preset_custom') }}</small>
         </li>
       </ul>
     </div>

@@ -5,6 +5,7 @@ import { AudioLines, X } from '@lucide/vue'
 import { win, view, session, bootstrap, settings, connect, rpc, t, on, quit, notify, notice,
   progress, cancelTransfer, modal, apply, savePosition } from './bridge.js'
 import { observe, restore } from './geometry.js'
+import UiText from './UiText.vue'
 
 const Overlay = defineAsyncComponent(() => import('./Overlay.vue'))
 const Settings = defineAsyncComponent(() => import('./Settings.vue'))
@@ -24,7 +25,12 @@ async function editorReady() {
 if(view==='settings') watch(visible, v => {
   if (!v) emitTo('main','editor-visibility',false)
 })
-watch(settings, s => document.documentElement.style.setProperty('--ui', s?.ui_font_family || 'Segoe UI'))
+watch(settings, s => {
+  const family = s?.ui_font_family
+  // Treat the selected value as one font family, not as an arbitrary CSS list.
+  document.documentElement.style.setProperty('--ui',
+    family ? CSS.escape(family) + ', var(--font-system)' : '')
+}, { immediate:true })
 
 async function saved(result) {
   if (!visible.value && result.restart) return quit()
@@ -74,7 +80,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div v-if="failure" class="mask"><div class="dialog"><b>LiveTranslate</b><p>{{ failure }}</p>
+  <div v-if="failure" class="mask"><div class="dialog"><b>LiveTranslate</b><p class="font-system">{{ failure }}</p>
     <button @click="quit">Exit</button></div></div>
   <div v-else-if="loading && view !== 'subtitle'" class="opening"><AudioLines/>LiveTranslate</div>
   <template v-else-if="!loading">
@@ -87,19 +93,19 @@ onMounted(async () => {
   </template>
   <div v-if="progress" class="mask">
     <section class="dialog" role="dialog" aria-modal="true">
-      <p>{{ progress.title }}</p><progress :value="progress.percent < 0 ? undefined : progress.percent" max="100"/>
+      <p class="font-system">{{ progress.title }}</p><progress :value="progress.percent < 0 ? undefined : progress.percent" max="100"/>
       <div class="actions"><span style="margin-right:auto">{{ t(progress.cancelling ? 'local_cancelling' : progress.installing ? 'local_installing' : 'local_downloading') }}
-        {{ progress.percent >= 0 ? progress.percent + '%' : '' }}</span>
+        <span class="font-mono">{{ progress.percent >= 0 ? progress.percent + '%' : '' }}</span></span>
         <button :disabled="progress.cancelling" @click="cancelTransfer">{{ t('local_cancel') }}</button></div>
     </section>
   </div>
   <div v-if="modal" class="mask" @click.self="modal.done(null)">
     <section class="dialog" role="dialog" aria-modal="true">
-      <b>LiveTranslate</b><p>{{ modal.message }}</p>
+      <b>LiveTranslate</b><p><UiText :message="modal.message"/></p>
       <div class="actions"><button v-for="([key,label],i) in modal.choices" :key="i" :class="{primary:i===modal.choices.length-1}" @click="modal.done(key)">{{ label }}</button></div>
     </section>
   </div>
-  <div v-if="notice && view!=='subtitle'" class="toast" role="alert" @click="notice=''">{{ notice }} <X :size="13"/></div>
+  <div v-if="notice && view!=='subtitle'" class="toast" role="alert" @click="notice=''"><UiText :message="notice"/> <X :size="13"/></div>
 </template>
 <style scoped>
 .opening { background:var(--bg); color:var(--accent); display:flex; gap:10px; align-items:center; justify-content:center; height:100%; font-size:16px }

@@ -24,7 +24,7 @@ let dismissTimer
 
 export function notify(value, delay=6500) {
   clearTimeout(dismissTimer)
-  notice.value = String(value?.message || value)
+  notice.value = Array.isArray(value) ? value : String(value?.message || value)
   dismissTimer = setTimeout(() => { notice.value = '' }, delay)
 }
 export function ask(message, choices) {
@@ -38,12 +38,25 @@ export function ask(message, choices) {
   })
 }
 export function glossaryChoice(error) {
-  return ask(t('glossary_compile_error', {error}), [
+  return ask(uiParts('glossary_compile_error', {error}), [
     ['disable', t('glossary_disable')], ['edit', t('glossary_edit')],
   ])
 }
 export function t(key, values={}) {
   return String(session.strings[key] ?? key).replace(/\{([\w]+)\}/g, (match,k) => values[k] ?? match)
+}
+// Preserve the boundary between localized UI copy and substituted runtime data.
+// Raw backend diagnostics have no such boundary and use the system font.
+export function uiParts(key, values={}) {
+  return String(session.strings[key] ?? key).split(/(\{[\w]+\})/g)
+    .filter(Boolean).map(text => {
+      const match = /^\{([\w]+)\}$/.exec(text)
+      const value = match && Object.hasOwn(values, match[1]) ? values[match[1]] : null
+      return value == null ? { text, data:false } : { text:String(value), data:true }
+    })
+}
+export function validationMessage(result) {
+  return result?.messageKey ? uiParts(result.messageKey, result.messageValues) : result?.message
 }
 export function on(name, fn) {
   if (!handlers.has(name)) handlers.set(name, new Set())

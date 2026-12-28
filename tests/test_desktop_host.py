@@ -269,6 +269,8 @@ def test_validation_checks_dll_model_paths_versions_and_api_bypass(monkeypatch, 
     euphon.write_bytes(b"GGUF" + bytes(48))
     status = editor.validate(settings, "vad")["vad"]
     assert not status["ready"] and "SHA-256" in status["message"] and euphon.name in status["message"]
+    assert status["messageKey"] == "local_model_invalid"
+    assert status["messageValues"]["filename"] == euphon.name
     euphon.unlink()
     status = editor.validate(settings, "vad")["vad"]
     assert not status["ready"] and euphon.name in status["message"]
