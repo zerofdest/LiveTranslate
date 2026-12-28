@@ -4,6 +4,7 @@ import logging
 import math
 import os
 import re
+import unicodedata
 from pathlib import Path
 import threading
 
@@ -34,10 +35,29 @@ def _native_log(level, message, _):
 FRAME_SAMPLES = ASR_VAD_FRAME_SAMPLES
 SAMPLE_RATE = ASR_SAMPLE_RATE
 _SENTENCE_END = re.compile(r"\.+|[。！？!?]")
+_SENTENCE_END_CHARS = ".。！？!?"
+
+
+def _sentence_tail_start(text):
+    """Start of terminal sentence marks, whitespace and closing delimiters."""
+    end = len(text)
+    while end:
+        char = text[end - 1]
+        # A final quote/bracket is not spoken content; a sentence mark just
+        # inside it is still terminal. These delimiters are not cut markers.
+        if (char.isspace() or char in _SENTENCE_END_CHARS or char in ("'", '"')
+                or unicodedata.category(char) in ("Pe", "Pf")):
+            end -= 1
+        else:
+            break
+    return end
 
 
 def sentence_end_count(text):
-    return len(_SENTENCE_END.findall(text))
+    """Count internal markers plus one virtual end for nonempty ASR text."""
+    if not text.strip():
+        return 0
+    return len(_SENTENCE_END.findall(text[:_sentence_tail_start(text)])) + 1
 
 
 class VADContextParams(C.Structure):
@@ -238,33 +258,45 @@ class ASRModel:
             self.lib.asr_result_free(result)
 
     def _sentence_cut(self, result, parts, sample_count):
-        # Work backwards by word, using the segment text for the exact prefix.
-        # If the transcript and word punctuation disagree, keep the full window.
-        found_last_word = False
+        # Treat the end of this hypothesis as a virtual sentence mark. Ignore
+        # all real terminal marks (including a run spanning multiple segments).
+        # Match backwards against native words to locate the latest *internal*
+        # mark; preserve the exact recognized prefix and a safe audio boundary.
+        text = " ".join(part for part in parts if part)
+        terminal = len(_SENTENCE_END.findall(text[_sentence_tail_start(text):]))
         for segment in reversed(range(len(parts))):
             marks = list(_SENTENCE_END.finditer(parts[segment]))
             if not marks:
                 continue
             remaining = len(marks)
             for word in reversed(range(self.lib.asr_n_words(result, segment))):
-                text = (self.lib.asr_word_text(result, segment, word) or b"").decode("utf-8", "replace")
-                punct = _SENTENCE_END.findall(text)
+                word_text = (self.lib.asr_word_text(result, segment, word) or b"").decode("utf-8", "replace")
+                punct = list(_SENTENCE_END.finditer(word_text))
                 if not punct:
                     continue
                 first = remaining - len(punct)
                 # A run of periods is one marker in either representation.
-                if first < 0 or [mark.group()[0] for mark in marks[first:remaining]] != [p[0] for p in punct]:
+                if first < 0 or [mark.group()[0] for mark in marks[first:remaining]] != [
+                        mark.group()[0] for mark in punct]:
                     return None
-                if found_last_word:
-                    # t1 is centiseconds from the start of *this* ASR input.
-                    cut = self.lib.asr_word_t1(result, segment, word) * (SAMPLE_RATE // 100)
-                    if 0 < cut < sample_count:
-                        end = marks[remaining - 1].end()
-                        prefix = (*parts[:segment], parts[segment][:end])
-                        return " ".join(part for part in prefix if part), cut
+                if terminal >= len(punct):
+                    terminal -= len(punct)
+                    remaining = first
+                    continue
+                # The desired boundary is in this word. If terminal marks or
+                # spoken characters follow it inside the same word, t1 cannot
+                # locate the internal mark safely. Do not cut off that speech.
+                if terminal or any(not c.isspace() and not unicodedata.category(c).startswith("P")
+                                   for c in word_text[punct[-1].end():]):
                     return None
-                found_last_word = True
-                remaining = first
+                cut = self.lib.asr_word_t1(result, segment, word) * (SAMPLE_RATE // 100)
+                if 0 < cut < sample_count:
+                    end = marks[remaining - 1].end()
+                    prefix = (*parts[:segment], parts[segment][:end])
+                    return " ".join(part for part in prefix if part), cut
+                return None
+            # Transcript and word punctuation must agree; keep the full window
+            # rather than using an uncertain boundary.
             if remaining:
                 return None
         return None

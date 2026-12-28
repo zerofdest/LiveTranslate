@@ -631,7 +631,7 @@ class _CaptureSession:
             f"(generation {self.generation}, round start {origin_ms:.0f} ms, "
             f"PCM {len(pcm)} samples, wait {wait_ms:.0f} ms)\n"
             f"CrispASR [{language}] ({elapsed:.0f}ms): {' '.join(text.splitlines()) or '(empty)'}\n"
-            f"VAD ASR decision ({marks} punctuation marks): {' '.join(decision.splitlines())}"
+            f"VAD ASR decision ({marks} punctuation marks incl. virtual end): {' '.join(decision.splitlines())}"
         )
         log.info(message, extra={
             "show_on_main_console": True,

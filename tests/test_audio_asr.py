@@ -295,7 +295,7 @@ def test_periodic_asr_keeps_pcm_prefix_when_native_text_drops_it(worker, caplog)
         2: (("配信にも映ってない。", "配信にも", "映ってない。"), ("",)),
         # The DLL can skip the first sentence despite receiving the same prefix.
         3: (("えっ何でそれ?", "えっ", "何で", "それ?"), ("",)),
-        4: (("配信にも映ってない。えっ何でそれ?", "配信にも", "映ってない。", "えっ何で", "それ?"), ("",)),
+        4: (("配信にも映ってない。えっ何でそれ", "配信にも", "映ってない。", "えっ何で", "それ"), ("",)),
         5: (("えっ何でそれ分かる?", "えっ", "何で", "分かる?"), ("",)),
         6: (("えっ何でそれ分かる?最後の文章です。",), ("",)),
         7: (("短い発話です。",), ("",)),
@@ -346,7 +346,7 @@ def test_periodic_asr_keeps_pcm_prefix_when_native_text_drops_it(worker, caplog)
         ("配信にも映ってない...", ""),
         ("配信にも映ってない。", ""),
         ("えっ何でそれ?", ""),
-        ("配信にも映ってない。えっ何でそれ?", "配信にも映ってない。"),
+        ("配信にも映ってない。えっ何でそれ", "配信にも映ってない。"),
         ("えっ何でそれ分かる?", ""),
         ("えっ何でそれ分かる?最後の文章です。", "えっ何でそれ分かる?最後の文章です。"),
         ("短い発話です。", "短い発話です。"),
@@ -360,9 +360,9 @@ def test_periodic_asr_keeps_pcm_prefix_when_native_text_drops_it(worker, caplog)
     records = [record.getMessage() for record in reports]
     assert len(records) == 7
     assert "periodic: 0–4000 ms" in records[2] and "PCM 64000 samples" in records[2]
-    assert "1 punctuation marks): keep start at 0 ms" in records[2]
+    assert "1 punctuation marks incl. virtual end): keep start at 0 ms" in records[2]
     assert "periodic: 0–5000 ms" in records[3]
-    assert "配信にも映ってない。えっ何でそれ?" in records[3] and "next start 2160 ms" in records[3]
+    assert "配信にも映ってない。えっ何でそれ" in records[3] and "next start 2160 ms" in records[3]
     assert "periodic: 2160–6000 ms" in records[4]
     assert "endpoint (max speech): 2160–7000 ms" in records[5]
     assert "endpoint (silence): 0–100 ms" in records[6] and "round start 7000 ms" in records[6]
@@ -734,3 +734,67 @@ def test_preloaded_session_is_adopted_without_reloading(worker):
     assert engine.model_ready is None
 
 
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("", 0), ("  ", 0), ("まだ続く", 1), ("まだ続く。", 1),
+    ("まだ続く......", 1), ("まだ続く！？  ?", 1),
+    ("一文目。次の文", 2), ("一文目。次の文。", 2),
+    ("一文目。二文目？三文目", 3), ("First... Next", 2),
+    ("First! Next!?  ", 2), ("First, next", 1), ("第一句……第二句", 1),
+    ("「まだ続く。」", 1), ("「一文目。次の文。」", 2),
+])
+def test_periodic_virtual_sentence_end_counts(text, expected):
+    from livetranslate.asr.native import sentence_end_count
+    assert sentence_end_count(text) == expected
+
+
+@pytest.mark.parametrize("segments,expected", [
+    ((("一文目。次の文", ("一文目。", "次の文")),), ("一文目。", 0, 0)),
+    ((("一文目。次の文。", ("一文目。", "次の文。")),), ("一文目。", 0, 0)),
+    ((("一文目。二文目？三文目", ("一文目。", "二文目？", "三文目")),), ("一文目。二文目？", 0, 1)),
+    ((("First... Next", ("First...", "Next")),), ("First...", 0, 0)),
+    ((("First! Next!? ", ("First!", "Next", "!?",)),), ("First!", 0, 0)),
+    ((("First! Next!? ", ("First!", "Next!?",)),), ("First!", 0, 0)),
+    ((("第一句。", ("第一句。",)), ("第二句", ("第二句",))), ("第一句。", 0, 0)),
+    ((("第一句。", ("第一句。",)), ("第二句！？", ("第二句", "！？")), ("?", ("?",))), ("第一句。", 0, 0)),
+    ((("一文目。", ("一文目。",)),), None),
+    ((("「一文目。」", ("「一文目。」",)),), None),
+    ((("「一文目。次の文。」", ("「一文目。", "次の文。」")),), ("「一文目。", 0, 0)),
+    ((("一文目！？", ("一文目", "！", "？")),), None),
+    ((("一文目", ("一文目",)),), None),
+    # No independent t1 for the internal mark when the native word contains the following speech.
+    ((("一文目。次の文", ("一文目。次の文",)),), None),
+    ((("一文目。次の文。", ("一文目。次の文。",)),), None),
+    # Mismatching segment/word punctuation still fails closed.
+    ((("First. Next?", ("First!", "Next?")),), None),
+])
+def test_periodic_virtual_sentence_end_selects_latest_internal_timestamp(segments, expected):
+    lib = Mock()
+    lib.asr_open.return_value = 1
+    lib.asr_rate.return_value = 16000
+    lib.asr_word_timestamps.return_value = 0
+    lib.asr_transcribe_lang.return_value = 2
+    lib.asr_count.return_value = len(segments)
+    lib.asr_text.side_effect = lambda _result, segment: segments[segment][0].encode()
+    lib.asr_n_words.side_effect = lambda _result, segment: len(segments[segment][1])
+    lib.asr_word_text.side_effect = lambda _result, segment, word: segments[segment][1][word].encode()
+    lib.asr_word_t1.side_effect = lambda _result, segment, word: 50 + 10 * segment + 5 * word
+    model = ASRModel(lib, "test.gguf", "cohere_v2", "ja")
+    try:
+        # This exercises native transcript/word matching, not only the regex.
+        raw, cut = model.transcribe(np.ones(32000, dtype=np.float32), find_sentence_cut=True)
+        assert raw == " ".join(text.strip() for text, _ in segments)
+        if expected is None:
+            assert cut is None
+            lib.asr_word_t1.assert_not_called()
+        else:
+            prefix, seg, word = expected
+            assert cut == (prefix, (50 + 10 * seg + 5 * word) * 160)
+            lib.asr_word_t1.assert_called_once_with(2, seg, word)
+            # Out-of-range timestamps must not advance the PCM start.
+            lib.asr_word_t1.side_effect = None
+            lib.asr_word_t1.return_value = 200
+            assert model.transcribe(np.ones(32000, dtype=np.float32), find_sentence_cut=True)[1] is None
+    finally:
+        model.close()

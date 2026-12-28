@@ -15,7 +15,7 @@ class ASRLogRoutingTests(unittest.TestCase):
         for vad_line in ("VAD ASR periodic: 0–2000 ms", "VAD ASR endpoint (max speech): 1200–8000 ms"):
             with self.subTest(vad_line=vad_line):
                 result = "CrispASR [ja] (179ms): ロルが出る。"
-                decision = "VAD ASR decision (1 punctuation marks): submit entire result to history"
+                decision = "VAD ASR decision (1 punctuation marks incl. virtual end): submit entire result to history"
                 message = f"{vad_line}\n{result}\n{decision}"
                 record = logging.LogRecord("LiveTranslate.ASR.CrispASR", logging.INFO,
                                            __file__, 0, message, (), None)
