@@ -1,7 +1,8 @@
 <script setup>
 import { computed, inject, onMounted, watch } from 'vue'
-import { pick } from '../bridge.js'
+import { pick, validationMessage } from '../bridge.js'
 import { FolderOpen, Download, FolderSearch } from '@lucide/vue'
+import UiText from '../UiText.vue'
 import AssetProbe from './AssetProbe.vue'
 
 const props = defineProps({ group: String, label: String })
@@ -14,6 +15,7 @@ const [obj, pathField, modelField] = {
   translation: [draft.llama_cpp_local, 'model_path', 'model'],
 }[group]
 const directory = computed(() => obj[pathField]?.trim() || meta.folders[group])
+const cuda = computed(() => status[group]?.cuda)
 const shared = group === 'asr'
 const groups = shared ? ['asr', 'vad'] : [group]
 const refresh = () => groups.forEach(check)
@@ -48,9 +50,19 @@ async function browse() {
       </button>
     </div>
     <AssetProbe v-if="!shared" :group="group" />
+    <div v-if="cuda" class="cuda" :class="{missing:!cuda.ready}">
+      <span v-for="stem in ['cublas','cublasLt','cudart']" :key="stem">
+        {{ stem }} {{ cuda.versions[stem] || '—' }}
+      </span>
+      <button @click="chooseDownload(group + '_cuda')"><Download :size="15"/>{{ t('cuda_download') }}</button>
+      <span v-if="!cuda.ready"><UiText :message="validationMessage(cuda)"/></span>
+    </div>
   </div>
 </template>
 
 <style scoped>
 .asset { display:grid; gap:6px; }
+.cuda { display:flex; flex-wrap:wrap; align-items:center; gap:5px 12px; font-size:12px; color:var(--muted); }
+.cuda button { margin-left:auto; }
+.cuda.missing { color:var(--danger); }
 </style>

@@ -14,11 +14,14 @@ from livetranslate.asr.local_settings import (
 from livetranslate.config.defaults import SUBTITLE_LINE_DEFAULTS
 from livetranslate.desktop.metadata import ASSETS, BENCHMARK, FLUSHER, FOLDERS, RELEASES
 from livetranslate.i18n import t
-from livetranslate.paths import GLOSSARY_DIR, resolve_user_path
+from livetranslate.launch_entry import _python_module_command
+from livetranslate.paths import APP_DIR, GLOSSARY_DIR, resolve_user_path
 from livetranslate.subtitles.defaults import effective_subtitle_settings
-from livetranslate.assets import LLAMA_EXECUTABLE, MIN_LLAMA_BUILD
+from livetranslate.assets import LLAMA_EXECUTABLE, MIN_LLAMA_BUILD, RECOMMENDED_LLAMA_BUILD, version_level
+from livetranslate.cuda import resolve_cuda, dll_version, runtime_env
 from livetranslate.translation.local.config import LLAMA_SERVER_EXECUTABLE, LOCAL_BACKEND
-from livetranslate.translation.local.downloads import DownloadCancelled, download_asset, verify_model
+from livetranslate.translation.local.downloads import (DownloadCancelled, download_asset, library_receipt, verify_model,
+    prepare_download, stage_local_files, install_prepared)
 
 
 def _validation_result(ready, key, **values):
@@ -28,11 +31,51 @@ def _validation_result(ready, key, **values):
             "messageKey": key, "messageValues": values}
 
 
-def _probe(group, directory):
+def _probe(group, directory, *, details=True):
+    major, paths = resolve_cuda(directory)
+    result = _engine(group, directory, runtime_env(directory, paths))
+    result["update"] = result["messageKey"].endswith("_update")
+    if major is None:
+        if (directory / "ggml.dll").is_file():
+            vulkan = (directory / "ggml-vulkan.dll").is_file()
+            suffix = ("vulkan.tar.gz" if vulkan else "x86_64.tar.gz") if group == "crispasr" else (
+                "vulkan-x64.zip" if vulkan else "cpu-x64.zip")
+            result["package"] = next((name for name in ASSETS[group] if name.endswith(suffix)), None)
+        return result
+    missing = [stem for stem in ("cublas", "cublasLt", "cudart") if stem not in paths]
+    cuda = {"ready": not missing, "major": major,
+            "versions": {k: dll_version(p) or "?" for k, p in paths.items()} if details else {}}
+    if major == 12:
+        if group == "crispasr":
+            flavor = "cuda126" if result.pop("variant", None) == "cuda126" else "cuda"
+            cuda["package"] = f"{flavor}-runtime.zip"
+            suffix = f"-{flavor}.tar.gz"
+        else:
+            suffix = "-cuda-12.4-x64.zip"
+            cuda["package"] = next(k for k in ASSETS["llama_cuda"] if k.endswith(suffix))
+        result["package"] = next(k for k in ASSETS[group] if k.endswith(suffix))
+    if missing:
+        cuda.update(_validation_result(False, "cuda_missing", filename=", ".join(missing)))
+        # A missing runtime can itself prevent --version from executing.
+        if result["ready"] or result["messageKey"].endswith("_failed"):
+            result["repair"] = group + "_cuda"
+        result["ready"] = False
+    result["cuda"] = cuda
+    return result
+
+
+def _crisp_version(version):
+    key = version_status(version)
+    return _validation_result(key.endswith(("_ok", "_update")), key,
+                              version=".".join(map(str, version or ())))
+
+
+def _engine(group, directory, env):
     is_asr = group == "crispasr"
     name = CRISPASR_EXECUTABLE if is_asr else LLAMA_EXECUTABLE
     exe = directory / name
-    if not exe.is_file():
+    dll_only = is_asr and not exe.is_file() and (directory / "crispasr.dll").is_file()
+    if not exe.is_file() and not dll_only:
         return _validation_result(False, "crispasr_missing" if is_asr else "local_llama_missing")
     if not is_asr and not (directory / LLAMA_SERVER_EXECUTABLE).is_file():
         return _validation_result(False, "local_llama_server_missing")
@@ -41,9 +84,15 @@ def _probe(group, directory):
         missing = missing_runtime_files(directory)
         if missing:
             return _validation_result(False, "local_model_missing", filename=", ".join(missing))
+        receipt = library_receipt(directory)
+        if receipt:
+            version, variant = receipt
+            return {**_crisp_version(version), "variant": variant}
+    command = (_python_module_command("livetranslate", "--crisp-version", str(directory))
+               if dll_only else [str(exe), "--version"])
     try:
         output = subprocess.run(
-            [str(exe), "--version"], cwd=directory, check=True, timeout=5,
+            command, cwd=APP_DIR if dll_only else directory, env=env, check=True, timeout=5,
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, encoding="utf-8", errors="replace",
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -51,15 +100,25 @@ def _probe(group, directory):
     except (subprocess.SubprocessError, OSError):
         output = ""
     if is_asr:
-        version = parse_crispasr_version(output)
-        key = version_status(version)
-        return _validation_result(key == "crispasr_version_ok", key, version=".".join(map(str, version or ())))
+        return _crisp_version(parse_crispasr_version(output))
     match = re.search(r"\bbuild\s+b?(\d+)\b", output, re.I) or re.search(r"(?m)^\s*version:\s*(\d+)\s*\(", output)
     if not match:
         return _validation_result(False, "local_version_failed")
     build = int(match.group(1))
-    key = "local_version_ok" if build >= MIN_LLAMA_BUILD else "local_version_old"
-    return _validation_result(True, key, build=build, minimum=MIN_LLAMA_BUILD)
+    level = version_level(build, MIN_LLAMA_BUILD, RECOMMENDED_LLAMA_BUILD)
+    return _validation_result(level != "old", "local_version_" + level, build=build, minimum=MIN_LLAMA_BUILD)
+
+
+def startup_repair(settings):
+    for group, section, field in (("crispasr", "crispasr_local", "crispasr_path"),
+                                  ("llama", LOCAL_BACKEND, "llama_path")):
+        if group == "llama" and settings["translation_backend"] != LOCAL_BACKEND:
+            continue
+        folder = resolve_user_path(settings[section].get(field) or FOLDERS[group])
+        result = _probe(group, folder, details=False)
+        if not result["ready"]:
+            return group
+    return None
 
 
 def validate(settings, group="all"):
@@ -153,6 +212,32 @@ def background_image(path):
     return f"image/{mime}", file.read_bytes()
 
 
+RUNTIME_GROUPS = frozenset(("crispasr", "llama", "crispasr_cuda", "llama_cuda"))
+
+
+def runtime_catalog(group):
+    if group not in RUNTIME_GROUPS:
+        raise ValueError("Unknown runtime group")
+    return {asset.filename: asset for item in ASSETS[group].values()
+            for asset in (item if isinstance(item, tuple) else (item,))}
+
+
+def runtime_plan(group, directory, filenames):
+    """IPC may specify catalog names only, never URLs, digests or arbitrary executables."""
+    catalog = runtime_catalog(group)
+    if (not isinstance(filenames, list) or not filenames or
+            not all(isinstance(name, str) and name in catalog for name in filenames) or
+            len(set(filenames)) != len(filenames)):
+        raise ValueError("Invalid runtime package selection")
+    assets = tuple(catalog[name] for name in filenames)
+    if len(assets) > 1 and (group != "crispasr_cuda" or
+                            not all(a.filename.endswith("64_13.dll") for a in assets)):
+        raise ValueError("Select one archive or CUDA 13 DLLs")
+    if not isinstance(directory, str):
+        raise ValueError("Invalid runtime directory")
+    return assets, resolve_user_path(directory or FOLDERS[group]).resolve()
+
+
 class Downloads:
     def __init__(self, emit):
         self.emit = emit
@@ -186,7 +271,70 @@ class Downloads:
         finally:
             self._lock.release()
 
+    def runtime(self, group, key, directory="", files=None, handoff=None):
+        if not self._lock.acquire(blocking=False):
+            raise ValueError(t("local_downloading"))
+        try:
+            self._cancel.clear()
+            catalog = runtime_catalog(group)
+            folder = resolve_user_path(directory or FOLDERS[group]).resolve()
+            if files is not None:
+                if not isinstance(files, list) or not all(isinstance(path, str) for path in files):
+                    raise ValueError("Invalid local package selection")
+                assets = stage_local_files(files, tuple(catalog.values()), folder, self._cancel,
+                    lambda title, percent: self.emit("progress", {"title": title, "percent": percent,
+                                                                 "installing": False, "verifying": True}))
+            else:
+                item = ASSETS[group][key]
+                assets = item if isinstance(item, tuple) else (item,)
+                for i, asset in enumerate(assets, 1):
+                    title = f"{i}/{len(assets)} · {asset.filename}"
+                    last = None
+                    def progress(percent):
+                        nonlocal last
+                        if percent != last:
+                            last = percent
+                            self.emit("progress", {"title": title, "percent": percent,
+                                                   "installing": False, "verifying": False})
+                    progress(-1)
+                    prepare_download(asset, folder, self._cancel, progress)
+            names = [a.filename for a in assets]
+            runtime_plan(group, str(folder), names)
+            if self._cancel.is_set():
+                return False
+            if handoff is not None:
+                # No file is replaced in the process which loaded the native engine.
+                return handoff({"group": group, "directory": str(folder), "filenames": names})
+            self._publish_runtime(assets, folder)
+            return True
+        except DownloadCancelled:
+            return False
+        finally:
+            self._lock.release()
+
+    def _publish_runtime(self, assets, folder):
+        self.emit("progress", {"title": " + ".join(a.filename for a in assets),
+                               "percent": -1, "verifying": True, "installing": False})
+        install_prepared(assets, folder, self._cancel,
+            lambda: self.emit("progress", {"title": " + ".join(a.filename for a in assets),
+                                           "percent": -1, "verifying": False, "installing": True}))
+
+    def resume_runtime(self, plan):
+        if not self._lock.acquire(blocking=False):
+            raise ValueError(t("local_downloading"))
+        try:
+            self._cancel.clear()
+            assets, folder = runtime_plan(**plan)
+            self._publish_runtime(assets, folder)
+            return True
+        except DownloadCancelled:
+            return False
+        finally:
+            self._lock.release()
+
     def asset(self, group, key, directory=""):
+        if group in RUNTIME_GROUPS:
+            return self.runtime(group, key, directory)
         item = ASSETS[group][VAD_DEFAULT if group == "vad" else key]
         assets = item if isinstance(item, tuple) else (item,)
         folder = resolve_user_path(directory or FOLDERS[group])

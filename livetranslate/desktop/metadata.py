@@ -12,12 +12,14 @@ from livetranslate.config.languages import (
 from livetranslate.i18n import UI_LANGUAGES, get_lang
 from livetranslate.paths import APP_DIR, CHANGELOG_DIR, CRISPASR_DIR, DEFAULT_LLAMA_DIR, MODEL_DIR
 from livetranslate.assets import (
-    LLAMA_PACKAGES, LLAMA_RELEASE_URL, MODEL_ASSETS, PLAMO_MODELS,
+    CRISPASR_CUDA, LLAMA_CUDA, LLAMA_PACKAGES, LLAMA_RELEASE_URL, MODEL_ASSETS, PLAMO_MODELS,
 )
 from livetranslate.translation.local.config import HYMT_GATEWAY_PORT_ENV, sampling_key
 from livetranslate.translation.protocol import CHAT_COMPLETIONS_PATH, FLUSHER_API_KEY
 
 ASSETS = {
+    "crispasr_cuda": {"CUDA 13": CRISPASR_CUDA[:3], **{a.filename: a for a in CRISPASR_CUDA[3:]}},
+    "llama_cuda": {a.filename: a for a in LLAMA_CUDA},
     "crispasr": {item.filename: item for item in CRISPASR_PACKAGES},
     "llama": {item.filename: item for item in LLAMA_PACKAGES},
     "asr": ASR_MODELS,
@@ -25,6 +27,7 @@ ASSETS = {
     "translation": MODEL_ASSETS,
 }
 FOLDERS = {
+    "crispasr_cuda": CRISPASR_DIR, "llama_cuda": DEFAULT_LLAMA_DIR,
     "asr": MODEL_DIR, "vad": MODEL_DIR, "translation": MODEL_DIR,
     "crispasr": CRISPASR_DIR, "llama": DEFAULT_LLAMA_DIR,
 }

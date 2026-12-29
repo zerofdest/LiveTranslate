@@ -284,8 +284,14 @@ def test_validation_checks_dll_model_paths_versions_and_api_bypass(monkeypatch, 
     assert transferred == [asset.filename for asset in editor.ASSETS["vad"][asr["vad_model"]]]
     assert editor.validate(settings, "vad")["vad"]["ready"]
     package = next(iter(editor.ASSETS["crispasr"]))
+    def prepare(asset, directory, cancelled, progress):
+        transferred.append(asset.filename)
+    monkeypatch.setattr(editor, "prepare_download", prepare)
+    publish = Mock()
+    monkeypatch.setattr(editor, "install_prepared", publish)
     assert downloads.asset("crispasr", package, str(folder))
     assert transferred[-1] == package
+    assert publish.call_args.args[0][0].filename == package
     versions[editor.CRISPASR_EXECUTABLE] = "version : 0.7.0"
     assert not editor.validate(settings, "crispasr")["crispasr"]["ready"]
     versions[editor.CRISPASR_EXECUTABLE] = "version : 0.8.61"

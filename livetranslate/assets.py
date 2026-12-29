@@ -3,17 +3,31 @@
 from dataclasses import dataclass
 import re
 
+# A: minimum supported, B: recommend an update below this, C: pinned download.
+MIN_LLAMA_BUILD = 12977
+RECOMMENDED_LLAMA_BUILD = 13368
+LLAMA_BUILD = 13368
+MIN_CRISPASR_VERSION = (0, 8, 61)
+RECOMMENDED_CRISPASR_VERSION = (0, 8, 61)
+CRISPASR_VERSION = (0, 8, 61)
+
+
+def version_level(version, minimum, recommended):
+    if version < minimum:
+        return "old"
+    return "update" if version < recommended else "ok"
+
+
 ASR_DEFAULT = "cohere-transcribe-2"
 NANO_ASR_MODEL = "cohere-transcribe-2-nano"
 HAAS_ASR_MODEL = "haas-ja-v1.5"
 VAD_DEFAULT = "silero+euphon"
 
 # Update tags together with the corresponding package sizes and SHA-256 values.
-LLAMA_TAG = "b13141"
+LLAMA_TAG = f"b{LLAMA_BUILD}"
 LLAMA_BASE = "https://github.com/ggml-org/llama.cpp/releases"
 LLAMA_RELEASE_URL = f"{LLAMA_BASE}/tag/{LLAMA_TAG}"
 LLAMA_EXECUTABLE = "llama.exe"
-MIN_LLAMA_BUILD = 12977
 
 
 @dataclass(frozen=True)
@@ -44,19 +58,20 @@ LLAMA_PACKAGES = tuple(
         runtime_executable=LLAMA_EXECUTABLE,
     )
     for variant, size, sha256 in (
-        ("cuda-13.5-x64", "225 MB", "10bc06e1197476b8249ca1ed5483b237240a76f728fe1ad01534c6d1721e3357"),
-        ("cuda-12.4-x64", "360 MB", "d86be9e222ca81682d3a0f7b82263ed04a65d60cba4e4e46ecb647c87549db03"),
-        ("vulkan-x64", "37 MB", "eb8bf92ec3184e45c6c7ec9f3f23127cdf8bafb690f16de1aec151269d39891b"),
-        ("cpu-x64", "24.5 MB", "600e725a3e7747e35ad229c88af004a0daab6c3b0f3cfc5de0ae245a75f089fc"),
-        ("cpu-arm64", "13 MB", "4e23cef0671dcda65c2e644d217e71791779748b2e5f548911d1c91d619fd170"),
-        ("cuda-13.5-arm64", "213 MB", "16fee5eb7d66f4b6438b4dc9951b91cd5f98baf06a25156591d4c837656ceeab"),
-        ("opencl-adreno-arm64", "14.1 MB", "5ba36e963f786c05881d03687fba74ce239b8cfa227473f162a4d956b4c45144"),
-        ("openvino-2026.5-x64", "103 MB", "6bbf5395f1835f603025b89145d949022b1feeb5814d26b6eedc695bef3e383f"),
-        ("rocm-10.0-x64", "301 MB", "cf890b58537cccd7d35f8083d47ab73bb2355285b91e12bf792f40afeb215c58"),
-        ("sycl-x64", "168 MB", "bb685220c2b343b33df0b4d7271c615d9afb4021970f39a0e44e003cf4e448c0"),
-        ("vulkan-arm64", "25.1 MB", "919568bdb9b19b0c6ea36404017f2344900517dcf1d3f28709fdc2cd6adebfd8"),
+        ("cuda-13.5-x64", "219 MB", "587ec596e095bfdfa796197e47a8cd7116e580bf654d853f46fa5dd6e4efe70e"),
+        ("cuda-12.4-x64", "371 MB", "3295675782a69300436556f588fc56c3bd09200c6c9a259aca1114c0bcd56654"),
+        ("vulkan-x64", "29.3 MB", "77549767d85ad0fa04d8c5823394baad7b24ee032e2f444b065c65d51e125a07"),
+        ("cpu-x64", "26.2 MB", "6ddc1b22f4d41c191097cb1474e6ccc64d76f006c2b178cb04c61e64cddc103f"),
+        ("cpu-arm64", "14.6 MB", "657c75770f99e64ad1be8714244af0889e68fa77cb12fc080867e497286c7598"),
+        ("cuda-13.5-arm64", "207 MB", "f3c6af15f4eedbeeb960a9c926150a4ef8585be1f25088a3e18315959ecfa53c"),
+        ("opencl-adreno-arm64", "15.7 MB", "b49cd8d7382f16c5988591381cb482ed8b04e169b51ce5e25052bd036c607629"),
+        ("openvino-2026.5.1-x64", "105 MB", "4ba0fd83d7ba6467a6b99bca5d82e3dbd76eee28f20ae0471cd825f2d1901805"),
+        ("rocm-10.0-x64", "425 MB", "9c3ccbb938e3bb9eee8028ca7f5ab635448741ba2a3c0d230cf59dce91a65dcc"),
+        ("sycl-x64", "170 MB", "2a6bb583b1aad28df72e6b4dbc4984c7d680685ae02a04103f7d10d91db19bf4"),
+        ("vulkan-arm64", "18 MB", "2ec662c8493b390b331fd7ac5162a7841f8c41555422f30767326817c0947400"),
     )
 )
+
 
 PLAMO_MODEL = "plamo-3-translate-2b-Q4_K_M.gguf"
 PLAMO_08B_MODEL = "plamo-3-translate-0.8b-Q4_K_M.gguf"
@@ -107,27 +122,47 @@ MODEL_ASSETS = {
 CRISPASR_EXECUTABLE = "crispasr.exe"
 # Required by the desktop Haas v1.5 and dual-VAD integration (see README).
 CRISPASR_FEATURE_VERSION = (0, 8, 62)
-CRISPASR_VERSION = (0, 8, 60)
 CRISPASR_TAG = "v" + ".".join(map(str, CRISPASR_VERSION))
 CRISPASR_BASE = "https://github.com/CrispStrobe/CrispASR/releases"
 CRISPASR_RELEASE_URL = f"{CRISPASR_BASE}/tag/{CRISPASR_TAG}"
 CRISPASR_DOWNLOAD_URL = f"{CRISPASR_BASE}/download/{CRISPASR_TAG}"
 CRISPASR_PACKAGES = tuple(
     Asset(filename, f"{CRISPASR_DOWNLOAD_URL}/{filename}", size, sha256,
-          runtime_executable=CRISPASR_EXECUTABLE)
-    for variant, size, sha256 in (
-        ("cuda13.zip", "587 MB", "854fadd5bd1db27022a4de23519893ac563b4ef179e43e71e82334ef4612c097"),
-        ("cuda.zip", "800 MB", "e5f728c0238c8b89b798954d4ed14461f3f56d1ce13228c45c421477a6a1bd30"),
-        ("cuda126.zip", "750 MB", "89e0c179d42467fdf776f97a6ef698ffd9e5d42fc3a505eb927837fb3cfc8384"),
-        ("cuda13-non-cuda.zip", "204 MB", "12991a8b8508ceb0ed6491c82822530da5cda42f34815cf15624d91a69999a84"),
-        ("cuda-non-cuda.zip", "247 MB", "1df6a43e89d90c411ab6dc236a5ece5cb50b29147c20c2178bf66e957462a28e"),
-        ("cuda126-non-cuda.zip", "331 MB", "ea6869a60b342fd65510d3056319b3d31d25a89dcc021e651058f9236f6cf0c3"),
-        ("vulkan.zip", "36.4 MB", "2cc6efa693eb5bec9cc9bce2d46f4c9e88c6af8d851b571d1f2839358fccdb3d"),
-        ("cpu.zip", "9.55 MB", "fb8627056e18729c10128e542eb64792ccf77083c2a4f66a14999b37f1d19cbb"),
-        ("cpu-legacy.zip", "8.99 MB", "4b07de82322b5ab40d73e5376a59217867658bab17e11fe5c0eda07d5ca28f34"),
+          runtime_executable="crispasr.dll" if filename.endswith(".tar.gz") else CRISPASR_EXECUTABLE)
+    for filename, size, sha256 in (
+        ("crispasr-windows-x86_64-cuda13.zip", "587 MB", "3de98a08ba70cc2f4ff89faba7c421eda56b12bd042307db2f2483b4cd316009"),
+        ("libcrispasr-windows-x86_64-cuda.tar.gz", "1.04 GB", "efffe428d98c290e8883c8ab164d810645530b1c8c43f6f84d4d4eb1484cfb14"),
+        ("libcrispasr-windows-x86_64-cuda126.tar.gz", "1.06 GB", "77a5ae548add7baddf44393896db06fe363904e77a01ad7e36a96b5ab8de038c"),
+        ("crispasr-windows-x86_64-cuda13-non-cuda.zip", "205 MB", "27aa124af1b98b88d26c113f613f3408b928c3d7b34d874a304303375c5532e1"),
+        ("libcrispasr-windows-x86_64-cuda-non-cuda.tar.gz", "510 MB", "c581b0b02af462df06c28ef5c88456b9c17498c8847973d253b580f919a2357f"),
+        ("libcrispasr-windows-x86_64-cuda126-non-cuda.tar.gz", "668 MB", "bf5fba4ea3108ba9cff286b1cf296cfda0c1f49e83d155d710047ca45d787d1f"),
+        ("libcrispasr-windows-x86_64-vulkan.tar.gz", "89 MB", "da9dfa682e1163e706c651044d3c4651f2d1c4295ceba93062f71529f4dd20c1"),
+        ("libcrispasr-windows-x86_64.tar.gz", "62.5 MB", "e68fa09c3864bc9a005b39748c43139d2866a27ff29eb66b2af56b9d5c38e1ff"),
+        ("libcrispasr-windows-x86_64-cpu-legacy.tar.gz", "62.3 MB", "2fcdbd49c81b7b7336c8665ec547e25c56f03130f89683db10bdc28ce2b8ec6f"),
     )
-    for filename in (f"crispasr-windows-x86_64-{variant}",)
 )
+
+CRISPASR_CUDA = tuple(
+    Asset(name, f"{CRISPASR_DOWNLOAD_URL}/{name}", size, digest,
+          "cudart64_12.dll" if name.endswith(".zip") else None)
+    for name, size, digest in (
+        ("cublas64_13.dll", "48 MB", "5d083083cdd613577496791dd96d00fe3a78c955684b53ca46a8ffa3e0b1e170"),
+        ("cublasLt64_13.dll", "456 MB", "e1c26671801ecd435baf97c6e9cfe28196cf55005c2039356b48030b09ce5dd5"),
+        ("cudart64_13.dll", "460 KB", "58c509047f9dd1879cf82c6d5375a95c02c7bd295ae6c8362c745c936e2afc31"),
+        ("cuda-runtime.zip", "553 MB", "0149a1f76c585d73c702bd401b7b91824240c85eb75c5f6587bbda67149fa7d6"),
+        ("cuda126-runtime.zip", "419 MB", "d2911f5741af1858aa274334a8ac6714e3b72cbcc117ce80007c3579170e656d"),
+    )
+)
+LLAMA_CUDA = tuple(
+    Asset(name, f"{LLAMA_BASE}/download/{LLAMA_TAG}/{name}", size, digest,
+          "cudart64_13.dll" if "13.5" in name else "cudart64_12.dll")
+    for name, size, digest in (
+        ("cudart-llama-bin-win-cuda-13.5-x64.zip", "407 MB", "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba"),
+        ("cudart-llama-bin-win-cuda-12.4-x64.zip", "373 MB", "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6"),
+        ("cudart-llama-bin-win-cuda-13.5-arm64.zip", "266 MB", "f89e7b2457f627d052dd99f42205ddfd01964454809754cdc649cffc74320dca"),
+    )
+)
+
 ASR_MODELS = {
     ASR_DEFAULT: model_asset(
         "cohere-transcribe-2-q8_0.gguf", "cstr/cohere-transcribe-2.0-GGUF", "2.31 GB",
@@ -162,15 +197,15 @@ VAD_MODELS = {
     ),
 }
 
-CRISP_BY_VARIANT = {a.filename.removeprefix("crispasr-windows-x86_64-"): a for a in CRISPASR_PACKAGES}
+CRISP_BY_VARIANT = {a.filename.removeprefix("lib").removeprefix("crispasr-windows-x86_64-"): a for a in CRISPASR_PACKAGES}
 LLAMA_BY_VARIANT = {a.filename.removeprefix(f"llama-{LLAMA_TAG}-bin-win-").removesuffix(".zip"): a
                     for a in LLAMA_PACKAGES}
 
 
 # Automatic download targets, keyed by the driver capability tier.
 QUICK_RUNTIMES = {
-    "vulkan": (CRISP_BY_VARIANT["vulkan.zip"], LLAMA_BY_VARIANT["vulkan-x64"]),
-    "cuda124": (CRISP_BY_VARIANT["cuda126.zip"], LLAMA_BY_VARIANT["cuda-12.4-x64"]),
-    "cuda128": (CRISP_BY_VARIANT["cuda.zip"], LLAMA_BY_VARIANT["cuda-12.4-x64"]),
+    "vulkan": (CRISP_BY_VARIANT["vulkan.tar.gz"], LLAMA_BY_VARIANT["vulkan-x64"]),
+    "cuda124": (CRISP_BY_VARIANT["cuda126.tar.gz"], LLAMA_BY_VARIANT["cuda-12.4-x64"]),
+    "cuda128": (CRISP_BY_VARIANT["cuda.tar.gz"], LLAMA_BY_VARIANT["cuda-12.4-x64"]),
     "cuda13": (CRISP_BY_VARIANT["cuda13.zip"], LLAMA_BY_VARIANT["cuda-13.5-x64"]),
 }

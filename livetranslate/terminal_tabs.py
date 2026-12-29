@@ -5,6 +5,7 @@ No supervisor, gateway, settings service or GUI imports are needed here.
 import json
 import socket
 
+from livetranslate.cuda import runtime_env
 from livetranslate.config.defaults import LOCAL_HOST
 
 
@@ -118,7 +119,7 @@ def _run_server_tab(port, token):
             print(f"[llama.cpp] Starting {Path(command[2]).name}", flush=True)
             report("llama.cpp model load started")
             process = subprocess.Popen(
-                command, cwd=Path(command[0]).parent,
+                command, cwd=Path(command[0]).parent, env=runtime_env(Path(command[0]).parent),
                 creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
             )
             import psutil

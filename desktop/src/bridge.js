@@ -98,7 +98,7 @@ export function rpc(method, params={}) {
     }
     // Validating a large ASR + translation pair can exceed 90 s on a hard disk.
     const timeout = ['validate', 'source'].includes(method) ? 600000 : 90000
-    const timer = ['download', 'install'].includes(method) ? null
+    const timer = ['download', 'install', 'runtimeInstall'].includes(method) ? null
       : setTimeout(() => fail('Timeout · ' + method), timeout)
     waiting.set(id, {resolve, reject, timer})
     invoke('request', {id, method, params}).catch(fail)
@@ -115,6 +115,12 @@ export async function bootstrap() {
 export async function pick(kind, defaultPath) {
   const filters = kind === 'image' ? [{name:'Images', extensions:['png','jpg','jpeg','webp','bmp']}] : undefined
   return open({directory:kind === 'folder', multiple:false, filters, defaultPath:defaultPath || undefined})
+}
+export async function pickRuntimeFiles(group, defaultPath) {
+  const extensions = group === 'crispasr_cuda' ? ['zip','dll'] :
+    group === 'crispasr' ? ['zip','gz'] : ['zip']
+  return open({ directory:false, multiple:true, defaultPath:defaultPath || undefined,
+    filters:[{name:t('runtime_packages'), extensions}] })
 }
 export async function transfer(method, params) {
   if (progress.value) throw Error(t('local_downloading'))

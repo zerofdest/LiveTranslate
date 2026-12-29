@@ -85,7 +85,7 @@ export function useQuick(meta) {
     for (const [group,item] of Object.entries(status)) {
       if (item.ready) continue
       const [path, model] = assetTarget(next, group) || []
-      if (!model) { notify(validationMessage(item)); return show('settings') }
+      if (!model) { notify(validationMessage(item.repair ? item.cuda : item)); return show('settings') }
       await win.show()
       if (!await ask(validationMessage(item),[[false,t('local_cancel')],[true,t('local_download')]])) return
       if (!await download(group,model,path?.trim() || meta.folders[group])) return

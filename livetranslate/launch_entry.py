@@ -45,6 +45,7 @@ def main(entry_ns=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check-bundle", action="store_true",
                       help="Check the frozen runtime and bundled resources offline, then exit.")
+    mode.add_argument("--crisp-version", help=argparse.SUPPRESS)
     mode.add_argument("--app", action="store_true", help=argparse.SUPPRESS)
     mode.add_argument("--first-run", action="store_true", help=argparse.SUPPRESS)
     mode.add_argument("--window")
@@ -60,6 +61,22 @@ def main(entry_ns=None):
     try:
         # Explicit lazy imports let PyInstaller discover both entry points
         # without loading the application in the launcher or Terminal tabs.
+        if args.crisp_version:
+            # Isolate a manually installed DLL from the GUI and release its file lock on exit.
+            import ctypes
+            import os
+            from contextlib import ExitStack
+            from pathlib import Path
+            from livetranslate.cuda import resolve_cuda
+            folder = Path(args.crisp_version).resolve()
+            with ExitStack() as stack:
+                _, paths = resolve_cuda(folder)
+                for directory in {folder, *(path.parent for path in paths.values())}:
+                    stack.enter_context(os.add_dll_directory(str(directory)))
+                dll = ctypes.CDLL(str(folder / "crispasr.dll"))
+                dll.whisper_version.restype = ctypes.c_char_p
+                print("version :", dll.whisper_version().decode("ascii").lstrip("v"))
+            return 0
         if args.app:
             from livetranslate.app import main as run_app
             return run_app()

@@ -1,8 +1,7 @@
 """GUI process bootstrap and native model preload."""
 
 from livetranslate.startup import (
-    ENTRY_NS, StartupTrace, TranslationReadiness, collect_gui_startup,
-    finish_local_trace, gui_step, mark, use_local_trace,
+    ENTRY_NS, TranslationReadiness, collect_gui_startup, gui_step, mark,
 )
 
 from livetranslate.config.defaults import STARTUP_CONFIG
@@ -95,21 +94,17 @@ def main():
         bootstrap = _load_bootstrap(SETTINGS_FILE)
         if bootstrap is None:
             sys.exit(1)
-        if not bootstrap["exists"]:
-            initialize_layout()
-            sys.exit(_launch(None, bootstrap))
-        use_local_trace(StartupTrace(ENTRY_NS))
-    try:
-        with collect_gui_startup() as publish_startup_trace:
-            try:
-                with ExitStack() as resources:
-                    _run_app(bootstrap, resources, publish_startup_trace)
-            except Exception as error:
-                mark(f"FAILED: GUI: {str(error)[:250]}")
-                raise
-    finally:
-        if not managed:
-            finish_local_trace()
+        # Even direct launches need a supervisor to release native DLLs before
+        # installing engine updates, and to reopen Settings without inference.
+        initialize_layout()
+        sys.exit(_launch(None, bootstrap))
+    with collect_gui_startup() as publish_startup_trace:
+        try:
+            with ExitStack() as resources:
+                _run_app(bootstrap, resources, publish_startup_trace)
+        except Exception as error:
+            mark(f"FAILED: GUI: {str(error)[:250]}")
+            raise
 
 
 def _run_app(bootstrap, resources, publish_startup_trace):

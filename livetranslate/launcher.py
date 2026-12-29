@@ -91,6 +91,7 @@ class SettingsCoordinator:
         self.gateway_settings = gateway_settings
         self.revision = 0
         self.restart = False
+        self.update = None
         self.trace = trace
 
     def dispatch(self, message):
@@ -120,12 +121,18 @@ class SettingsCoordinator:
         revision = message["revision"]
         saved = message["saved"]
         restart = message["restart"]
+        update = message.get("update")
         if type(revision) is not int or revision <= 0 or not isinstance(saved, dict) or type(restart) is not bool:
             raise ValueError("Invalid settings commit")
+        if update is not None:
+            if not restart or not isinstance(update, dict):
+                raise ValueError("Invalid runtime update")
+            from livetranslate.desktop.editor import runtime_plan
+            runtime_plan(**update)
         if revision < self.revision:
             raise ValueError("Stale settings commit")
         if revision == self.revision:
-            if saved != self.bootstrap["saved"] or restart != self.restart:
+            if saved != self.bootstrap["saved"] or restart != self.restart or update != self.update:
                 raise ValueError("Conflicting settings revision")
             return {"revision": revision}
         # Do not apply settings meant for a new process/model to this gateway.
@@ -139,6 +146,7 @@ class SettingsCoordinator:
         self.bootstrap = {"saved": saved, "exists": True}
         self.revision = revision
         self.restart = restart
+        self.update = update
         return {"revision": revision}
 
 
@@ -394,6 +402,21 @@ def _launch(window, bootstrap=None, trace=None):
             if errors:
                 bootstrap["glossaryError"] = errors[0]
         effective = startup_values(bootstrap["saved"])
+        from livetranslate.desktop.editor import startup_repair
+        repair = startup_repair(effective)
+        if repair:
+            from livetranslate.desktop.host import Desktop
+            from livetranslate.desktop.setup import Setup
+            from livetranslate.i18n import get_lang, set_lang
+            set_lang(effective.get("ui_lang", get_lang()))
+            wizard = Setup(bootstrap["saved"], repair)
+            result = Desktop().run(wizard, setup=True)
+            if not wizard.saved:
+                return result
+            bootstrap = {"saved": wizard.service.persisted_snapshot(), "exists": True}
+            trace = StartupTrace(time.perf_counter_ns())
+            trace.mark("Runtime settings repaired")
+            continue
         command = server_command(effective)
         trace.local_model = command is not None
         trace.required = REQUIRED + (("llama.cpp model ready",) if command is not None else ())
@@ -519,6 +542,37 @@ def _launch(window, bootstrap=None, trace=None):
             print("[LiveTranslate] Could not confirm that llama-server.exe exited.", flush=True)
             if result == RESTART_EXIT_CODE:
                 return 1
+        if result == RESTART_EXIT_CODE and coordinator.update is not None:
+            # The GUI process (including ctypes-loaded ASR DLLs) and the owned
+            # llama-server are both gone. Only now install into the live path.
+            from livetranslate.desktop.editor import Downloads, validate
+            from livetranslate.desktop.host import Desktop
+            from livetranslate.desktop.setup import Setup
+            from livetranslate.i18n import set_lang, get_lang
+            current = startup_values(bootstrap["saved"])
+            set_lang(current.get("ui_lang", get_lang()))
+            group = coordinator.update["group"].removesuffix("_cuda")
+            error = None
+            try:
+                def progress(event, data):
+                    if event == "progress":
+                        phase = "Installing" if data.get("installing") else "Verifying"
+                        print(f"[LiveTranslate] {phase}: {data['title']}", flush=True)
+                if not Downloads(progress).resume_runtime(coordinator.update):
+                    raise OSError("Runtime installation cancelled")
+                checks = validate(current)
+                group = next((key for key, status in checks.items() if not status["ready"]), None)
+            except Exception as exc:
+                error = str(exc) or type(exc).__name__
+                print(f"[LiveTranslate] Runtime update failed: {error}", flush=True)
+            if error or group:
+                # Keep the committed settings accessible and avoid starting a
+                # partially installed engine or missing dependency.
+                wizard = Setup(bootstrap["saved"], group or "crispasr", update_error=error)
+                result = Desktop().run(wizard, setup=True)
+                if not wizard.saved:
+                    return result
+                bootstrap = {"saved": wizard.service.persisted_snapshot(), "exists": True}
         if result != RESTART_EXIT_CODE:
             return result
         print("[LiveTranslate] Restarting with committed in-memory settings...", flush=True)

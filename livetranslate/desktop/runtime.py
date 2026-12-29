@@ -159,6 +159,9 @@ class Runtime:
         self._pending = None
         self._restart = False
         self._manual_restart = False
+        self._update_pending = False
+        self._prepared_update = None
+        self._update_to_commit = None
         self._startup_failed = False
         self._ack_revision = 0 if managed else None
         self._running_revision = None
@@ -240,6 +243,8 @@ class Runtime:
     def _synchronize(self, saved, restart, revision):
         was_pending = self._pending is not None
         self._pending = {"saved": saved, "restart": restart, "revision": revision}
+        if self._update_to_commit is not None:
+            self._pending["update"] = self._update_to_commit
         acknowledged = self._flush()
         if not acknowledged and not was_pending:
             self._warn(t("settings_sync_pending"))
@@ -313,9 +318,18 @@ class Runtime:
             self._publish_status()
         return self._reply()
 
+    def prepare_runtime_update(self, plan):
+        """Remember verified bytes without stopping anything or saving a draft."""
+        with self._lock:
+            if (not self._managed or self._stopped.is_set() or self._restart
+                    or self._manual_restart or self._update_pending):
+                raise RuntimeError("The launcher is unavailable for a runtime update")
+            self._prepared_update = plan
+            return {"prepared": True}
+
     def _request_restart(self):
         """Restart the committed configuration, without another settings write."""
-        if self._stopped.is_set():
+        if self._stopped.is_set() or self._update_pending:
             raise RuntimeError("Desktop runtime is closing")
         if self._manual_restart:
             return {"restart": self._restart}
@@ -339,13 +353,16 @@ class Runtime:
                 if params:
                     raise ValueError("Unexpected restart parameters")
                 return self._request_restart()
-            if self._stopped.is_set() or self._restart or self._manual_restart:
+            if self._stopped.is_set() or self._restart or self._manual_restart or self._update_pending:
                 raise RuntimeError("Desktop runtime is closing")
+            if method == "cancelRuntimeUpdate":
+                self._prepared_update = None
+                return True
             if method == "patch":
                 return self._commit(params["changes"])
             if method == "disableGlossary":
                 return self._commit({LOCAL_BACKEND: {"glossary_path": ""}}, prepare_glossary=True)
-            if method == "commit":
+            if method in {"commit", "confirmRuntimeUpdate"}:
                 baseline = params["baseline"]
                 if not isinstance(baseline, dict):
                     raise ValueError("Missing settings baseline")
@@ -354,8 +371,20 @@ class Runtime:
                     extra = {"overlay_x": None, "overlay_y": None,
                              "subtitle_mode": {"window_x": None, "window_y": None}}
                 before = self.service.select("audio_device", "mic_device")
-                result = self._commit(params["settings"], baseline=baseline, origin="panel",
-                                      force_glossary=True, extra_changes=extra)
+                update = method == "confirmRuntimeUpdate"
+                if update and self._prepared_update is None:
+                    raise ValueError("No verified runtime update")
+                self._update_to_commit = self._prepared_update if update else None
+                try:
+                    result = self._commit(params["settings"], baseline=baseline, origin="panel",
+                                          force_glossary=True, extra_changes=extra,
+                                          force_restart=update, force_write=update)
+                finally:
+                    self._update_to_commit = None
+                if update and not result.get("glossaryError"):
+                    self._prepared_update = None
+                    self._update_pending = True
+                    return result
                 # Confirming the same selection after reconnecting is an explicit retry.
                 if (self._pipeline is not None and not result["restart"] and self._pending is None
                         and not result.get("glossaryError") and not self._startup_failed
@@ -370,7 +399,7 @@ class Runtime:
         if language not in dict(SOURCE_LANGUAGES):
             raise ValueError("Unsupported source language")
         with self._lock:
-            if self._stopped.is_set() or self._restart or self._manual_restart:
+            if self._stopped.is_set() or self._restart or self._manual_restart or self._update_pending:
                 raise RuntimeError("Desktop runtime is closing")
             local = self.service.get(CRISPASR_SETTINGS)
             preferences = self.service.get(ASR_LANGUAGE_MODELS_KEY)
@@ -394,7 +423,7 @@ class Runtime:
         )
         with self._lock:
             if (generation != self._source_generation or self._stopped.is_set()
-                    or self._restart or self._manual_restart):
+                    or self._restart or self._manual_restart or self._update_pending):
                 return self._reply()
             if not available:
                 if model == HAAS_ASR_MODEL and self.service.get(_DISMISSED) is True:

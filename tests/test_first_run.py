@@ -54,7 +54,7 @@ def test_plan_matrix(version, choice, memory, crisp, llama, asr, plamo):
     assert hardware.needs_cuda_warning == (choice is not None)
     plan = build_plan(hardware, "multilingual")
     filenames = [item.asset.filename for item in plan.targets]
-    assert filenames[0] == f"crispasr-windows-x86_64-{crisp}.zip"
+    assert filenames[0] == (f"crispasr-windows-x86_64-{crisp}.zip" if crisp == "cuda13" else f"libcrispasr-windows-x86_64-{crisp}.tar.gz")
     assert filenames[1].startswith("llama-") and filenames[1].endswith(f"-bin-win-{llama}-x64.zip")
     assert filenames[2:] == [
         f"{asr}-q8_0.gguf", f"plamo-3-translate-{plamo}-Q4_K_M.gguf",
@@ -169,7 +169,7 @@ def test_mixed_gpu_keeps_nvidia_cuda_branch(monkeypatch):
 @pytest.mark.parametrize("version", [(12, 4), (12, 5), (12, 6), (12, 7), (12, 8), (12, 9)])
 def test_cuda12_package_boundary(version):
     plan = build_plan(Hardware(version, 4096))
-    assert plan.targets[0].asset.filename.endswith("-cuda126.zip" if version < (12, 8) else "-cuda.zip")
+    assert plan.targets[0].asset.filename.endswith("-cuda126.tar.gz" if version < (12, 8) else "-cuda.tar.gz")
 
 
 @pytest.mark.parametrize("minor", range(6))

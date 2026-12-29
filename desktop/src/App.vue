@@ -38,6 +38,7 @@ async function saved(result) {
   if (result.warning && !result.restart) closeEditor()
 }
 function closeEditor() {
+  if (meta.value?.repair) return quit()
   if (session.firstRun) { custom.value=false; return }
   visible.value = false
   win.hide()
@@ -70,7 +71,8 @@ onMounted(async () => {
       await restore(s.panel_x,s.panel_y,1040,s.panel_h || 740,'settings')
       await observe(({x,y,height}) => savePosition({panel_x:x,panel_y:y,panel_h:height}))
     } else if (session.firstRun) {
-      await win.setTitle(t('window_setup'))
+      custom.value = !!meta.value.repair
+      await win.setTitle(t(custom.value ? 'window_control_panel' : 'window_setup'))
       await restore(null,null,1040,740,'settings')
     }
     loading.value = false
@@ -94,7 +96,7 @@ onMounted(async () => {
   <div v-if="progress" class="mask">
     <section class="dialog" role="dialog" aria-modal="true">
       <p class="font-system">{{ progress.title }}</p><progress :value="progress.percent < 0 ? undefined : progress.percent" max="100"/>
-      <div class="actions"><span style="margin-right:auto">{{ t(progress.cancelling ? 'local_cancelling' : progress.installing ? 'local_installing' : 'local_downloading') }}
+      <div class="actions"><span style="margin-right:auto">{{ t(progress.cancelling ? 'local_cancelling' : progress.installing ? 'local_installing' : progress.verifying ? 'runtime_verifying' : 'local_downloading') }}
         <span class="font-mono">{{ progress.percent >= 0 ? progress.percent + '%' : '' }}</span></span>
         <button :disabled="progress.cancelling" @click="cancelTransfer">{{ t('local_cancel') }}</button></div>
     </section>

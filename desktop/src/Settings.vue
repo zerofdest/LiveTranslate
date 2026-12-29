@@ -2,9 +2,9 @@
 import { computed, nextTick, onMounted, onUnmounted, provide, reactive, ref, shallowRef, watch } from 'vue'
 import {
   AudioLines, Languages, Captions, Palette, ChartNoAxesCombined, History,
-  ExternalLink, Check, Download, Copy, CircleAlert, LoaderCircle,
+  ExternalLink, Check, Download, Copy, CircleAlert, LoaderCircle, FolderOpen,
 } from '@lucide/vue'
-import { rpc, t, uiParts, validationMessage, download, glossaryChoice, session } from './bridge.js'
+import { rpc, t, uiParts, validationMessage, download, glossaryChoice, session, transfer, pickRuntimeFiles, ask, apply } from './bridge.js'
 import UiText from './UiText.vue'
 import AudioPanel from './settings/AudioPanel.vue'
 import TranslationPanel from './settings/TranslationPanel.vue'
@@ -102,6 +102,11 @@ onMounted(() => {
   ensureFonts()
   refreshDevices()
   emit('ready')
+  if (meta.updateError) {
+    tab.value = meta.repair === 'llama' ? 'translation' : 'vad_asr'
+    report(meta.updateError)
+    check(meta.repair)
+  } else if (meta.repair) openRepair(meta.repair)
 })
 onUnmounted(() => { closed = true; finishChoice(false) })
 
@@ -148,6 +153,46 @@ function finishChoice(ok) {
   choiceDialog.value?.close()
   resolve(ok)
 }
+async function browseInstall() {
+  if (!choice.value?.runtime || !resolveChoice) return
+  try {
+    const files = await pickRuntimeFiles(choice.value.group, choice.value.directory)
+    if (Array.isArray(files) && files.length) finishChoice({files})
+  } catch (e) { report(e) }
+}
+
+async function approveRuntimeUpdate() {
+  const answer = await ask(t('runtime_restart_notice'),
+    [[false,t('local_cancel')],[true,t('settings_confirm')]])
+  if (!answer || closed) {
+    if (!closed) await rpc('cancelRuntimeUpdate')
+    return
+  }
+  // This confirmation is the settings commit as well as the install approval.
+  const submit = () => rpc('confirmRuntimeUpdate', {
+    settings:clone(draft), baseline, resetPositions:resetPositions.value
+  })
+  let result = await submit()
+  if (result.glossaryError) {
+    const action = await glossaryChoice(result.glossaryError)
+    if (!action || closed) {
+      if (!closed) await rpc('cancelRuntimeUpdate')
+      return
+    }
+    if (action === 'edit') {
+      await rpc('cancelRuntimeUpdate')
+      busy.value = false
+      await navigate({glossary:'edit'})
+      return
+    }
+    draft.llama_cpp_local.glossary_path = ''
+    result = await submit()
+    if (result.glossaryError) throw Error(result.glossaryError)
+  }
+  // A pending settings ACK is retried by the existing maintenance loop.
+  await apply(result)
+}
+
 async function copyLink() {
   try {
     const files = selected.value.components || [selected.value]
@@ -155,11 +200,40 @@ async function copyLink() {
     copied.value = true
   } catch (e) { report(e) }
 }
+async function promptRepair(group, attempted) {
+  const result = status[group]
+  const target = result.repair || group
+  error.value = result.repair ? result.cuda : result
+  tab.value = ['llama','translation'].includes(group) ? 'translation' : 'vad_asr'
+  await nextTick()
+  document.getElementById('asset-' + group)?.scrollIntoView({ block:'center' })
+  if (attempted.has(target) || !await chooseDownload(target, true)) return false
+  attempted.add(target)
+  error.value = null
+  return true
+}
+
+async function openRepair(group) {
+  busy.value = true
+  const attempted = new Set()
+  try {
+    while (!closed) {
+      await check(group)
+      if (closed || status[group]?.ready !== false || !await promptRepair(group, attempted)) break
+    }
+  } finally { busy.value = false }
+}
+
 async function chooseDownload(group, confirming = false) {
   if (closed || resolveChoice || (busy.value && !confirming)) return false
-  const [path, key] = assetTarget(draft, group)
+  const engine = group.replace(/_cuda$/, '')
+  const [path, key] = assetTarget(draft, engine)
+  const cuda = engine !== group
+  const keys = Object.keys(meta.assets[group])
+  const suggested = cuda ? status[engine]?.cuda?.package : status[engine]?.package
+  const preferred = keys.includes(suggested) ? suggested : null
   const directory = path?.trim() || meta.folders[group]
-  choice.value = { group, directory, key:key || Object.keys(meta.assets[group])[0], runtime:!key }
+  choice.value = { group, engine, directory, cuda, info:cuda ? status[engine]?.cuda : status[group], key:key || preferred || keys[0], runtime:!key }
   copied.value = false
   await nextTick()
   if (closed) return false
@@ -170,8 +244,18 @@ async function chooseDownload(group, confirming = false) {
   if (!ok || closed) return false
   busy.value = true
   try {
-    const installed = await download(group, choice.value.key, directory)
-    if (!confirming && !closed) await check(group)
+    const installed = choice.value.runtime
+      ? await transfer('runtimeInstall', {group, key:choice.value.key, directory,
+          ...(ok.files ? {files:ok.files} : {})})
+      : await download(group, choice.value.key, directory)
+    if (installed?.prepared) {
+      await approveRuntimeUpdate()
+      return false
+    }
+    if (!confirming && !closed) {
+      await check(engine)
+      if (status[engine]?.ready) error.value = null
+    }
     return installed !== false
   } catch (e) {
     report(e)
@@ -202,15 +286,10 @@ async function confirm() {
         invalidate(group)
         status[group] = result
       }
-      const missing = Object.keys(checks).find(key => !checks[key].ready)
+      const missing = ['crispasr', 'llama'].find(key => checks[key]?.ready === false)
+        || Object.keys(checks).find(key => !checks[key].ready)
       if (!missing) break
-      error.value = checks[missing]
-      tab.value = ['llama','translation'].includes(missing) ? 'translation' : 'vad_asr'
-      await nextTick()
-      document.getElementById('asset-' + missing)?.scrollIntoView({ block:'center' })
-      if (attempted.has(missing) || !await chooseDownload(missing, true)) return
-      attempted.add(missing)
-      error.value = null
+      if (!await promptRepair(missing, attempted)) return
     }
     if (closed) return
     const submit = () => rpc('commit', { settings:clone(draft), baseline, resetPositions:resetPositions.value })
@@ -255,7 +334,7 @@ const reports = computed(() => reportNames(draft.ui_lang))
       <div class="scroll" ref="scroller">
         <div class="content">
           <h2>{{ title }}</h2>
-          <p class="muted hint" v-if="firstRun && tab === 'vad_asr'">{{ t('setup_custom_hint') }}</p>
+          <p class="muted hint" v-if="firstRun && !meta.repair && tab === 'vad_asr'">{{ t('setup_custom_hint') }}</p>
           <AudioPanel v-if="tab === 'vad_asr'"/>
           <TranslationPanel v-else-if="tab === 'translation'"/>
           <StylePanel v-else-if="tab === 'style'"/>
@@ -297,9 +376,9 @@ const reports = computed(() => reportNames(draft.ui_lang))
 
     <dialog ref="choiceDialog" aria-labelledby="install-title" @keydown.esc.stop @cancel.prevent="finishChoice(false)">
       <template v-if="choice">
-        <h3 id="install-title">{{ t(choice.runtime ? 'local_download_update' : 'local_download') }}</h3>
+        <h3 id="install-title">{{ t(choice.cuda ? 'cuda_download' : choice.runtime ? 'local_download_update' : 'local_download') }}</h3>
         <p v-if="!choice.runtime && status[choice.group]?.ready"><UiText :message="uiParts('local_replace_model', {filename:selected.filename})"/></p>
-        <p v-else-if="status[choice.group]"><UiText :message="validationMessage(status[choice.group])"/></p>
+        <p v-else-if="choice.info?.message" :style="choice.info.ready ? {} : {color:'var(--danger)'}" role="alert"><UiText :message="validationMessage(choice.info)"/></p>
         <div class="fields">
           <select v-if="choice.runtime" class="wide font-system" v-model="choice.key" @change="copied = false" aria-labelledby="install-title">
             <option v-for="(item,key) in meta.assets[choice.group]" :value="key" :key="key">
@@ -316,12 +395,13 @@ const reports = computed(() => reportNames(draft.ui_lang))
           </template>
           <input v-else class="wide" readonly :value="selected.url" aria-label="URL" @click="$event.target.select()">
           <button @click="copyLink"><Copy :size="15"/>{{ t(copied ? 'local_link_copied' : 'local_copy_link') }}</button>
-          <button v-if="choice.runtime" @click="openPath(meta.releases[choice.group])">
-            <ExternalLink :size="15"/>{{ t(choice.group === 'crispasr' ? 'crispasr_release_page' : 'local_release_page') }}
+          <button v-if="choice.runtime" @click="openPath(meta.releases[choice.engine])">
+            <ExternalLink :size="15"/>{{ t(choice.engine === 'crispasr' ? 'crispasr_release_page' : 'local_release_page') }}
           </button>
         </div>
         <div class="actions">
           <button @click="finishChoice(false)">{{ t('local_cancel') }}</button>
+          <button v-if="choice.runtime" @click="browseInstall"><FolderOpen :size="15"/>{{ t('runtime_install_local') }}</button>
           <button class="primary" @click="finishChoice(true)"><Download :size="15"/>{{ t('local_auto_download') }}</button>
         </div>
       </template>

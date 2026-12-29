@@ -43,9 +43,9 @@
 ## Custom
 ### Windows x64 執行套件怎麼選
 
-**先看顯卡型號，再看驅動版本。CrispASR 和 llama.cpp 可以各選不同的後端。** CrispASR 的 `crispasr-windows-x86_64-cuda13.zip` 使用 CUDA 13.0，llama.cpp b13141 的 CUDA 13 套件使用 13.5。NVIDIA 使用者可執行 `nvidia-smi`，查看顯卡型號及 `CUDA Version`（新版顯示 `CUDA UMD Version`）。這個欄位顯示驅動所支援的 CUDA 版本。
+**先看顯卡型號，再看驅動版本。CrispASR 和 llama.cpp 可以各選不同的後端。** CrispASR 的 `crispasr-windows-x86_64-cuda13.zip` 使用 CUDA 13.0，llama.cpp b13368 的 CUDA 13 套件使用 13.5。NVIDIA 使用者可執行 `nvidia-smi`，查看顯卡型號及 `CUDA Version`（新版顯示 `CUDA UMD Version`）。這個欄位顯示驅動所支援的 CUDA 版本。
 
-下表列的是檔名後綴。CrispASR 的 Windows x64 ZIP 以 `crispasr-windows-x86_64-` 開頭。llama.cpp 以 `llama-b13141-bin-win-` 開頭。CrispASR 請選含v0.8.62及以後的版本（這個版本才支持haas-ja-v1.5與Silero VAD 6.3 + Euphon VAD-R 平均）。
+下表列的是檔名後綴。CrispASR 的 Windows x64 ZIP 以 `crispasr-windows-x86_64-` 開頭。llama.cpp 以 `llama-b13368-bin-win-` 開頭。CrispASR 請選含v0.8.62及以後的版本（這個版本才支持haas-ja-v1.5與Silero VAD 6.3 + Euphon VAD-R 平均）。
 
 #### NVIDIA 顯卡
 

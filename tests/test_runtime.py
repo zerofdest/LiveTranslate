@@ -330,6 +330,7 @@ def test_hymt_gateway_lifecycle_is_managed_across_restart(monkeypatch, tmp_path)
             app.wait.return_value = 0
         return app
 
+    monkeypatch.setattr("livetranslate.desktop.editor.startup_repair", lambda settings: None)
     monkeypatch.setattr(launcher.subprocess, "Popen", spawn)
     assert launcher._launch(None) == 0
     loader.assert_called_once_with(path)

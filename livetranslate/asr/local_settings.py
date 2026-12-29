@@ -10,7 +10,7 @@ from decimal import Decimal
 import re
 
 from livetranslate.assets import (
-    ASR_MODELS, CRISPASR_EXECUTABLE as CRISPASR_EXECUTABLE, CRISPASR_VERSION,
+    ASR_MODELS, CRISPASR_EXECUTABLE as CRISPASR_EXECUTABLE, MIN_CRISPASR_VERSION, RECOMMENDED_CRISPASR_VERSION, version_level,
     CRISPASR_RELEASE_URL as CRISPASR_RELEASE_URL,
     CRISPASR_PACKAGES as CRISPASR_PACKAGES, VAD_MODELS as VAD_MODELS,
 )
@@ -63,9 +63,8 @@ def parse_crispasr_version(output):
 def version_status(version):
     if version is None:
         return "crispasr_version_failed"
-    if version < CRISPASR_VERSION:
-        return "crispasr_version_old"
-    return "crispasr_version_ok"
+    return "crispasr_version_" + version_level(version, MIN_CRISPASR_VERSION, RECOMMENDED_CRISPASR_VERSION)
+
 
 def asr_restart_key(settings):
     """Only DLL/model identity changes require the managed app restart.

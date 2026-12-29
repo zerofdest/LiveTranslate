@@ -191,6 +191,10 @@ class Desktop:
         if method == "bootstrap":
             settings = self.runtime.settings()
             meta = metadata()
+            if self.setup and getattr(self.runtime, "repair", None):
+                meta["repair"] = self.runtime.repair
+                if getattr(self.runtime, "update_error", None):
+                    meta["updateError"] = self.runtime.update_error
             if view == "main" and not self.setup:
                 settings = _public(settings)
                 meta = {k: meta[k] for k in ("sources", "targets", "plamoTargets", "asrModels", "uiLanguages",
@@ -233,8 +237,24 @@ class Desktop:
             return editor.open_path(**params)
         if method == "validate":
             return editor.validate(**params)
-        if method == "download":
-            return self.downloads.asset(**params)
+        if method in {"download", "runtimeInstall"}:
+            group = params["group"]
+            if group not in editor.RUNTIME_GROUPS:
+                if method != "download":
+                    raise ValueError("Only runtime packages support local installation")
+                return self.downloads.asset(**params)
+            if view != "settings" and not (self.setup and view == "main"):
+                raise ValueError("Only Settings can install engine packages")
+            handoff = None if self.setup else self.runtime.prepare_runtime_update
+            return self.downloads.runtime(group, params.get("key"), params.get("directory", ""),
+                                          files=params.get("files"), handoff=handoff)
+        if method in {"confirmRuntimeUpdate", "cancelRuntimeUpdate"}:
+            if self.setup or view != "settings":
+                raise ValueError("Only running Settings can confirm a runtime update")
+            result = self.runtime.handle(method, params)
+            if isinstance(result, dict) and result.get("settings"):
+                result = {**result, "settings": _public(result["settings"])}
+            return result
         if method == "cancel":
             self.downloads.cancel()
             return True
@@ -278,7 +298,7 @@ class Desktop:
                     elif method in {"cancel", "ready"}:
                         self._reply(req)
                     else:
-                        pool = io if method in {"validate", "download", "background", "devices", "fonts", "open"} else state
+                        pool = io if method in {"validate", "download", "runtimeInstall", "background", "devices", "fonts", "open"} else state
                         pool.submit(self._reply, req)
             except (EOFError, ConnectionError):
                 pass

@@ -43,9 +43,9 @@ LiveTranslate では、音声認識と翻訳の言語をそれぞれのメニュ
 
 ### Windows x64 向け実行パッケージの選び方
 
-**まず GPU の型番を確認し、次にドライバーが対応する CUDA バージョンを確認します。CrispASR と llama.cpp では、それぞれ異なるバックエンドを選択できます。** CrispASR の `crispasr-windows-x86_64-cuda13.zip` は CUDA 13.0、llama.cpp b13141 の CUDA 13 パッケージは CUDA 13.5 を使用します。NVIDIA の GPU を使用している場合は、`nvidia-smi` で GPU の型番と `CUDA Version`（新版では `CUDA UMD Version`）を確認できます。この項目は、ドライバーが対応する CUDA バージョンを示します。
+**まず GPU の型番を確認し、次にドライバーが対応する CUDA バージョンを確認します。CrispASR と llama.cpp では、それぞれ異なるバックエンドを選択できます。** CrispASR の `crispasr-windows-x86_64-cuda13.zip` は CUDA 13.0、llama.cpp b13368 の CUDA 13 パッケージは CUDA 13.5 を使用します。NVIDIA の GPU を使用している場合は、`nvidia-smi` で GPU の型番と `CUDA Version`（新版では `CUDA UMD Version`）を確認できます。この項目は、ドライバーが対応する CUDA バージョンを示します。
 
-下の表にはファイル名の末尾を記載しています。CrispASR の Windows x64 向け ZIP は `crispasr-windows-x86_64-`、llama.cpp の ZIP は `llama-b13141-bin-win-` で始まります。CrispASR は v0.8.62 以降を選んでください。このバージョンから Haas-ja v1.5 と Silero VAD 6.3／Euphon VAD-R の出力の平均化に対応しています。
+下の表にはファイル名の末尾を記載しています。CrispASR の Windows x64 向け ZIP は `crispasr-windows-x86_64-`、llama.cpp の ZIP は `llama-b13368-bin-win-` で始まります。CrispASR は v0.8.62 以降を選んでください。このバージョンから Haas-ja v1.5 と Silero VAD 6.3／Euphon VAD-R の出力の平均化に対応しています。
 
 #### NVIDIA の GPU
 
@@ -58,16 +58,16 @@ LiveTranslate では、音声認識と翻訳の言語をそれぞれのメニュ
 | --- | --- | --- |
 | **RTX 50 シリーズ**（5060、5070 Ti、5090 など）、ドライバーが **CUDA 13.5 以降** に対応 | `crispasr-windows-x86_64-cuda13.zip` | `cuda-13.5-x64.zip` |
 | **RTX 50 シリーズ**、ドライバーが **CUDA 13.0–13.4** に対応 | `crispasr-windows-x86_64-cuda13.zip` | ドライバーを更新できない場合は、まず `vulkan-x64.zip` を使用します。CUDA を使いたい場合は、13.5 パッケージが CUDA のマイナーバージョン互換性で動作するか試せます。 |
-| **RTX 50 シリーズ**、ドライバーが **CUDA 12.8–12.9** に対応 | `crispasr-windows-x86_64-cuda.zip`。CUDA 12.8 を同梱し、Blackwell に対応。 | `vulkan-x64.zip`。CUDA 13.5 対応のドライバーに更新したら、CUDA 13.5 パッケージを選びます。 |
+| **RTX 50 シリーズ**、ドライバーが **CUDA 12.8–12.9** に対応 | `libcrispasr-windows-x86_64-cuda.tar.gz`。CUDA 12.8 を同梱し、Blackwell に対応。 | `vulkan-x64.zip`。CUDA 13.5 対応のドライバーに更新したら、CUDA 13.5 パッケージを選びます。 |
 | **GTX 16／RTX 20、30、40 シリーズ**、ドライバーが **CUDA 13.5 以降** に対応 | `crispasr-windows-x86_64-cuda13.zip` | `cuda-13.5-x64.zip`。12.4 で安定稼働している環境では、そのまま使用できます。 |
 | **同上**、ドライバーが **CUDA 13.0–13.4** に対応 | `crispasr-windows-x86_64-cuda13.zip` | まずは `cuda-12.4-x64.zip` が無難です。13.5 を使いたい場合は、同じドライバーで動作を試せます。 |
-| **同上**、ドライバーが **CUDA 12.x** に対応 | **12.8 以降** は `crispasr-windows-x86_64-cuda.zip`。**12.6 以上 12.8 未満** は `libcrispasr-windows-x86_64-cuda126.tar.gz`。**12.4–12.5** でドライバーを更新できない場合は、まず `libcrispasr-windows-x86_64-vulkan.tar.gz` を使用します。 | ドライバーが **12.4 以降** に対応していれば `cuda-12.4-x64.zip`。それより古く、ドライバーを更新できない場合は、まず `vulkan-x64.zip` を使用します。 |
-| **GTX 10 シリーズ（Pascal）または TITAN V（Volta）** | ドライバーが **12.8 以降** に対応していれば `crispasr-windows-x86_64-cuda.zip`、**12.6 以上 12.8 未満** なら `libcrispasr-windows-x86_64-cuda126.tar.gz`。古いドライバーではまず Vulkan を試せます。 | `cuda-12.4-x64.zip` を選び、GPU で推論できることを確認します。動作しない場合は `vulkan-x64.zip` を使用します。 |
+| **同上**、ドライバーが **CUDA 12.x** に対応 | **12.8 以降** は `libcrispasr-windows-x86_64-cuda.tar.gz`。**12.6 以上 12.8 未満** は `libcrispasr-windows-x86_64-cuda126.tar.gz`。**12.4–12.5** でドライバーを更新できない場合は、まず `libcrispasr-windows-x86_64-vulkan.tar.gz` を使用します。 | ドライバーが **12.4 以降** に対応していれば `cuda-12.4-x64.zip`。それより古く、ドライバーを更新できない場合は、まず `vulkan-x64.zip` を使用します。 |
+| **GTX 10 シリーズ（Pascal）または TITAN V（Volta）** | ドライバーが **12.8 以降** に対応していれば `libcrispasr-windows-x86_64-cuda.tar.gz`、**12.6 以上 12.8 未満** なら `libcrispasr-windows-x86_64-cuda126.tar.gz`。古いドライバーではまず Vulkan を試せます。 | `cuda-12.4-x64.zip` を選び、GPU で推論できることを確認します。動作しない場合は `vulkan-x64.zip` を使用します。 |
 | **GTX 750 Ti、GTX 960 などの Maxwell GPU** | グラフィックスドライバーが Vulkan のコンピュート処理に対応していれば `libcrispasr-windows-x86_64-vulkan.tar.gz`、対応していなければ CPU 版を使用します。CrispASR の Windows 用 CUDA 12 ビルドは Pascal 以降に対応します。 | まず `vulkan-x64.zip` を試し、Vulkan を利用できない場合は `cpu-x64.zip` を使用します。 |
 
 **CUDA 13.0–13.4 に対応するドライバーでも、13.5 のパッケージが動作する場合があります。** NVIDIA は CUDA 13.5 を **R620** に対応付けています。**R580 以降** の CUDA 13.x 対応ドライバーでも、一定の条件下で同じメジャーバージョンの、より新しい CUDA アプリケーションを実行できます。アプリケーションが新しいドライバーの機能を必要とする場合や、古いドライバーで新しい PTX を実行時にコンパイルする必要がある場合は、動作しないことがあります。RTX 50 シリーズでは GPU アーキテクチャにも注意が必要です。CUDA 12.4 は Blackwell 向けにカーネルをネイティブコンパイルできず、互換性のある PTX で実行できるかはパッケージのビルド方法に依存します。そのため、RTX 50 シリーズでは CUDA 13.5 か Vulkan を優先します。GTX 10 シリーズなどの旧型 GPU では、CUDA 13 と表示される場合でも、対象のアーキテクチャに対応した CUDA 12 パッケージを使用します。
 
-> **CrispASR の CUDA パッケージ。** 初回インストールでは、対応する CUDA ランタイム DLL を同梱した `crispasr-windows-x86_64-cuda.zip`、`libcrispasr-windows-x86_64-cuda126.tar.gz`、`crispasr-windows-x86_64-cuda13.zip` のいずれかを選びます。`-non-crispasr-windows-x86_64-cuda.zip` は DLL を省いた軽量パッケージで、同じバージョンの DLL を用意済みの環境向けです。CUDA 12.6 と 12.8 では DLL のファイル名が同じなので、それぞれのパッケージに対応する DLL を使用してください。LiveTranslate はまず CrispASR のディレクトリから DLL を読み込み、CUDA ランタイム DLL が不足する場合は `CUDA_PATH`（`bin/x64`、`bin` を含む）、次いで `PATH` を検索します。DLL 読み込み時に CUDA のバージョンを個別に検証することはありません。
+> **CrispASR の CUDA パッケージ。** 初回インストールでは、対応する CUDA ランタイム DLL を同梱した `libcrispasr-windows-x86_64-cuda.tar.gz`、`libcrispasr-windows-x86_64-cuda126.tar.gz`、`crispasr-windows-x86_64-cuda13.zip` のいずれかを選びます。`-non-cuda` は DLL を省いた軽量パッケージで、同じバージョンの DLL を用意済みの環境向けです。CUDA 12.6 と 12.8 では DLL のファイル名が同じなので、それぞれのパッケージに対応する DLL を使用してください。LiveTranslate はまず CrispASR のディレクトリから DLL を読み込み、CUDA ランタイム DLL が不足する場合は `CUDA_PATH`（`bin/x64`、`bin` を含む）、次いで `PATH` を検索します。DLL 読み込み時に CUDA のバージョンを個別に検証することはありません。
 
 #### AMD、Intel、CPU のみの環境
 **基本的に、これらの選択肢の中ではAMD GPU以外のハードウェアは推奨しません。** 本プロジェクトでは、低性能なハードウェア向けの最適化や対応を行っていません。主な理由は、現時点で最高水準の軽量モデルである[TinyASR](https://huggingface.co/TelegramMessenger/TinyASR)でさえ、公式ベンチマークにおいてCohere2の約2倍の認識誤りが報告されており、実用上許容できる認識精度には到底達していないためです。
