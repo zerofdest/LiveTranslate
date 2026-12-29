@@ -1,18 +1,14 @@
 """CrispASR release, runtime and local model settings."""
 
-from livetranslate.config.defaults import (
-    ASR_DEFAULT, HAAS_ASR_MODEL, VAD_DEFAULT, ASR_PARAMETER_DEFAULTS as DEFAULTS,
-    PERIODIC_ASR_KEY as PERIODIC_ASR_KEY,
-    DEFAULT_ASR_LANGUAGE_MODELS, PERIODIC_ASR_DEFAULTS, PERIODIC_INTERVAL_STEP_MS,
-    ASR_VAD_FRAME_MS,
-)
 from decimal import Decimal
 import re
 
 from livetranslate.assets import (
-    ASR_MODELS, CRISPASR_EXECUTABLE as CRISPASR_EXECUTABLE, MIN_CRISPASR_VERSION, RECOMMENDED_CRISPASR_VERSION, version_level,
-    CRISPASR_RELEASE_URL as CRISPASR_RELEASE_URL,
-    CRISPASR_PACKAGES as CRISPASR_PACKAGES, VAD_MODELS as VAD_MODELS,
+    ASR_DEFAULT, ASR_MODELS, HAAS_ASR_MODEL, MIN_CRISPASR_VERSION,
+    RECOMMENDED_CRISPASR_VERSION, version_level,
+)
+from livetranslate.config.defaults import (
+    ASR_VAD_FRAME_MS, DEFAULT_ASR_LANGUAGE_MODELS, PERIODIC_ASR_DEFAULTS, PERIODIC_INTERVAL_STEP_MS,
 )
 from livetranslate.paths import CRISPASR_DIR, MODEL_DIR, resolve_user_path
 
@@ -41,11 +37,6 @@ def normalize_asr_language_models(value):
         group: preferences[group] if preferences.get(group) in asr_models_for_language_group(group) else default
         for group, default in DEFAULT_ASR_LANGUAGE_MODELS.items()
     }
-
-
-def shared_asr_parameters(settings):
-    """Resolve the single global ASR parameter set, independent of asr_model."""
-    return {key: settings.get(key, default) for key, default in DEFAULTS.items()}
 
 
 def periodic_asr_parameters(settings):
@@ -77,5 +68,4 @@ def asr_restart_key(settings):
         resolve_user_path(local.get("crispasr_path") or CRISPASR_DIR).resolve(),
         local.get("asr_model") or ASR_DEFAULT,
         resolve_user_path(local.get("model_path") or MODEL_DIR).resolve(),
-        VAD_DEFAULT,
     )

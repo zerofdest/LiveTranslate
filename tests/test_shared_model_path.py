@@ -1,32 +1,24 @@
-"""Shared CrispASR model folder: migration, native settings, validation and download."""
-import json
+"""Shared CrispASR model folder: native settings, validation and download."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from livetranslate.asr.crispasr import ASRSettings
-from livetranslate.asr.local_settings import (
-    ASR_DEFAULT, ASR_MODELS, CRISPASR_SETTINGS, VAD_DEFAULT, VAD_MODELS, asr_restart_key,
-)
+from livetranslate.asr.local_settings import CRISPASR_SETTINGS, asr_restart_key
+from livetranslate.assets import ASR_DEFAULT, ASR_MODELS, VAD_DEFAULT, VAD_MODELS
 from livetranslate.config.normalize import startup_values
-from livetranslate.config.settings import _load_saved_settings, _save_settings
 from livetranslate.desktop import editor
 from livetranslate.paths import MODEL_DIR
 
 
 class SharedModelPathTests(unittest.TestCase):
-    def test_legacy_settings_keep_asr_folder_and_remove_vad_path(self):
-        with TemporaryDirectory() as tmp:
-            path = Path(tmp) / "settings.json"
-            old = {CRISPASR_SETTINGS: {"model_path": "custom-asr", "vad_model_path": "custom-vad"}}
-            path.write_text(json.dumps(old), encoding="utf-8")
-            saved = _load_saved_settings(path)
-            self.assertEqual(saved[CRISPASR_SETTINGS]["model_path"], "custom-asr")
-            self.assertNotIn("vad_model_path", saved[CRISPASR_SETTINGS])
-            self.assertEqual(json.loads(path.read_text()), old)  # No implicit disk write.
-            self.assertTrue(_save_settings(saved, path))
-            self.assertNotIn("vad_model_path", json.loads(path.read_text())[CRISPASR_SETTINGS])
+    def test_only_shared_path_is_exposed_to_the_editor(self):
+        raw = {"model_path": "custom-asr", "vad_model_path": "custom-vad"}
+        effective = startup_values({CRISPASR_SETTINGS: raw})[CRISPASR_SETTINGS]
+        self.assertEqual(effective["model_path"], "custom-asr")
+        self.assertNotIn("vad_model_path", effective)
+        self.assertEqual(raw["vad_model_path"], "custom-vad")
 
     def test_native_models_use_same_path_and_restart_identity(self):
         with TemporaryDirectory() as tmp:
@@ -41,7 +33,7 @@ class SharedModelPathTests(unittest.TestCase):
             self.assertEqual(key, asr_restart_key({CRISPASR_SETTINGS: {"model_path": str(folder)}}))
             self.assertNotEqual(key, asr_restart_key({CRISPASR_SETTINGS: {"model_path": str(folder.parent)}}))
 
-    def test_legacy_vad_only_path_keeps_default_asr_location(self):
+    def test_unknown_vad_path_cannot_override_default_asr_location(self):
         for asr in ({"vad_model_path": "custom-vad"},
                     {"model_path": "", "vad_model_path": "custom-vad"}):
             effective = startup_values({CRISPASR_SETTINGS: asr})[CRISPASR_SETTINGS]

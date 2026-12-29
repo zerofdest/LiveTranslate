@@ -5,14 +5,12 @@ from pathlib import Path
 import re
 import subprocess
 
-from livetranslate.asr.local_settings import (
-    ASR_MODELS, CRISPASR_SETTINGS, VAD_DEFAULT, VAD_MODELS,
-)
+from livetranslate.asr.local_settings import CRISPASR_SETTINGS
 from livetranslate.config.defaults import ASR_LANGUAGE_MODELS_KEY, DEFAULT_ASR_LANGUAGE_MODELS
 from livetranslate.config.gpu_probe import NVIDIA_VENDOR, enumerate_adapters, vulkan_discrete_devices
 from livetranslate.paths import CRISPASR_DIR, LLAMA_DIR, MODEL_DIR
 from livetranslate.assets import (
-    Asset, QUICK_RUNTIMES, HAAS_ASR_MODEL, ASR_DEFAULT, NANO_ASR_MODEL,
+    ASR_MODELS, VAD_DEFAULT, VAD_MODELS, Asset, QUICK_RUNTIMES, HAAS_ASR_MODEL, ASR_DEFAULT, NANO_ASR_MODEL,
     MODEL_ASSETS, PLAMO_MODEL, PLAMO_08B_MODEL,
 )
 from livetranslate.translation.local.config import LOCAL_BACKEND

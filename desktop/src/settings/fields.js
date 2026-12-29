@@ -1,3 +1,23 @@
+// Keep credentials, prompts and unrelated settings out of all asset probes.
+export function probeSettings(settings) {
+  const a = settings.crispasr_local, l = settings.llama_cpp_local
+  return {
+    translation_backend: settings.translation_backend,
+    crispasr_local: {
+      crispasr_path: a.crispasr_path, asr_model: a.asr_model, model_path: a.model_path,
+      vad_model: a.vad_model,
+    },
+    llama_cpp_local: { llama_path: l.llama_path, model: l.model, model_path: l.model_path },
+  }
+}
+
+export function targetLanguages(settings, meta) {
+  const plamo = settings.translation_backend === 'llama_cpp_local'
+    ? meta.plamoModels.includes(settings.llama_cpp_local.model)
+    : /plamo/i.test(settings.models[settings.active_model]?.model)
+  return plamo ? meta.plamoTargets : meta.targets
+}
+
 // ASR and VAD intentionally share a directory, while their asset keys remain independent.
 export function assetTarget(settings, group) {
   const a = settings.crispasr_local, l = settings.llama_cpp_local

@@ -2,27 +2,26 @@
 from copy import deepcopy
 import math
 
-from livetranslate.config.settings import _migrate_settings
 from livetranslate.config.defaults import (
     USER_DEFAULTS, DEFAULT_STYLE, DEFAULT_SUBTITLE_WIN_SETTINGS, STYLE_PRESETS,
-    ASR_DEFAULT, VAD_DEFAULT, ASR_PARAMETER_DEFAULTS, SERVER_DEFAULTS, LOCAL_TRANSLATION_DEFAULTS,
+    ASR_LANGUAGE_MODELS_KEY, HAAS_REMINDER_DISMISSED, ASR_PARAMETER_DEFAULTS, SERVER_DEFAULTS, LOCAL_TRANSLATION_DEFAULTS,
     PERIODIC_ASR_KEY, PERIODIC_ASR_DEFAULT, PERIODIC_ASR_DEFAULTS, PERIODIC_INTERVAL_STEP_MS,
     OBS_DEFAULT_PORT, OBS_MIN_PORT,
 )
 from livetranslate.asr.local_settings import (
-    CRISPASR_SETTINGS, ASR_MODELS, MAX_SPEECH_MIN_S, MAX_SPEECH_MAX_S,
+    CRISPASR_SETTINGS, MAX_SPEECH_MIN_S, MAX_SPEECH_MAX_S,
     PERIODIC_MAX_SPEECH_MIN_S, periodic_asr_parameters, periodic_interval_max_ms,
 )
+from livetranslate.translation.history import MAX_CONTEXT_TURNS
 from livetranslate.translation.local.config import LOCAL_BACKEND, selected_model, sampling_key, sampling_options
-from livetranslate.assets import MODEL_ASSETS
-from livetranslate.paths import CRISPASR_DIR, MODEL_DIR, DEFAULT_LLAMA_DIR
+from livetranslate.assets import ASR_DEFAULT, ASR_MODELS, MODEL_ASSETS, VAD_DEFAULT
+from livetranslate.paths import CRISPASR_DIR, MODEL_DIR, LLAMA_DIR
 from livetranslate.subtitles.defaults import _merge_settings
 
 
 def _bounded(value, default, lower, upper, *, integer=True):
     if type(value) not in (int, float) or not math.isfinite(value):
         value = default
-    # Match the existing QSpinBox/QDoubleSpinBox ranges for startup.
     value = max(lower, min(upper, value))
     return int(value) if integer else round(float(value), 3)
 
@@ -35,27 +34,15 @@ def ui_font_family(value):
     return (value.strip() if isinstance(value, str) else "") or USER_DEFAULTS["ui_font_family"]
 
 
-def startup_values(saved):
-    """Return the effective settings; never write defaults back implicitly."""
-    result = _migrate_settings(deepcopy(saved), migrate_periodic_timing=True)
-    for key, value in USER_DEFAULTS.items():
-        result.setdefault(key, value)
-    # Optional Settings-window geometry: discard malformed saved values.
-    for key in ("panel_x", "panel_y", "panel_h"):
-        value = result.get(key)
-        if type(value) is not int or not -(2**31) <= value < 2**31 or (key == "panel_h" and value <= 0):
-            result.pop(key, None)
-    result["ui_font_family"] = ui_font_family(result["ui_font_family"])
-    result["timeout"] = _bounded(result["timeout"], USER_DEFAULTS["timeout"], 1, 60)
-    if type(result["hide_same_language_subtitles"]) is not bool:
-        result["hide_same_language_subtitles"] = USER_DEFAULTS["hide_same_language_subtitles"]
-
-    raw_asr = result.get(CRISPASR_SETTINGS)
-    asr = dict(raw_asr) if isinstance(raw_asr, dict) else {}
-    asr["asr_model"] = asr.get("asr_model") if asr.get("asr_model") in ASR_MODELS else ASR_DEFAULT
-    asr["vad_model"] = VAD_DEFAULT  # Fixed ensemble, including legacy saved selections.
+def startup_asr(saved):
+    """Use the same model, paths and VAD parameters for preload and live startup."""
+    raw_asr = saved.get(CRISPASR_SETTINGS)
+    raw_asr = raw_asr if isinstance(raw_asr, dict) else {}
+    model = raw_asr.get("asr_model")
+    asr = {"asr_model": model if isinstance(model, str) and model in ASR_MODELS else ASR_DEFAULT,
+           "vad_model": VAD_DEFAULT}
     for key, default in (("crispasr_path", CRISPASR_DIR), ("model_path", MODEL_DIR)):
-        asr[key] = _path(asr.get(key), default)
+        asr[key] = _path(raw_asr.get(key), default)
     asr_ranges = {
         "max_speech": (MAX_SPEECH_MIN_S, MAX_SPEECH_MAX_S, False),
         "vad_threshold": (0, 1, False), "neg_threshold": (0, 1, False),
@@ -63,9 +50,9 @@ def startup_values(saved):
         "vad_min_speech_duration_ms": (0, 2**31-1, True),
     }
     for key, (low, high, integer) in asr_ranges.items():
-        asr[key] = _bounded(asr.get(key), ASR_PARAMETER_DEFAULTS[key], low, high, integer=integer)
-    asr[PERIODIC_ASR_KEY] = asr.get(PERIODIC_ASR_KEY, PERIODIC_ASR_DEFAULT) is True
-    periodic = periodic_asr_parameters(asr)
+        asr[key] = _bounded(raw_asr.get(key), ASR_PARAMETER_DEFAULTS[key], low, high, integer=integer)
+    asr[PERIODIC_ASR_KEY] = raw_asr.get(PERIODIC_ASR_KEY, PERIODIC_ASR_DEFAULT) is True
+    periodic = periodic_asr_parameters(raw_asr)
     periodic["max_speech"] = _bounded(
         periodic["max_speech"], PERIODIC_ASR_DEFAULTS["max_speech"],
         PERIODIC_MAX_SPEECH_MIN_S, MAX_SPEECH_MAX_S, integer=False)
@@ -76,23 +63,42 @@ def startup_values(saved):
     periodic[key] = _bounded(periodic[key], PERIODIC_ASR_DEFAULTS[key], step,
                              periodic_interval_max_ms(periodic["max_speech"])) // step * step
     asr["periodic_asr_parameters"] = periodic
-    asr.pop("port", None)
-    result[CRISPASR_SETTINGS] = asr
-    result.pop("crispasr_url", None)
-    result.pop("max_speech_duration", None)
+    return asr
 
-    raw_local = result.get(LOCAL_BACKEND)
-    local = dict(raw_local) if isinstance(raw_local, dict) else {}
-    local["model"] = selected_model(local)
-    local["context_turns"] = _bounded(local.get("context_turns"), LOCAL_TRANSLATION_DEFAULTS["context_turns"], 0, 20)
-    local["glossary_path"] = str(local.get("glossary_path") or "").strip()
-    local["llama_path"] = _path(local.get("llama_path"), DEFAULT_LLAMA_DIR)
-    local["model_path"] = _path(local.get("model_path"), MODEL_DIR)
-    local.pop("host", None)
+
+def startup_values(saved):
+    """Return the effective settings; never write defaults back implicitly."""
+    result = {key: saved.get(key, value) for key, value in USER_DEFAULTS.items()}
+    for key in ("ui_lang", "models", "asr_language", "target_language", "translation_prompts",
+                ASR_LANGUAGE_MODELS_KEY, HAAS_REMINDER_DISMISSED,
+                "overlay_x", "overlay_y", "overlay_w", "overlay_h", "panel_x", "panel_y", "panel_h"):
+        if key in saved:
+            result[key] = deepcopy(saved[key])
+    # Optional Settings-window geometry: discard malformed saved values.
+    for key in ("panel_x", "panel_y", "panel_h"):
+        value = result.get(key)
+        if type(value) is not int or not -(2**31) <= value < 2**31 or (key == "panel_h" and value <= 0):
+            result.pop(key, None)
+    result["ui_font_family"] = ui_font_family(result["ui_font_family"])
+    result["timeout"] = _bounded(result["timeout"], USER_DEFAULTS["timeout"], 1, 60)
+    if type(result["hide_same_language_subtitles"]) is not bool:
+        result["hide_same_language_subtitles"] = USER_DEFAULTS["hide_same_language_subtitles"]
+
+    result[CRISPASR_SETTINGS] = startup_asr(saved)
+    raw_local = saved.get(LOCAL_BACKEND)
+    raw_local = raw_local if isinstance(raw_local, dict) else {}
+    local = {key: raw_local[key] for key in ("glossary_enabled", "glossary_revision", "glossary_prepared_path")
+             if key in raw_local}
+    local["model"] = selected_model(raw_local)
+    local["context_turns"] = _bounded(raw_local.get("context_turns"),
+        LOCAL_TRANSLATION_DEFAULTS["context_turns"], 0, MAX_CONTEXT_TURNS)
+    local["glossary_path"] = str(raw_local.get("glossary_path") or "").strip()
+    local["llama_path"] = _path(raw_local.get("llama_path"), LLAMA_DIR)
+    local["model_path"] = _path(raw_local.get("model_path"), MODEL_DIR)
     for key, low, high in (("ctx_size", 0, 2**31-1), ("n_predict", -2, 2**31-1),
                            ("parallel", -1, 2**31-1), ("port", 1, 65535), ("cache_ram", -1, 2**31-1)):
-        local[key] = _bounded(local.get(key), SERVER_DEFAULTS[key], low, high)
-    options = local.get("model_options") or {}
+        local[key] = _bounded(raw_local.get(key), SERVER_DEFAULTS[key], low, high)
+    options = raw_local.get("model_options")
     valid_keys = {sampling_key(model) for model in MODEL_ASSETS}
     options = {key: dict(value) for key, value in options.items()
                if key in valid_keys and isinstance(value, dict)} if isinstance(options, dict) else {}
@@ -107,7 +113,8 @@ def startup_values(saved):
     local["model_options"] = options
     result[LOCAL_BACKEND] = local
 
-    style = {**DEFAULT_STYLE, **(result.get("style") or {})}
+    raw_style = saved.get("style")
+    style = {**DEFAULT_STYLE, **raw_style} if isinstance(raw_style, dict) else DEFAULT_STYLE.copy()
     for key in ("bg_opacity", "header_opacity"):
         value = _bounded(style[key], DEFAULT_STYLE[key], 0, 255)
         style[key] = round(round(value / 255 * 100) / 100 * 255)
@@ -117,7 +124,7 @@ def startup_values(saved):
     if style["preset"] not in {*STYLE_PRESETS, "custom"}:
         style["preset"] = "custom"
     result["style"] = style
-    raw_subtitle = result.get("subtitle_mode")
+    raw_subtitle = saved.get("subtitle_mode")
     subtitle = _merge_settings(DEFAULT_SUBTITLE_WIN_SETTINGS, raw_subtitle if isinstance(raw_subtitle, dict) else None)
     subtitle["obs_enabled"] = subtitle["obs_enabled"] is True
     port = subtitle["obs_port"]

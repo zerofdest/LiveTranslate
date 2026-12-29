@@ -71,10 +71,10 @@ assert not {"openai", "httpx"} & sys.modules.keys()
         self.assertIn("Pipeline start returned", output.getvalue())
         self.assertEqual(output.getvalue().count("Total startup duration"), 1)
 
-    def test_removed_recording_settings_and_directories(self):
+    def test_only_current_settings_and_directories_are_used_at_startup(self):
         from livetranslate import paths
         from livetranslate.config.normalize import startup_values
-        from livetranslate.config.settings import _load_saved_settings, _save_settings
+        from livetranslate.config.settings import _load_saved_settings
 
         retired = {"auto_save_transcript": True, "save_asr_audio": True}
         with tempfile.TemporaryDirectory() as temp:
@@ -82,16 +82,14 @@ assert not {"openai", "httpx"} & sys.modules.keys()
             path = root / "settings.json"
             original = {**retired, "timeout": 9}
             path.write_text(json.dumps(original), encoding="utf-8")
-            self.assertEqual(_load_saved_settings(path), {"timeout": 9})
+            self.assertEqual(_load_saved_settings(path), original)
             effective = startup_values(original)
             self.assertFalse(retired.keys() & effective.keys())
             self.assertEqual(json.loads(path.read_text()), original)
-            self.assertTrue(_save_settings(original, path))
-            self.assertEqual(json.loads(path.read_text()), {"timeout": 9})
             self.assertEqual(original, {**retired, "timeout": 9})
 
             directories = {key: root / key.lower() for key in (
-                "DATA_DIR", "MODEL_DIR", "GLOSSARY_DIR", "ASSET_DIR", "LOG_DIR")}
+                "DATA_DIR", "MODEL_DIR", "GLOSSARY_DIR", "LOG_DIR")}
             with patch.multiple(paths, **directories):
                 paths.initialize_layout()
             self.assertTrue(all(p.is_dir() for p in directories.values()))
@@ -100,8 +98,12 @@ assert not {"openai", "httpx"} & sys.modules.keys()
 
     def test_startup_failure_flushes_partial_gui_timeline(self):
         trace = startup.StartupTrace(time.perf_counter_ns())
-        with contextlib.redirect_stdout(io.StringIO()), patch.dict(os.environ), patch.object(startup, "_local_trace", trace):
-            os.environ.pop(startup.ORIGIN_ENV, None)
+        def receive(action, *, events):
+            self.assertEqual(action, "startup_events")
+            trace.mark_many(events)
+
+        with contextlib.redirect_stdout(io.StringIO()), patch.dict(os.environ, {startup.ORIGIN_ENV: str(trace.origin)}), \
+                patch.object(startup, "managed_request", side_effect=receive):
             with self.assertRaisesRegex(RuntimeError, "simulated GUI error"):
                 with startup.collect_gui_startup():
                     startup.mark("GUI initialization started")

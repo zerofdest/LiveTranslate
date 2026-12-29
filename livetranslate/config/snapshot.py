@@ -22,7 +22,6 @@ _EXTRA_TARGETS_BY_SLOT = {slot: code for code, slot in EXTRA_TARGET_SLOTS.items(
 class GatewaySettings:
     prompt: str
     timeout: int
-    glossary_enabled: bool
     glossary_revision: str | None
     context_turns: int
     # Unrelated GUI commits must not replace the same runtime configuration.
@@ -38,8 +37,6 @@ class GatewaySettings:
             raise ValueError("Invalid gateway timeout")
         if type(self.context_turns) is not int or not 0 <= self.context_turns <= MAX_CONTEXT_TURNS:
             raise ValueError("Invalid gateway context count")
-        if type(self.glossary_enabled) is not bool:
-            raise ValueError("Invalid gateway glossary flag")
         if self.glossary_revision is not None and not isinstance(self.glossary_revision, str):
             raise ValueError("Invalid gateway glossary revision")
         if type(self.revision) is not int or self.revision < 0:
@@ -60,13 +57,13 @@ class GatewaySettings:
         subtitle = settings.get("subtitle_mode") or {}
         lines = subtitle.get("lines", [])
         model = {"prompt_profile": profile}
+        enabled = local.get("glossary_enabled", LOCAL_TRANSLATION_DEFAULTS["glossary_enabled"])
         allowed_targets = dict(target_languages_for_model(model))
         extra_targets = extra_target_languages(lines) if isinstance(lines, list) else set()
         return cls(
             prompt=prompt if isinstance(prompt, str) else PROMPT_DEFAULTS[profile],
             timeout=settings.get("timeout", API_TIMEOUT),
-            glossary_enabled=bool(local.get("glossary_enabled", LOCAL_TRANSLATION_DEFAULTS["glossary_enabled"])),
-            glossary_revision=local.get("glossary_revision"),
+            glossary_revision=local.get("glossary_revision") if enabled is True else None,
             context_turns=local.get("context_turns", LOCAL_TRANSLATION_DEFAULTS["context_turns"]),
             revision=revision,
             source_lang=source_language_selection(settings.get("asr_language"), asr.get("asr_model")),

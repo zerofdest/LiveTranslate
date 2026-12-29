@@ -105,7 +105,7 @@ function save() {
             <NumberInput v-model="model[key]" :max="999" :step=".001" :unit="t('price_suffix')" />
           </label>
           <label :title="t('context_turns_hint')">{{ t('label_context_turns') }}
-            <NumberInput v-model="model.context_turns" :max="20" />
+            <NumberInput v-model="model.context_turns" :max="meta.maxContextTurns" />
           </label>
           <label class="check" :title="t('json_response_hint')">
             <input type="checkbox" v-model="model.json_response">{{ t('json_response') }}

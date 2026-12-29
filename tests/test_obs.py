@@ -57,8 +57,7 @@ def test_obs_is_an_independent_subtitle_consumer(tmp_path):
     display = _Display(desktop.emit)
     display.configure(cfg)
     try:
-        assert display.isVisible()
-        assert display.get_target_languages() == {"zh-hant"}
+        assert display.caption_targets == {"zh-hant"}
         status, headers, page = get(port, "/")
         assert status == 200 and b'/overlay.js' in page
         assert headers["Cache-Control"] == "no-store"
@@ -72,9 +71,9 @@ def test_obs_is_an_independent_subtitle_consumer(tmp_path):
         assert get(port, "/background/unknown")[0] == 404
         assert get(port, "/settings")[0] == 404
 
-        display.update_text("一", {"": "first"})
-        display.update_text("二", {"": "second"})
-        display.update_text("三\n<字幕>", {"": "third", "zh-hant": "第三句"})
+        display.update_text("一", {"": "first"}, msg_id=1)
+        display.update_text("二", {"": "second"}, msg_id=2)
+        display.update_text("三\n<字幕>", {"": "third", "zh-hant": "第三句"}, msg_id=3)
         with closing(HTTPConnection("127.0.0.1", port, timeout=2)) as connection:
             connection.request("GET", "/events")
             with connection.getresponse() as stream:
@@ -99,7 +98,7 @@ def test_obs_is_an_independent_subtitle_consumer(tmp_path):
                 cfg["subtitle_mode"]["obs_enabled"] = False
                 desktop.emit("settings", cfg)
                 display.configure(cfg)
-                assert not display.isVisible()
+                assert display.caption_targets is None
                 assert not stream.read().strip()
 
         cfg["subtitle_mode"]["obs_enabled"] = True

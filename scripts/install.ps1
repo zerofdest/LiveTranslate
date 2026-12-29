@@ -2,7 +2,6 @@
 # Usage: Double-click install.bat (or run: powershell -ExecutionPolicy Bypass -File scripts\install.ps1)
 
 param(
-    [ValidateSet("crispasr")][string]$Mode = "crispasr",
     [switch]$NoPause
 )
 
@@ -11,10 +10,22 @@ $ProjectDir = Split-Path -Parent $PSScriptRoot
 Set-Location $ProjectDir
 $ReadyMarker = Join-Path $ProjectDir ".venv\.livetranslate-ready"
 
-function Write-Step { param($msg) Write-Host "`n[$((Get-Date).ToString('HH:mm:ss'))] $msg" -ForegroundColor Cyan }
-function Write-Ok   { param($msg) Write-Host "  OK: $msg" -ForegroundColor Green }
-function Write-Warn { param($msg) Write-Host "  WARN: $msg" -ForegroundColor Yellow }
-function Write-Err  { param($msg) Write-Host "  ERROR: $msg" -ForegroundColor Red }
+function Write-Step {
+    param($msg)
+    Write-Host "`n[$((Get-Date).ToString('HH:mm:ss'))] $msg" -ForegroundColor Cyan
+}
+function Write-Ok   {
+    param($msg)
+    Write-Host "  OK: $msg" -ForegroundColor Green
+}
+function Write-Warn {
+    param($msg)
+    Write-Host "  WARN: $msg" -ForegroundColor Yellow
+}
+function Write-Err  {
+    param($msg)
+    Write-Host "  ERROR: $msg" -ForegroundColor Red
+}
 
 . (Join-Path $PSScriptRoot "common.ps1")
 
@@ -137,35 +148,13 @@ if (-not $PythonCmd) {
 # ── Step 2: Create venv ──
 Write-Step "Creating virtual environment..."
 
-# Reuse an existing venv only when it runs a supported Python version.
-function Test-VenvHealthy {
-    param([string]$VenvPythonExe)
-    if (-not (Test-Path $VenvPythonExe)) { return $false }
-    try {
-        $ver = & $VenvPythonExe --version 2>&1
-        if ($LASTEXITCODE -ne 0) { return $false }
-        return (Test-SupportedPythonVersion $ver)
-    } catch {
-        return $false
-    }
-}
-
-$VenvPython = ".venv\Scripts\python.exe"
-if (Test-Path ".venv") {
-    if (Test-VenvHealthy $VenvPython) {
-        Write-Ok "Existing venv is healthy, reusing"
-    } else {
+if ($PythonCmd -eq $ExistingPython) {
+    Write-Ok "Existing venv is healthy, reusing"
+} else {
+    if (Test-Path ".venv") {
         Write-Warn "Existing venv is broken, incomplete, or uses an unsupported Python. Recreating..."
         Remove-Item -Recurse -Force .venv -ErrorAction SilentlyContinue
-        & $PythonCmd -m venv .venv
-        if ($LASTEXITCODE -ne 0) {
-            Write-Err "Failed to create venv"
-            if (-not $NoPause) { Read-Host "Press Enter to exit" }
-            exit 1
-        }
-        Write-Ok "Created .venv"
     }
-} else {
     & $PythonCmd -m venv .venv
     if ($LASTEXITCODE -ne 0) {
         Write-Err "Failed to create venv"
@@ -176,7 +165,7 @@ if (Test-Path ".venv") {
 }
 
 $Pip = ".venv\Scripts\pip.exe"
-$Python = ".venv\Scripts\python.exe"
+$Python = $ExistingPython
 
 # Do not mark an incomplete install as ready.
 Remove-Item -LiteralPath $ReadyMarker -Force -ErrorAction SilentlyContinue
@@ -231,7 +220,7 @@ if (-not (Test-Path -LiteralPath "tools\livetranslate-ui.exe" -PathType Leaf)) {
 }
 Write-Ok "Desktop executable found"
 
-Set-Content -LiteralPath $ReadyMarker -Value $Mode -Encoding ascii
+Set-Content -LiteralPath $ReadyMarker -Value "crispasr" -Encoding ascii
 Write-Ok "Environment is ready"
 
 Remove-Item -Recurse -Force $env:PIP_CACHE_DIR, $env:TMP -ErrorAction SilentlyContinue

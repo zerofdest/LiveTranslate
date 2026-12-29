@@ -2,19 +2,15 @@
 
 import os
 
-from livetranslate.config.defaults import API_MODEL_DEFAULTS, DIRECT_TRANSLATOR_THINKING_STYLE
-
-from livetranslate.config.defaults import LOCAL_TRANSLATION_DEFAULTS, USER_DEFAULTS
-
-from livetranslate.config.defaults import LOCAL_HOST, HY_MT_OPTIONS, PLAMO_OPTIONS, SERVER_DEFAULTS
-from livetranslate.config.languages import TARGET_LANGUAGES
-
-
 from livetranslate.assets import MODEL_ASSETS, PLAMO_MODELS, HYMT_18B_MODELS, HYMT_7B_MODELS
+from livetranslate.config.defaults import (
+    API_MODEL_DEFAULTS, DIRECT_TRANSLATOR_THINKING_STYLE, HY_MT_OPTIONS, HYMT_PROFILE,
+    LOCAL_HOST, LOCAL_TRANSLATION_DEFAULTS, PLAMO_OPTIONS, PLAMO_PROFILE, SERVER_DEFAULTS, USER_DEFAULTS,
+)
+from livetranslate.config.languages import TARGET_LANGUAGES
+from livetranslate.paths import LLAMA_DIR, MODEL_DIR, resolve_user_path
 from livetranslate.translation.protocol import CHAT_COMPLETIONS_PATH
 
-
-from livetranslate.paths import DEFAULT_LLAMA_DIR, MODEL_DIR as DEFAULT_MODEL_DIR, resolve_user_path
 LOCAL_BACKEND = "llama_cpp_local"
 LLAMA_SERVER_EXECUTABLE = "llama-server.exe"
 HYMT_GATEWAY_PORT_ENV = "LIVETRANSLATE_HYMT_GATEWAY_PORT"
@@ -24,7 +20,7 @@ EXTRA_TARGET_SLOTS = {code: str(slot) for slot, (code, _) in enumerate(TARGET_LA
 
 def selected_model(settings):
     model = settings.get("model")
-    return model if model in MODEL_ASSETS else LOCAL_TRANSLATION_DEFAULTS["model"]
+    return model if isinstance(model, str) and model in MODEL_ASSETS else LOCAL_TRANSLATION_DEFAULTS["model"]
 
 
 SAMPLING_GROUPS = {
@@ -65,9 +61,8 @@ def local_model_config(settings):
         "name": model, "model": model,
         "api_base": gateway_url(gateway_port),
         "api_key": "", "proxy": API_MODEL_DEFAULTS["proxy"],
-        "prompt_profile": "plamo3" if model in PLAMO_MODELS else "hymt3",
+        "prompt_profile": PLAMO_PROFILE if model in PLAMO_MODELS else HYMT_PROFILE,
         "thinking_style": DIRECT_TRANSLATOR_THINKING_STYLE,
-        "shared_source_history": True,
         "context_turns": local.get("context_turns", LOCAL_TRANSLATION_DEFAULTS["context_turns"]),
         "overrides": {"temperature": options["temperature"],
                       "max_tokens": n_predict},
@@ -80,8 +75,8 @@ def server_command(settings):
         return None
     local = settings.get(LOCAL_BACKEND) or {}
     model = selected_model(local)
-    runtime_dir = resolve_user_path(local.get("llama_path") or DEFAULT_LLAMA_DIR).resolve()
-    model_dir = resolve_user_path(local.get("model_path") or DEFAULT_MODEL_DIR).resolve()
+    runtime_dir = resolve_user_path(local.get("llama_path") or LLAMA_DIR).resolve()
+    model_dir = resolve_user_path(local.get("model_path") or MODEL_DIR).resolve()
     argv = [str(runtime_dir / LLAMA_SERVER_EXECUTABLE), "-m", str(model_dir / model),
             "--host", LOCAL_HOST]
     for key, default in SERVER_DEFAULTS.items():

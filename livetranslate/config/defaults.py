@@ -6,13 +6,12 @@ This module is independent of UI, native runtimes and filesystem I/O.
 """
 
 
-from livetranslate.assets import ASR_DEFAULT, HAAS_ASR_MODEL, PLAMO_MODEL, VAD_DEFAULT as VAD_DEFAULT
+from livetranslate.assets import ASR_DEFAULT, HAAS_ASR_MODEL, PLAMO_MODEL
 
 DEFAULT_TARGET_LANGUAGE = "en"
 DEFAULT_SOURCE_LANGUAGE = "auto"
 DEFAULT_UI_LANGUAGE = "en"
 DEFAULT_UI_FONT_FAMILY = "Segoe UI"
-DEFAULT_UI_FONT_SIZE = 9
 
 # One shared timing grid for capture, paired VAD and periodic ASR.
 ASR_SAMPLE_RATE = 16000
@@ -23,10 +22,10 @@ PERIODIC_FIRST_TRIGGER_MS = 2000
 # ASR filler-only segments discarded before subtitles and translation.
 ASR_IGNORED_TEXTS = frozenset({"あっ", "うん", "その", "えっ", "あの", "Okay", "Ha", 
                                "Ah", "Yeah", "Oh", "おい", "はい", "はっ", "はね", 
-                               "ねっ"})
+                               "ねっ", "やれんの", "どうしたのかな"})
 
 
-# Startup configuration (formerly resources/config.yaml).
+# Startup configuration.
 STARTUP_CONFIG = {
     "audio": {
         "device": None,
@@ -81,8 +80,8 @@ API_OVERRIDE_DEFAULTS = {
     "presence_penalty": 0.0,
     "seed": 0,
 }
+THINKING_STYLES = ("auto", "deepseek", "qwen", "vllm", "openai", "minimal", "off")
 DIRECT_TRANSLATOR_THINKING_STYLE = "off"
-GLOSSARY_INDEX_FORMAT = "shared-index-v1"
 LOCAL_TRANSLATION_DEFAULTS = {
     "model": PLAMO_MODEL,
     "llama_path": "llama.cpp",
@@ -90,25 +89,22 @@ LOCAL_TRANSLATION_DEFAULTS = {
     "context_turns": 3,
     "glossary_path": "",
     "glossary_enabled": False,
-    "glossary_format": GLOSSARY_INDEX_FORMAT,
 }
 ASR_PATH_DEFAULTS = {
     "crispasr_path": "CrispASR",
 }
 OVERLAY_DEFAULTS = {
-    "click_through": False,
     "topmost": True,
     "auto_scroll": True,
     "taskbar": False,
     "width": 620,
     "height": 500,
     "max_messages": 50,
-    "right_margin": 20,
-    "bottom_margin": 60,
 }
 
 
 # Local ASR/VAD defaults.
+HAAS_REMINDER_DISMISSED = "haas_download_reminder_dismissed"
 ASR_LANGUAGE_MODELS_KEY = "asr_language_models"
 DEFAULT_ASR_LANGUAGE_MODELS = {"ja": HAAS_ASR_MODEL, "other": ASR_DEFAULT}
 
@@ -413,10 +409,8 @@ PLAMO_PROFILE = "plamo3"
 
 HYMT_PROFILE = "hymt3"
 
-HYMT_PROMPT = PROMPT_PRESETS["default"]
-
 PROMPT_DEFAULTS = {
     OPENAI_PROFILE: PROMPT_PRESETS["default"],
     PLAMO_PROFILE: "",
-    HYMT_PROFILE: HYMT_PROMPT,
+    HYMT_PROFILE: PROMPT_PRESETS["default"],
 }

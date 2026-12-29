@@ -5,7 +5,7 @@ from types import ModuleType
 
 if sys.platform != "win32":
     try:
-        import pyaudiowpatch
+        import pyaudiowpatch  # noqa: F401 - use the real binding when available
     except ModuleNotFoundError as exc:
         if exc.name != "pyaudiowpatch":
             raise

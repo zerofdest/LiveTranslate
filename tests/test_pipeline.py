@@ -1,48 +1,38 @@
 """Recognized speech reaches translation and subtitle windows."""
+from copy import deepcopy
 from decimal import Decimal
-import queue
 import threading
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
 from livetranslate.asr.diagnostics import ASRLogFormatter
+from livetranslate.audio.capture import AudioFrame
+from livetranslate.config.defaults import OPENAI_PROFILE, STARTUP_CONFIG
 from livetranslate.pipeline import controller
 from livetranslate.translation import history
 
+
 @pytest.fixture
-def pipeline():
-    app = object.__new__(controller.LiveTranslateApp)
-    app._asr_queue = queue.Queue()
-    app._translation_queue = queue.Queue()
-    app._translation_lock = threading.Lock()
-    app._translator = None
-    app._active_translator = None
-    app._asr_lock = threading.RLock()
+def pipeline(monkeypatch):
+    monkeypatch.setattr(controller, "AudioCapture", Mock(return_value=Mock(source_revision=1)))
+    app = controller.LiveTranslateApp(deepcopy(STARTUP_CONFIG), display=Mock())
     app._asr_generation = 1
     app._accept_asr_results = True
     app._running = True
-    app._audio = Mock(source_revision=1)
     app._audio.get_audio.return_value = None
     app._crispasr_audio_revision = 1
     app._asr = Mock()
-    app._config = {"asr": {"language": "ja"}}
-    app._overlay = Mock()
-    app._subwin = Mock()
-    app._subwin.isVisible.return_value = True
-    app._subwin.get_target_languages.return_value = {"en", "zh-TW", "ko"}
-    app._target_language = "zh-TW"
-    app._hide_same_language_subtitles = True
-    for key in ("_asr_count", "_translate_count", "_total_prompt_tokens", "_total_completion_tokens",
-                "_msg_id"):
-        setattr(app, key, 0)
-    app._total_cost = Decimal(0)
-    app._capture_thread = None
+    app._display.caption_targets = {"en", "zh-hant", "ko"}
+    app._target_language = "zh-hant"
     return app
 
 
 def stub_translator(**fields):
+    fields.setdefault("uses_plamo_gateway", False)
+    fields.setdefault("uses_local_gateway", fields["uses_plamo_gateway"])
     translator = Mock(last_usage=(0, 0), last_cost=Decimal(0), last_plamo_warnings=(), **fields)
     translator.with_target_language.return_value = Mock(last_usage=(0, 0), last_cost=Decimal(0),
                                                        last_plamo_warnings=())
@@ -59,9 +49,11 @@ def test_fifo_includes_extra_languages_same_language_and_errors(pipeline):
 
     class Translator:
         last_cost = Decimal(0)
+        uses_plamo_gateway = uses_local_gateway = False
 
-        def translate(self, text, source):
-            calls.append((text, "zh-TW"))
+        def translate(self, text, source, *, remember):
+            assert remember
+            calls.append((text, "zh-hant"))
             if text == "first":
                 first_started.set()
                 assert release_first.wait(5)
@@ -72,47 +64,47 @@ def test_fifo_includes_extra_languages_same_language_and_errors(pipeline):
             return text + " final"
 
         def with_target_language(self, lang):
-            def translate(text, source):
+            def translate(text, source, *, remember):
                 calls.append((text, lang))
                 return text + " " + lang
             return SimpleNamespace(translate=translate, last_usage=(1, 4), last_cost=Decimal(0))
 
     app._translator = Translator()
-    app._overlay.update_translation.side_effect = lambda msg, text, elapsed: completed.append(msg)
+    app._display.update_translation.side_effect = lambda msg, text, elapsed: completed.append(msg)
     worker = threading.Thread(target=app._translation_loop, daemon=True)
     worker.start()
     try:
         app._process_segment_text("first", "ja")
         assert first_started.wait(2)
-        app._process_segment_text("same", "zh-TW")
+        app._process_segment_text("same", "zh")
         app._process_segment_text("error", "ja")
         for i in range(25):
             app._process_segment_text(f"next{i}", "ja")
         app._process_segment_text("...", "ja")
-        assert app._overlay.add_message.call_count == 28
-        app._subwin.update_text.assert_not_called()
+        assert app._display.add_message.call_count == 28
+        app._display.update_text.assert_not_called()
         assert app._translation_queue.qsize() == 27
-        assert calls == [("first", "zh-TW")]
+        assert calls == [("first", "zh-hant")]
         assert completed == []
-        app._overlay.update_translation.assert_not_called()
+        app._display.update_translation.assert_not_called()
     finally:
         release_first.set()
         app._translation_queue.put(None)
         worker.join(5)
     assert not worker.is_alive()
-    expected = [("first", lang) for lang in ("zh-TW", "en", "ko")]
-    expected += [("error", "zh-TW")]
-    expected += [(f"next{i}", lang) for i in range(25) for lang in ("zh-TW", "en", "ko")]
+    expected = [("first", lang) for lang in ("zh-hant", "en", "ko")]
+    expected += [("error", "zh-hant")]
+    expected += [(f"next{i}", lang) for i in range(25) for lang in ("zh-hant", "en", "ko")]
     assert calls == expected
     assert completed == list(range(1, 29))
-    rows = app._subwin.update_text.call_args_list
+    rows = app._display.update_text.call_args_list
     assert [row.kwargs["msg_id"] for row in rows] == [1, *range(3, 29)]
     assert all(set(row.kwargs) == {"msg_id"} for row in rows)
-    assert rows[0].args[1] == {"ja": "first", "zh-TW": "first final", "": "first final",
+    assert rows[0].args[1] == {"ja": "first", "zh-hant": "first final", "": "first final",
                                 "en": "first en", "ko": "first ko"}
-    assert rows[1].args[1] == {"ja": "error", **dict.fromkeys(("", "zh-TW", "en", "ko"),
+    assert rows[1].args[1] == {"ja": "error", **dict.fromkeys(("", "zh-hant", "en", "ko"),
                                                             "[error: test failure]")}
-    assert app._overlay.update_translation.call_count == 28
+    assert app._display.update_translation.call_count == 28
     assert history == ["first"] + [f"next{i}" for i in range(25)]
     assert app._translate_count == 26
     # The hidden same-language result does not generate any extra requests.
@@ -123,14 +115,14 @@ def test_fifo_includes_extra_languages_same_language_and_errors(pipeline):
 
 def test_asr_filler_filter_precedes_history_translation_and_subtitles(pipeline):
     app = pipeline
-    app._translator = Mock(uses_shared_source_history=True)
+    app._translator = Mock(uses_local_gateway=True)
     for text in ("", "！？", "うん", "「うん。」", "う、ん", "あああ", "あ、あ！", "哈哈哈", "AAA", "111",
                  "あ", "「あ。」", "  あ ？", "嗯", "A!", "1。"):
         app._process_segment_text(text, "ja")
     assert app._translation_queue.empty()
-    assert app._asr_count == app._msg_id == 0
-    app._overlay.add_message.assert_not_called()
-    app._subwin.update_text.assert_not_called()
+    assert app._asr_count == 0
+    app._display.add_message.assert_not_called()
+    app._display.update_text.assert_not_called()
     app._translator.record_source.assert_not_called()
     app._translator.translate.assert_not_called()
 
@@ -138,7 +130,7 @@ def test_asr_filler_filter_precedes_history_translation_and_subtitles(pipeline):
     for number, text in enumerate(accepted, 1):
         app._process_segment_text(text, "ja")
         assert app._translation_queue.get_nowait() == (number, text, "ja", None, None)
-    assert app._overlay.add_message.call_count == len(accepted)
+    assert app._display.add_message.call_count == len(accepted)
 
 
 @pytest.mark.parametrize("source,target,extras,hide", [
@@ -151,8 +143,8 @@ def test_passthrough_publishes_subtitles_without_model_readiness(pipeline, sourc
     app = pipeline
     app._target_language = target
     app._hide_same_language_subtitles = hide
-    app._subwin.get_target_languages.return_value = extras
-    app._translator = Mock(uses_plamo_gateway=True, uses_shared_source_history=True)
+    app._display.caption_targets = extras
+    app._translator = Mock(uses_plamo_gateway=True, uses_local_gateway=True)
     app.translation_readiness = Mock()
     app._process_segment_text("Original text", source)
     app._translation_queue.put(None)
@@ -161,11 +153,11 @@ def test_passthrough_publishes_subtitles_without_model_readiness(pipeline, sourc
     app.translation_readiness.wait.assert_not_called()
     app._translator.translate.assert_not_called()
     app._translator.with_target_language.assert_not_called()
-    app._overlay.update_translation.assert_called_once_with(1, "", 0)
+    app._display.update_translation.assert_called_once_with(1, "", 0)
     if hide:
-        app._subwin.update_text.assert_not_called()
+        app._display.update_text.assert_not_called()
     else:
-        app._subwin.update_text.assert_called_once_with(
+        app._display.update_text.assert_called_once_with(
             "Original text", {}, msg_id=1, original_only=True)
     app._translator.record_source.assert_called_once_with("Original text", 1)
 
@@ -184,15 +176,19 @@ def test_normal_asr_result_has_its_own_log_prefix(pipeline, caplog):
 def test_stop_drains_final_asr_translation_and_clears_history(pipeline):
     app = pipeline
     store = history.SourceHistoryStore()
-    app._subwin = None
-    app._translator = stub_translator(uses_plamo_gateway=True, uses_shared_source_history=True)
-    app._translator.record_source.side_effect = lambda text, segment_id, **kw: store.record(segment_id, text, **kw)
+    app._display.caption_targets = None
+    app._translator = stub_translator(uses_plamo_gateway=True)
+    app._translator.record_source.side_effect = lambda text, segment_id: store.record(segment_id, text)
+    pcm = np.ones(320, dtype=np.float32)
+    app._audio.get_audio.side_effect = [AudioFrame(-pcm, None, 0), AudioFrame(pcm, None, 1), None]
     def clear():
-        assert store.snapshot() == tuple([*(f"segment{i}" for i in range(10, 30)), "final"])
+        expected = [f"segment{i}" for i in range(30)] + ["final"]
+        assert store.snapshot() == tuple(expected[-history.MAX_CONTEXT_TURNS:])
         store.clear()
     app._translator.clear_shared_history.side_effect = clear
-    app._translator.translate.side_effect = lambda text, source: "translated " + text
-    app._asr.finish.side_effect = lambda: app._on_crispasr_result(1, "final", 0, "ja", 320)
+    app._translator.translate.side_effect = lambda text, source, *, remember: "translated " + text
+    engine = app._asr
+    engine.finish.side_effect = lambda: app._on_crispasr_result(1, "final", 0, "ja", 320)
     app._asr_thread = threading.Thread(target=app._asr_loop, daemon=True)
     app._translation_thread = threading.Thread(target=app._translation_loop, daemon=True)
     app._asr_thread.start()
@@ -200,7 +196,8 @@ def test_stop_drains_final_asr_translation_and_clears_history(pipeline):
     for i in range(30):
         app._on_crispasr_result(1, f"segment{i}", 0, "ja", 640)
     app.stop()
-    assert [call.args[1] for call in app._overlay.update_translation.call_args_list] == [
+    engine.feed_audio.assert_called_once_with(pcm)
+    assert [call.args[1] for call in app._display.update_translation.call_args_list] == [
         *(f"translated segment{i}" for i in range(30)), "translated final"]
     assert app._translator.record_source.call_count == 31
     assert store.snapshot() == ()
@@ -220,10 +217,13 @@ def drain_results(app):
 @pytest.mark.parametrize("shared", [False, True])
 def test_periodic_prefix_is_decided_before_next_translation(pipeline, shared):
     app = pipeline
+    # Kanji-only results infer zh. Keep all three targets distinct from both ja and zh.
+    app._target_language = "fr"
+    app._display.caption_targets = {"en", "fr", "ko"}
     store = history.SourceHistoryStore()
-    translator = app._translator = stub_translator(uses_plamo_gateway=shared, uses_shared_source_history=shared)
+    translator = app._translator = stub_translator(uses_plamo_gateway=shared)
     translator.record_source.side_effect = lambda text, msg_id: store.record(msg_id, text)
-    translator.remember_source.side_effect = lambda text, segment_id: store.record(segment_id, text)
+    translator.remember_source.side_effect = lambda text: store.record(len(store.snapshot()) + 1, text)
     seen = []
     prefix = "これは日本語の文章を分割するための例、"
 
@@ -264,13 +264,13 @@ def test_periodic_prefix_is_decided_before_next_translation(pipeline, shared):
         assert [c.args[1] for c in translator.record_source.call_args_list] == [1, 4, 5, 6, 7]
     else:
         assert all(c.kwargs == {"remember": False} for c in translator.translate.call_args_list)
-        assert [c.kwargs["segment_id"] for c in translator.remember_source.call_args_list] == [1, 4, 5, 6, 7]
+        assert tuple(c.args[0] for c in translator.remember_source.call_args_list) == committed
 
 
 @pytest.mark.parametrize("reason,commits", [("silence", False), ("periodic", True), ("max speech", True)])
 def test_empty_next_inference_resolves_prefix_even_if_translation_failed(pipeline, reason, commits):
     app = pipeline
-    app._translator = stub_translator(uses_shared_source_history=True)
+    app._translator = stub_translator(uses_local_gateway=True)
     app._translator.translate.side_effect = TimeoutError("late")
     app._on_crispasr_result(1, "一区切り。続き。", 30, "ja", 2000, "一区切り。", True)
     app._on_crispasr_trigger(1, reason)
@@ -281,16 +281,16 @@ def test_empty_next_inference_resolves_prefix_even_if_translation_failed(pipelin
         app._translator.record_source.assert_called_once_with("一区切り。", 1)
     else:
         app._translator.record_source.assert_not_called()
-    assert app._subwin.update_text.call_args.args[1][""] == "[error: late]"
+    assert app._display.update_text.call_args.args[1][""] == "[error: late]"
 
 
 def test_caption_waits_for_all_languages_including_failures(pipeline):
     app = pipeline
-    app._translator = stub_translator(uses_shared_source_history=False)
+    app._translator = stub_translator()
     app._translator.translate.return_value = "主譯文"
     pending, release = threading.Event(), threading.Event()
 
-    def translate_extra(*_):
+    def translate_extra(*_, remember):
         if not pending.is_set():
             pending.set()
             raise TimeoutError("timeout")
@@ -304,15 +304,15 @@ def test_caption_waits_for_all_languages_including_failures(pipeline):
     worker.start()
     try:
         assert pending.wait(2)
-        app._overlay.add_message.assert_called_once()
-        assert app._overlay.update_translation.call_args.args[1] == "主譯文"
-        app._subwin.update_text.assert_not_called()
+        app._display.add_message.assert_called_once()
+        assert app._display.update_translation.call_args.args[1] == "主譯文"
+        app._display.update_text.assert_not_called()
     finally:
         release.set()
         worker.join(5)
     assert not worker.is_alive()
-    app._subwin.update_text.assert_called_once_with("原文です", {
-        "ja": "原文です", "zh-TW": "主譯文", "": "主譯文", "en": "[error: timeout]", "ko": "ko",
+    app._display.update_text.assert_called_once_with("原文です", {
+        "ja": "原文です", "zh-hant": "主譯文", "": "主譯文", "en": "[error: timeout]", "ko": "ko",
     }, msg_id=1)
 
 
@@ -325,8 +325,8 @@ def test_empty_translation_is_visible_in_its_own_slot(pipeline, result):
     app._process_segment_text("原文です", "ja")
     drain_results(app)
     error = "[error: empty translation]"
-    app._subwin.update_text.assert_called_once_with("原文です", {
-        "ja": "原文です", "zh-TW": error, "": error, "en": "English", "ko": error,
+    app._display.update_text.assert_called_once_with("原文です", {
+        "ja": "原文です", "zh-hant": error, "": error, "en": "English", "ko": error,
     }, msg_id=1)
 
 
@@ -344,26 +344,21 @@ def test_plamo_fallback_is_an_error_only_for_the_affected_language(pipeline):
     app._process_segment_text("Original", "ja")
     drain_results(app)
     error = "[error: PLaMo: empty translation after retry]"
-    app._subwin.update_text.assert_called_once_with("Original", {
-        "ja": "Original", "zh-TW": error, "": error, "en": "Original",
+    app._display.update_text.assert_called_once_with("Original", {
+        "ja": "Original", "zh-hant": error, "": error, "en": "Original",
         "ko": "부분 [error: PLaMo: generation length limit (finish_reason=length)]",
     }, msg_id=1)
 
 
 def bind_api_models(app, tmp_path, models, target=None):
-    from copy import deepcopy
-    from livetranslate.config.defaults import STARTUP_CONFIG, OPENAI_PROFILE
     from livetranslate.config.service import SettingsService
 
-    app._config = deepcopy(STARTUP_CONFIG)
-    app._runtime_settings = {}
     app._configure_crispasr = Mock()
     saved = {"translation_backend": OPENAI_PROFILE, "models": models}
     if target is not None:
         saved["target_language"] = target
     service = SettingsService(app._config, saved, path=tmp_path / "settings.json",
                               glossary_path=tmp_path / "glossary_index.json")
-    service.initialize_effective()
     app.bind_settings(service)
     service.publish_initial()
     return service
@@ -379,12 +374,12 @@ def test_model_switch_keeps_active_client_until_extra_languages_finish(pipeline,
     real_factory = controller.Translator
     monkeypatch.setattr(controller, "Translator", lambda **kwargs:
                         old if kwargs["model"] == "old" else real_factory(**kwargs))
-    app._subwin.get_target_languages.return_value = {"en", "zh-hant", "ko"}
+    app._display.caption_targets = {"en", "zh-hant", "ko"}
     service = bind_api_models(app, tmp_path, models, target="zh-hant")
     assert app._translator is old and app._target_language == "zh-hant"
     started, release = threading.Event(), threading.Event()
 
-    def translate(*_):
+    def translate(*_, remember):
         started.set()
         assert release.wait(5)
         old.close.assert_not_called()
@@ -392,7 +387,7 @@ def test_model_switch_keeps_active_client_until_extra_languages_finish(pipeline,
 
     old.translate.side_effect = translate
     extra_close_counts = []
-    def extra_translate(*_):
+    def extra_translate(*_, remember):
         extra_close_counts.append(old.close.call_count)
         return "extra"
     old.with_target_language.return_value.translate.side_effect = extra_translate
@@ -421,7 +416,7 @@ def test_cost_uses_request_prices_including_errors_extras_and_inflight_switch(pi
     from livetranslate.translation import translator as tm
 
     app = pipeline
-    app._subwin.get_target_languages.return_value = {"de", "fr", "en"}
+    app._display.caption_targets = {"de", "fr", "en"}
     base = {"api_base": "https://example.test/v1/", "api_key": ""}
     models = []
 
@@ -449,22 +444,19 @@ def test_cost_uses_request_prices_including_errors_extras_and_inflight_switch(pi
     try:
         app._translate_segment(1, "第一句", "ja")
         assert app._total_cost == Decimal("0.0000074")
-        assert app._overlay.update_stats.call_args.args[1:] == (1, 20, 6, .0000074)
+        assert app._display.update_stats.call_args.args[1:] == (1, 20, 6, .0000074)
         app._translate_segment(2, "English", "en")  # Bypass primary and every extra target.
         assert app._total_cost == Decimal("0.0000074")
         assert models == ["a", "a", "a"]
         app._translate_segment(3, "第三句", "ja")  # Primary succeeds; an extra has invalid choices but valid usage.
         assert models == ["a", "a", "a", "b", "b", "b"]
         assert app._total_cost == Decimal("0.000039420")
-        assert app._overlay.update_stats.call_args.args[1:] == (2, 30, 10, .00003942)
+        assert app._display.update_stats.call_args.args[1:] == (2, 30, 10, .00003942)
     finally:
         app._translator.close()
 
 
 def test_capture_accepts_new_first_frame_and_drops_old_in_flight_audio(pipeline):
-    import numpy as np
-    from livetranslate.audio.capture import AudioFrame
-
     app = pipeline
     frames = iter([AudioFrame(np.ones(320), None, 2), AudioFrame(np.zeros(320), None, 2)])
 
@@ -485,26 +477,66 @@ def test_capture_accepts_new_first_frame_and_drops_old_in_flight_audio(pipeline)
 
 def test_trigger_from_new_source_drops_pending_history(pipeline):
     app = pipeline
-    app._subwin = None
-    app._translator = stub_translator(uses_shared_source_history=True)
+    app._display = None
+    app._translator = stub_translator(uses_local_gateway=True)
     app._process_segment_text("First. Second.", "en", history_text="First.", defer_generation=1)
     app._asr_generation = 2
     app._on_crispasr_trigger(1, "periodic")  # In-flight old model invocation.
     app._on_crispasr_trigger(2, "periodic")
     app._on_crispasr_result(2, "Fresh audio", 12, "en", 320, "")
     drain_results(app)
+    assert app._translator.translate.call_count == 2
+    app._translator.with_target_language.assert_not_called()
     app._translator.record_source.assert_not_called()
+
+
+def test_caption_targets_distinguish_disabled_output_from_primary_only(pipeline):
+    from livetranslate.desktop.runtime import _Display
+
+    app = pipeline
+    events = []
+    display = app._display = _Display(lambda event, data: events.append((event, data)))
+    translator = app._translator = stub_translator()
+    translator.translate.return_value = "早安"
+    primary = {"subtitle_mode": {"enabled": True, "obs_enabled": False, "lines": []}}
+    disabled = {"subtitle_mode": {"enabled": False, "obs_enabled": False,
+                                  "lines": [{"type": "translation", "lang": "fr"}]}}
+    display.configure(primary)
+    assert display.caption_targets == frozenset()
+    app._translate_segment(1, "Morning", "en")
+
+    def disable_captions(*args, **kwargs):
+        display.configure(disabled)
+        return "晚安"
+
+    translator.translate.side_effect = disable_captions
+    app._translate_segment(2, "Good night", "en")
+    assert display.caption_targets is None
+    app._translate_segment(3, "Later", "en")
+    assert [data["id"] for event, data in events if event == "translation"] == [1, 2, 3]
+    assert [data["id"] for event, data in events if event == "subtitle"] == [1]
+    translator.with_target_language.assert_not_called()
+
+
+def test_memory_warning_reuses_the_desktop_sample_once(pipeline):
+    pipeline._warning = Mock()
+    pipeline.log_memory(4095)
+    pipeline._warning.assert_not_called()
+    pipeline.log_memory(4096)
+    pipeline.log_memory(4097)
+    pipeline._warning.assert_called_once()
+    assert "4096" in pipeline._warning.call_args.args[0]
 
 
 def test_readiness_error_is_also_a_caption(pipeline):
     app = pipeline
-    app._translator = Mock(uses_shared_source_history=True)
+    app._translator = Mock(uses_local_gateway=True)
     app.translation_readiness = Mock()
     app.translation_readiness.wait.return_value = False
     app._process_segment_text("unavailable", "ja")
     drain_results(app)
     app._translator.translate.assert_not_called()
-    event = app._subwin.update_text.call_args
+    event = app._display.update_text.call_args
     assert event.kwargs["msg_id"] == 1 and not event.kwargs.get("update")
     assert event.args[1][""] == "[error: Local translation model did not become ready]"
     app._translator.record_source.assert_called_once_with("unavailable", 1)
@@ -531,16 +563,16 @@ def test_language_detection(text, expected):
 def test_asr_source_override_reaches_primary_and_extra(pipeline, text, configured, expected):
     app = pipeline
     app._target_language = "de"
-    app._subwin.get_target_languages.return_value = {"fr"} if expected != "fr" else {"ko"}
+    app._display.caption_targets = {"fr"} if expected != "fr" else {"ko"}
     translator = app._translator = stub_translator()
     translator.translate.return_value = "primary"
     translator.with_target_language.return_value.translate.return_value = "extra"
     app._on_crispasr_result(1, text, 30, configured, 1000, "", False)
     drain_results(app)
-    assert app._overlay.add_message.call_args.args[2:4] == (text, expected)
+    assert app._display.add_message.call_args.args[2:4] == (text, expected)
     translator.translate.assert_called_once_with(text, expected, remember=False)
-    translator.with_target_language.return_value.translate.assert_called_once_with(text, expected)
-    assert app._subwin.update_text.call_args.args[1][expected] == text
+    translator.with_target_language.return_value.translate.assert_called_once_with(text, expected, remember=True)
+    assert app._display.update_text.call_args.args[1][expected] == text
 
 
 @pytest.mark.parametrize("configured,text,target,extras", [
@@ -551,7 +583,7 @@ def test_asr_source_override_reaches_primary_and_extra(pipeline, text, configure
 def test_asr_source_override_respects_same_language_bypass(pipeline, configured, text, target, extras):
     app = pipeline
     app._target_language = target
-    app._subwin.get_target_languages.return_value = extras
+    app._display.caption_targets = extras
     app._translator = stub_translator()
     app.translation_readiness = Mock()
     app._on_crispasr_result(1, text, 30, configured, 1000)
@@ -559,20 +591,20 @@ def test_asr_source_override_respects_same_language_bypass(pipeline, configured,
     app.translation_readiness.wait.assert_not_called()
     app._translator.translate.assert_not_called()
     app._translator.with_target_language.assert_not_called()
-    app._subwin.update_text.assert_not_called()
+    app._display.update_text.assert_not_called()
 
 
 def test_detected_source_reverses_configured_same_language_bypass(pipeline):
     app = pipeline
     app._target_language = "en"
-    app._subwin.get_target_languages.return_value = {"ja"}
+    app._display.caption_targets = {"ja"}
     translator = app._translator = stub_translator()
     translator.translate.return_value = "It is sunny today."
     app._on_crispasr_result(1, "今日は晴れ。", 30, "en", 1000)
     drain_results(app)
-    translator.translate.assert_called_once_with("今日は晴れ。", "ja")
+    translator.translate.assert_called_once_with("今日は晴れ。", "ja", remember=True)
     translator.with_target_language.assert_not_called()
-    assert app._subwin.update_text.call_args.args[1] == {
+    assert app._display.update_text.call_args.args[1] == {
         "ja": "今日は晴れ。", "en": "It is sunny today.", "": "It is sunny today.",
     }
 
@@ -590,9 +622,9 @@ def test_same_language_switch_applies_without_restart(pipeline):
             {"type": "translation", "lang": "en", "enabled": True},
         ],
     }}))
-    app._overlay = app._subwin = display
+    app._display = display
     app._target_language = "ja"
-    app._translator = stub_translator(uses_shared_source_history=True)
+    app._translator = stub_translator(uses_local_gateway=True)
     app._runtime_settings = {"hide_same_language_subtitles": True}
     app._configure_crispasr = Mock()
     app._process_segment_text("今日は晴れ。", "en")

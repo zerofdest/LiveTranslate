@@ -1,4 +1,4 @@
-"""Lightweight command dispatch, shared process constants and restart command."""
+"""Lightweight command dispatch and shared process constants."""
 import time
 
 RESTART_EXIT_CODE = 75
@@ -23,19 +23,6 @@ def _python_module_command(module, *args):
     return [sys.executable, "-X", f"pycache_prefix={PYCACHE_DIR}", "-m", module, *args]
 
 
-def restart_after_exit():
-    """Restart a GUI process launched outside the managed launcher."""
-    import os
-    import subprocess
-
-    from livetranslate.paths import APP_DIR
-
-    subprocess.Popen(
-        _python_module_command("livetranslate", "--wait-for", str(os.getpid())),
-        cwd=APP_DIR,
-    )
-
-
 def main(entry_ns=None):
     entry_ns = time.perf_counter_ns() if entry_ns is None else entry_ns
     import argparse
@@ -51,7 +38,6 @@ def main(entry_ns=None):
     mode.add_argument("--window")
     mode.add_argument("--server-tab", nargs=2, metavar=("PORT", "TOKEN"))
     mode.add_argument("--asr-log-tab", nargs=2, metavar=("PORT", "TOKEN"))
-    mode.add_argument("--wait-for", type=int, metavar="PID")
     parser.add_argument("--bootstrap-port", type=int)
     parser.add_argument("--bootstrap-token")
     args = parser.parse_args()

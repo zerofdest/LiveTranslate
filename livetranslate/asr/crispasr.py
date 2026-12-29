@@ -7,18 +7,18 @@ import queue
 import threading
 import time
 
-from livetranslate.assets import NANO_ASR_MODEL
+from livetranslate.assets import ASR_DEFAULT, ASR_MODELS, HAAS_ASR_MODEL, NANO_ASR_MODEL, VAD_DEFAULT, VAD_MODELS
 from livetranslate.asr.local_settings import (
-    ASR_DEFAULT, ASR_MODELS, VAD_DEFAULT, VAD_MODELS, DEFAULTS,
-    MAX_SPEECH_MIN_S, MAX_SPEECH_MAX_S, PERIODIC_ASR_KEY, PERIODIC_MAX_SPEECH_MIN_S,
-    periodic_asr_parameters, periodic_interval_max_ms, shared_asr_parameters,
+    MAX_SPEECH_MIN_S, MAX_SPEECH_MAX_S, PERIODIC_MAX_SPEECH_MIN_S,
+    periodic_asr_parameters, periodic_interval_max_ms,
 )
+from livetranslate.asr.native import get_library, sentence_end_count
 from livetranslate.config.defaults import (
-    HAAS_ASR_MODEL, PERIODIC_ASR_DEFAULT, PERIODIC_ASR_DEFAULTS,
-    PERIODIC_INTERVAL_STEP_MS, PERIODIC_FIRST_TRIGGER_MS,
+    ASR_PARAMETER_DEFAULTS as DEFAULTS, ASR_SAMPLE_RATE as SAMPLE_RATE,
+    ASR_VAD_FRAME_SAMPLES as FRAME_SAMPLES, PERIODIC_ASR_DEFAULT, PERIODIC_ASR_DEFAULTS,
+    PERIODIC_ASR_KEY, PERIODIC_INTERVAL_STEP_MS, PERIODIC_FIRST_TRIGGER_MS,
 )
-from livetranslate.asr.native import FRAME_SAMPLES, SAMPLE_RATE, get_library, sentence_end_count
-from livetranslate.i18n import source_language_selection
+from livetranslate.config.languages import source_language_selection
 from livetranslate.startup import mark
 from livetranslate.paths import CRISPASR_DIR, MODEL_DIR, resolve_user_path
 
@@ -63,7 +63,7 @@ class ASRSettings:
         asr_model = settings.get("asr_model") or ASR_DEFAULT
         if asr_model not in ASR_MODELS:
             raise ValueError("Unsupported CrispASR model selection")
-        p = shared_asr_parameters(settings)
+        p = {key: settings.get(key, default) for key, default in DEFAULTS.items()}
         periodic = settings.get(PERIODIC_ASR_KEY, PERIODIC_ASR_DEFAULT) is True
         if periodic:
             p.update(periodic_asr_parameters(settings))
@@ -141,11 +141,8 @@ class VADEndpointDetector:
         self.start_sample = None
         self.pending_end_sample = None
         self.last_end_sample = 0
-        self.frames = []
         self.periodic_asr = periodic_asr
-        self._speech = None
-        self._next_periodic = _FIRST_PERIODIC_SAMPLES
-        self._last_periodic = None
+        self._clear_frames()
         self._periodic_interval_samples = None
         self.update_parameters(threshold, neg_threshold, min_silence_ms, max_speech,
                                min_speech_ms, periodic_interval_ms)
@@ -199,8 +196,7 @@ class VADEndpointDetector:
             if not self.in_speech:
                 # One complete frame of look-back, or stream start. Never
                 # replay a frame already included in the preceding segment.
-                self.start_sample = max(self.last_end_sample, frame_start - FRAME_SAMPLES, 0)
-                self.frames = []
+                self.start_sample = max(self.last_end_sample, frame_start - FRAME_SAMPLES)
                 if self.previous_frame is not None and self.start_sample < frame_start:
                     self.frames.append(self.previous_frame)
             self.pending_end_sample = None
@@ -246,7 +242,7 @@ class VADEndpointDetector:
                 # starts a fresh periodic schedule at or after this boundary.
                 self.start_sample = self.pending_end_sample = None
             else:
-                # Legacy forced cuts preserve speech state and pending silence.
+                # Non-periodic forced cuts preserve speech state and pending silence.
                 self.start_sample = self.current_sample
             self._clear_frames()
         elif self.periodic_asr and self.in_speech:
@@ -301,11 +297,6 @@ class CrispASREngine:
         if session is None or not session.ready.is_set() or session.cancelled.is_set():
             return None
         return session.vad_reading
-
-    @property
-    def vad_status(self):
-        reading = self.vad_reading
-        return reading.status if reading is not None else None
 
     def update_runtime_settings(self, settings):
         """Publish a complete immutable snapshot without replacing workers."""
@@ -560,7 +551,7 @@ class _CaptureSession:
             if isinstance(pcm, _PeriodicRequest):
                 self._run_periodic_asr(model, pcm, language)
                 continue
-            if not self._trigger("legacy"):
+            if not self._trigger("segment"):
                 break
             started_at = time.perf_counter()
             text = model.transcribe(pcm).strip()
@@ -660,7 +651,6 @@ class _CaptureSession:
             import numpy as np
 
             detector = VADEndpointDetector(*cfg.vad_parameters, periodic_asr=cfg.periodic_asr)
-            applied_parameters = cfg.vad_parameters
             remainder = np.empty(0, dtype=np.float32)
             with self.lock:
                 if self.error:
@@ -689,17 +679,16 @@ class _CaptureSession:
                     # VAD state is only mutated on this worker, never by the GUI.
                     with self.lock:
                         live = self.settings
-                    if live.periodic_asr != detector.periodic_asr:
+                    if live is not cfg:
                         # Finish any open round with the parameters and mode
                         # that scheduled its requests before changing modes.
-                        if not detector.in_speech or not detector.frames:
+                        switching = live.periodic_asr != detector.periodic_asr
+                        if not switching or not detector.in_speech or not detector.frames:
+                            if switching:
+                                detector.start_sample = detector.pending_end_sample = None
                             detector.periodic_asr = live.periodic_asr
-                            detector.start_sample = detector.pending_end_sample = None
                             detector.update_parameters(*live.vad_parameters)
-                            applied_parameters = live.vad_parameters
-                    elif live.vad_parameters != applied_parameters:
-                        detector.update_parameters(*live.vad_parameters)
-                        applied_parameters = live.vad_parameters
+                            cfg = live
                     segment = detector.process(frame, probability)
                     # Publish the whole immutable reading in one assignment, so
                     # the monitor cannot mix a probability with other thresholds.

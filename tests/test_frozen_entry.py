@@ -1,9 +1,7 @@
 """Exercise onedir process roles and a relocated, writable application root."""
-import os
 from pathlib import Path
 import runpy
 import shutil
-import subprocess
 import sys
 from unittest.mock import Mock
 
@@ -76,11 +74,19 @@ def test_terminal_reuses_frozen_executable(frozen, monkeypatch, mode, handler):
     receive.assert_called_once_with(1234, "secret")
 
 
-def test_restart_reuses_frozen_executable(frozen, monkeypatch):
-    spawn = Mock()
-    monkeypatch.setattr(subprocess, "Popen", spawn)
-    launch_entry.restart_after_exit()
-    assert spawn.call_args.args[0] == [frozen, "--wait-for", str(os.getpid())]
+def test_direct_app_entry_reuses_supervisor_for_restarts(frozen, monkeypatch):
+    from livetranslate import app
+
+    monkeypatch.delenv(launch_entry.LAUNCHED_ENV, raising=False)
+    bootstrap = {"exists": True, "saved": {"timeout": 10}}
+    monkeypatch.setattr(launcher, "_load_bootstrap", lambda path: bootstrap)
+    monkeypatch.setattr(app, "initialize_layout", Mock())
+    supervisor = Mock(return_value=0)
+    monkeypatch.setattr(launcher, "_launch", supervisor)
+    with pytest.raises(SystemExit) as result:
+        app.main()
+    assert result.value.code == 0
+    supervisor.assert_called_once_with(None, bootstrap)
 
 
 def test_release_uses_root_notices_and_keeps_tools_separate(tmp_path):

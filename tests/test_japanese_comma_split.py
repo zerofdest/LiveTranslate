@@ -7,7 +7,8 @@ import numpy as np
 import pytest
 
 from livetranslate.asr.crispasr import _CaptureSession, _PeriodicRequest, _SpeechRound
-from livetranslate.asr.native import ASRModel, FRAME_SAMPLES, SAMPLE_RATE
+from livetranslate.asr.native import ASRModel
+from livetranslate.config.defaults import ASR_VAD_FRAME_SAMPLES as FRAME_SAMPLES, ASR_SAMPLE_RATE as SAMPLE_RATE
 
 
 PREFIX = "これは日本語の文章を分割するための例"  # 18 characters
@@ -169,7 +170,7 @@ class JapaneseCommaSplitTests(unittest.TestCase):
         text = PREFIX + "、" + SUFFIX
         for next_reason in ("periodic", "silence", "max speech"):
             with self.subTest(reason=next_reason):
-                model, lib = self.model([(text, (PREFIX + "、", SUFFIX))], "auto")
+                model, _ = self.model([(text, (PREFIX + "、", SUFFIX))], "auto")
                 engine = Mock()
                 session = _CaptureSession(engine, 7)
                 speech = _SpeechRound([np.ones(FRAME_SAMPLES, dtype=np.float32)

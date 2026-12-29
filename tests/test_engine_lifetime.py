@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from livetranslate.asr.crispasr import ASRSettings, CrispASREngine
-from livetranslate.asr.native import FRAME_SAMPLES as N
+from livetranslate.config.defaults import ASR_VAD_FRAME_SAMPLES as N
 
 
 @pytest.fixture
@@ -70,7 +70,7 @@ def test_source_change_during_inference_discards_old_queue_and_partial_frames(ru
         release.set()
     engine.finish()
     assert len(inference_threads) == 2 and len(set(inference_threads)) == 1
-    assert [call.args for call in engine.on_trigger.call_args_list] == [(1, "legacy"), (2, "legacy")]
+    assert [call.args for call in engine.on_trigger.call_args_list] == [(1, "segment"), (2, "segment")]
     np.testing.assert_array_equal(asr.transcribe.call_args.args[0], np.full(2*N, 2, np.float32))
     engine.on_result.assert_called_once()
     assert engine.on_result.call_args.args[:2] == (2, "current")

@@ -3,7 +3,7 @@ import { computed, inject, nextTick, onMounted, ref } from 'vue'
 import { ArrowUp, ArrowDown, ClipboardCopy, Plus, RotateCcw, Trash2 } from '@lucide/vue'
 import { rpc, uiParts } from '../bridge.js'
 import UiText from '../UiText.vue'
-import { clone } from './fields.js'
+import { clone, targetLanguages } from './fields.js'
 import ImagePath from './ImagePath.vue'
 import NumberInput from './NumberInput.vue'
 import ColorInput from './ColorInput.vue'
@@ -50,12 +50,7 @@ const animations = ['none','fade','slide_up','slide_down','slide_left','slide_ri
 const index = ref(0)
 const confirm = ref()
 const active = computed(() => sub.lines[index.value])
-const languages = computed(() => {
-  const isPlamo = draft.translation_backend === 'llama_cpp_local'
-    ? meta.plamoModels.includes(draft.llama_cpp_local.model)
-    : /plamo/i.test(draft.models[draft.active_model]?.model)
-  return isPlamo ? meta.plamoTargets : meta.targets
-})
+const languages = computed(() => targetLanguages(draft, meta))
 const primary = computed(() => languages.value.some(([lang]) => lang === draft.target_language) ? draft.target_language : 'en')
 function lineLanguage(line) {
   return line.type === 'primary_translation' ? primary.value : line.lang

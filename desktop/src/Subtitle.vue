@@ -7,8 +7,7 @@ import { fitCaption, movedCaption, restore } from './geometry.js'
 
 const config=shallowRef(null), root=ref(), images=shallowRef({})
 const rows=ref([]), hidden=ref(false)
-const lines=computed(()=>config.value?.lines.filter(x=>x.enabled)||[])
-const content=computed(()=>config.value ? captionLines(rows.value,config.value).map(item=>item.text) : [])
+const lines=computed(()=>config.value ? captionLines(rows.value,config.value) : [])
 let initial, rev=0, cleared=0, layoutReady=false
 let imageGeneration=0, anchor, drag
 const timeline=createCaptionTimeline((next,off)=>{
@@ -203,10 +202,10 @@ function finishDrag(event, save=true) {
 <main ref="root" :style="container" @pointerdown="startDrag" @pointermove="moveDrag"
       @pointerup="finishDrag($event)" @pointercancel="finishDrag($event)"
       @lostpointercapture="finishDrag($event)" @auxclick.prevent @contextmenu.prevent>
-  <div v-for="(line,i) in lines" :key="i">
+  <div v-for="({line,text},i) in lines" :key="i">
     <Transition :css="false" mode="out-in" appear
       @enter="(el,done)=>transition(el,line,true,done)" @leave="(el,done)=>transition(el,line,false,done)">
-      <p :key="content[i]" :style="lineStyle(line)" dir="auto">{{content[i]}}</p>
+      <p :key="text" :style="lineStyle(line)" dir="auto">{{text}}</p>
     </Transition>
   </div>
 </main>

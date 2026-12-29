@@ -60,7 +60,7 @@ def normalize_source_language_code(value):
 
 
 def build_pfml3_prompt(source, target_lang, *, source_lang=None, prompt="",
-                       source_history="", glossary=()):
+                       source_history="", glossary_index=None):
     """Build BOS, dataset, context, optional glossary, input, and output."""
     target_lang = normalize_language_code(target_lang)
     if target_lang is None:
@@ -73,14 +73,16 @@ def build_pfml3_prompt(source, target_lang, *, source_lang=None, prompt="",
     context = "\n".join(part for part in
                         (sanitize(prompt), sanitize(source_history)) if part)
     bits.extend((TAG, "context", MSG, context))
-    if glossary:
+    source = sanitize(source)
+    matched = glossary_index.match(source) if glossary_index is not None else ()
+    if matched:
         bits.extend((TAG, "glossary"))
-        for item in glossary:
+        for item in matched:
             bits.extend((INDEX, sanitize(item["source"]), ITEM, sanitize(item["target"])))
 
     bits.extend((TAG, "input"))
     if source_lang is not None:
         bits.extend((KEY, "lang", VAL, source_lang))
-    bits.extend((MSG, sanitize(source)))
+    bits.extend((MSG, source))
     bits.extend((TAG, "output", KEY, "lang", VAL, target_lang, MSG))
     return "".join(bits)

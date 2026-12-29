@@ -1,5 +1,6 @@
 <script setup>
 import { inject } from 'vue'
+import { rgba } from '../../../livetranslate/resources/obs/caption.mjs'
 import { RotateCcw, Scan } from '@lucide/vue'
 import NumberInput from './NumberInput.vue'
 import ColorInput from './ColorInput.vue'
@@ -9,9 +10,6 @@ const { draft, t, meta, resetPositions } = inject('editor')
 const style = draft.style
 function setPreset(name) {
   if (meta.stylePresets[name]) Object.assign(style, meta.stylePresets[name])
-}
-function background(color, opacity) {
-  return color + Number(opacity).toString(16).padStart(2, '0')
 }
 </script>
 
@@ -26,8 +24,8 @@ function background(color, opacity) {
       <button @click="setPreset('default')"><RotateCcw :size="15"/>{{ t('btn_reset_style') }}</button>
     </div>
     <div class="sample">
-      <div :style="{ background:background(style.bg_color, style.bg_opacity), borderRadius:style.border_radius + 'px', opacity:style.window_opacity / 100 }">
-        <div :style="{ background:background(style.header_color, style.header_opacity) }">
+      <div :style="{ background:rgba(style.bg_color, style.bg_opacity), borderRadius:style.border_radius + 'px', opacity:style.window_opacity / 100 }">
+        <div :style="{ background:rgba(style.header_color, style.header_opacity) }">
           <small :style="{color:style.timestamp_color}">LiveTranslate · <span class="font-mono">12:34:56</span></small>
         </div>
         <div>

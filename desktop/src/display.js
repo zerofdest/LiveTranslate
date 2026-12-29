@@ -11,6 +11,3 @@ export function updateRow(rows, event, data, limit=50) {
   else if (event === 'diagnostics') row.error = data.text
   return true
 }
-
-// Overlay colors use the same conversion as the caption renderers.
-export { rgba } from '../../livetranslate/resources/obs/caption.mjs'

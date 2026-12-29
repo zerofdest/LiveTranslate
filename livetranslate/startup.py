@@ -15,6 +15,7 @@ from livetranslate.config.ipc import managed_request
 ORIGIN_ENV = "LIVETRANSLATE_STARTUP_ORIGIN_NS"
 REQUIRED = ("GUI ready", "Audio ready", "ASR model ready", "silero+euphon VAD ready",
             "Translation client ready", "Pipeline workers ready", "Active ASR/VAD session ready")
+LOCAL_REQUIRED = REQUIRED + ("llama.cpp model ready",)
 DURATIONS = (
     ("Minimal bootstrap imports", "GUI process entry", "Minimal bootstrap imports completed"),
     ("GUI imports", "GUI imports started", "GUI imports completed"),
@@ -35,7 +36,6 @@ DURATIONS = (
     ("VAD model load", "VAD model load started", "silero+euphon VAD ready"),
     ("Translation model load", "llama.cpp model load started", "llama.cpp model ready"),
 )
-_local_trace = None
 _gui_events = threading.local()
 
 
@@ -43,7 +43,6 @@ class StartupTrace:
     def __init__(self, origin=ENTRY_NS, events=None, *, local_model=False):
         self.origin = origin
         self.events = dict(events or {})
-        self.required = REQUIRED + (("llama.cpp model ready",) if local_model else ())
         self.local_model = local_model
         self.lock = threading.Lock()
         self.ready = threading.Event()
@@ -51,6 +50,10 @@ class StartupTrace:
         self.translation_ready = threading.Event()
         self.translation_failed = threading.Event()
         self.reported = False
+
+    @property
+    def required(self):
+        return LOCAL_REQUIRED if self.local_model else REQUIRED
 
     def mark(self, event, at_ns=None):
         timestamp = time.perf_counter_ns() if at_ns is None else at_ns
@@ -124,26 +127,12 @@ class StartupTrace:
         print("\n".join(lines), flush=True)
 
 
-def use_local_trace(trace):
-    global _local_trace
-    _local_trace = trace
-
-
-def finish_local_trace():
-    global _local_trace
-    if _local_trace is not None:
-        _local_trace.finish()
-        _local_trace = None
-
-
 def _send_gui_events(events):
     if not events:
         return
     try:
         if os.environ.get(ORIGIN_ENV):
             managed_request("startup_events", events=events)
-        elif _local_trace is not None:
-            _local_trace.mark_many(events)
     except (OSError, ValueError, TypeError):
         pass
 
@@ -203,8 +192,6 @@ def mark(event, at_ns=None):
     try:
         if os.environ.get(ORIGIN_ENV):
             managed_request("startup_event", event=event, at_ns=timestamp)
-        elif _local_trace is not None:
-            _local_trace.mark(event, timestamp)
     except (OSError, ValueError, TypeError):
         pass
 

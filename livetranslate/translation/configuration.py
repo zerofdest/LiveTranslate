@@ -4,10 +4,12 @@ import logging
 import math
 from urllib.parse import urlsplit
 
-from livetranslate.config.defaults import API_MODEL_DEFAULTS, API_TIMEOUT
-from livetranslate.i18n import t, target_language_selection
+from livetranslate.config.defaults import API_MODEL_DEFAULTS, API_TIMEOUT, OPENAI_PROFILE, THINKING_STYLES
+from livetranslate.config.languages import target_language_selection
+from livetranslate.i18n import t
 from livetranslate.assets import MODEL_ASSETS
-from livetranslate.translation.prompts import OPENAI_PROFILE, translation_prompts
+from livetranslate.translation.history import MAX_CONTEXT_TURNS
+from livetranslate.translation.prompts import translation_prompts
 
 log = logging.getLogger("LiveTranslate.Settings")
 _INT_MAX = 2**31 - 1
@@ -53,12 +55,12 @@ def validate_api(model):
         _url(proxy, proxy=True)
     if any(ord(c) < 32 or ord(c) > 126 for c in model["api_key"]):
         raise ValueError("Invalid API key format")
-    _number(model, "context_turns", 0, 20, integer=True)
+    _number(model, "context_turns", 0, MAX_CONTEXT_TURNS, integer=True)
     for key in ("input_price", "output_price"):
         _number(model, key, 0, float("inf"))
     if type(model.get("json_response", False)) is not bool:
         raise ValueError("Invalid json_response")
-    if model.get("thinking_style", "auto") not in ("auto", "off", "openai", "minimal", "deepseek", "vllm", "qwen"):
+    if model.get("thinking_style", "auto") not in THINKING_STYLES:
         raise ValueError("Invalid thinking_style")
     if model.get("prompt_profile", OPENAI_PROFILE) != OPENAI_PROFILE:
         raise ValueError("Invalid API prompt profile")
@@ -83,7 +85,7 @@ def validate_local(local):
     for key in ("llama_path", "model_path", "glossary_path"):
         if not isinstance(local.get(key, ""), str) or "\0" in local.get(key, ""):
             raise ValueError(f"Invalid {key}")
-    for key, low, high in (("port", 1, 65535), ("context_turns", 0, 20), ("ctx_size", 0, _INT_MAX),
+    for key, low, high in (("port", 1, 65535), ("context_turns", 0, MAX_CONTEXT_TURNS), ("ctx_size", 0, _INT_MAX),
                            ("n_predict", -2, _INT_MAX), ("parallel", -1, _INT_MAX), ("cache_ram", -1, _INT_MAX)):
         _number(local, key, low, high, integer=True)
     groups = local.get("model_options", {})
@@ -125,7 +127,7 @@ def prepare_translator(config, settings, model, factory=None):
             target_language=target, max_tokens=defaults["max_tokens"], temperature=defaults["temperature"],
             system_prompt=translation_prompts(settings)[profile], prompt_profile=profile,
             timeout=settings.get("timeout", API_TIMEOUT), overrides=model.get("overrides"),
-            extra_body=model.get("extra_body"), shared_source_history=model.get("shared_source_history", False),
+            extra_body=model.get("extra_body"),
             **options,
         )
         client.set_context_turns(model.get("context_turns", API_MODEL_DEFAULTS["context_turns"]))

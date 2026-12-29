@@ -4,7 +4,7 @@ from livetranslate.startup import (
     ENTRY_NS, TranslationReadiness, collect_gui_startup, gui_step, mark,
 )
 
-from livetranslate.config.defaults import STARTUP_CONFIG
+from livetranslate.config.defaults import STARTUP_CONFIG, USER_DEFAULTS
 
 import sys
 import time
@@ -17,8 +17,7 @@ from datetime import datetime
 
 
 from livetranslate.config.ipc import managed_request
-from livetranslate.config.normalize import startup_values
-from livetranslate.asr.local_settings import CRISPASR_SETTINGS
+from livetranslate.config.normalize import startup_asr
 from livetranslate.asr.crispasr import ASRSettings, CrispASREngine
 from livetranslate.asr.diagnostics import ASRConsole, ASRLogFilter, ASRLogFormatter, PORT_ENV as ASR_LOG_PORT
 from livetranslate.translation.local.config import LOCAL_BACKEND
@@ -80,14 +79,8 @@ def setup_logging(asr_console=None):
 log = logging.getLogger("LiveTranslate")
 
 
-def load_config():
-    return deepcopy(STARTUP_CONFIG)
-
-
 def main():
-    managed = bool(os.environ.get(LAUNCHED_ENV))
-    bootstrap = None
-    if not managed:
+    if not os.environ.get(LAUNCHED_ENV):
         # Direct module launches share the launcher's recovery and first-run gate.
         from livetranslate.launcher import _launch, _load_bootstrap
 
@@ -101,13 +94,13 @@ def main():
     with collect_gui_startup() as publish_startup_trace:
         try:
             with ExitStack() as resources:
-                _run_app(bootstrap, resources, publish_startup_trace)
+                _run_app(resources, publish_startup_trace)
         except Exception as error:
             mark(f"FAILED: GUI: {str(error)[:250]}")
             raise
 
 
-def _run_app(bootstrap, resources, publish_startup_trace):
+def _run_app(resources, publish_startup_trace):
     initialize_layout()
     asr_console = None
     if os.environ.get(ASR_LOG_PORT):
@@ -127,29 +120,24 @@ def _run_app(bootstrap, resources, publish_startup_trace):
         resources.callback(close_asr_console)
     setup_logging(asr_console)
     log.info("LiveTranslate starting...")
-    config = load_config()
+    config = deepcopy(STARTUP_CONFIG)
     mark("GUI process entry", ENTRY_NS)
     mark("Minimal bootstrap imports completed", _BOOTSTRAP_IMPORTS_COMPLETED_NS)
-    managed = bootstrap is None
-    if managed:
-        # Never fall back to disk in a managed process. A failed handshake is
-        # an explicit startup failure, not an independent config generation.
-        bootstrap = managed_request("bootstrap")
-        log.info("Received settings bootstrap from Launcher")
+    # The supervisor owns the committed snapshot. A failed handshake must stop startup.
+    bootstrap = managed_request("bootstrap")
+    log.info("Received settings bootstrap from Launcher")
     saved, settings_exist = bootstrap["saved"], bootstrap["exists"]
     mark("GUI bootstrap received")
     if not settings_exist:
         raise RuntimeError("Missing committed settings; initial setup must run first")
-    effective = startup_values(saved)
+    asr = startup_asr(saved)
     mark("GUI settings normalized")
 
     # Start the native session before importing the UI or the pipeline.
     # The controller will adopt this session before feeding any PCM.
     preloaded = None
     try:
-        native_cfg = ASRSettings.from_settings(
-            effective[CRISPASR_SETTINGS], effective.get("asr_language"),
-        )
+        native_cfg = ASRSettings.from_settings(asr, saved.get("asr_language"))
         preloaded = CrispASREngine(native_cfg, lambda *_: None, lambda *_: None)
         def close_preload():
             if preloaded.generation is not None:
@@ -161,15 +149,16 @@ def _run_app(bootstrap, resources, publish_startup_trace):
     except (OSError, ValueError, TypeError) as exc:
         mark(f"FAILED: ASR configuration: {str(exc)[:250]}")
         log.error("ASR preload configuration failed: %s", exc)
-    translation_readiness = TranslationReadiness(required=managed and effective.get("translation_backend") == LOCAL_BACKEND)
+    backend = saved.get("translation_backend", USER_DEFAULTS["translation_backend"])
+    translation_readiness = TranslationReadiness(required=backend == LOCAL_BACKEND)
     resources.callback(translation_readiness.close)
 
     gui_step("GUI imports started")
     from livetranslate.desktop.host import run_gui
     gui_step("GUI imports completed")
     sys.exit(run_gui(
-        config, saved, managed, preloaded, translation_readiness, publish_startup_trace,
-        glossary_error=bootstrap.get("glossaryError") if managed else None,
+        config, saved, preloaded, translation_readiness, publish_startup_trace,
+        glossary_error=bootstrap.get("glossaryError"),
     ))
 
 

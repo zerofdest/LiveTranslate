@@ -1,4 +1,3 @@
-import labels from './strings.json'
 import { reactive, ref, shallowRef } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { emitTo } from '@tauri-apps/api/event'
@@ -42,15 +41,13 @@ export function glossaryChoice(error) {
     ['disable', t('glossary_disable')], ['edit', t('glossary_edit')],
   ])
 }
-export function t(key, values={}) {
-  return String(session.strings[key] ?? key).replace(/\{([\w]+)\}/g, (match,k) => values[k] ?? match)
-}
+export const t = key => String(session.strings[key] ?? key)
 // Preserve the boundary between localized UI copy and substituted runtime data.
 // Raw backend diagnostics have no such boundary and use the system font.
 export function uiParts(key, values={}) {
-  return String(session.strings[key] ?? key).split(/(\{[\w]+\})/g)
+  return t(key).split(/(\{\w+\})/g)
     .filter(Boolean).map(text => {
-      const match = /^\{([\w]+)\}$/.exec(text)
+      const match = /^\{(\w+)\}$/.exec(text)
       const value = match && Object.hasOwn(values, match[1]) ? values[match[1]] : null
       return value == null ? { text, data:false } : { text:String(value), data:true }
     })
@@ -107,7 +104,7 @@ export function rpc(method, params={}) {
 export async function bootstrap() {
   const state = await rpc('bootstrap')
   const {strings, firstRun, locale, overlay} = state
-  Object.assign(session, {strings:{...labels.en,...labels[locale],...strings}, firstRun, locale, overlay, configStatus:state.configStatus})
+  Object.assign(session, {strings, firstRun, locale, overlay, configStatus:state.configStatus})
   document.documentElement.lang = locale.replace('_','-')
   settings.value = state.settings
   return state.meta
@@ -135,7 +132,6 @@ export async function cancelTransfer() {
   await rpc('cancel')
 }
 export async function apply(result) {
-  if (result.warning) await ask(result.warning, [[true,t('local_close')]])
   if (result.restart) await quit()
   return result
 }

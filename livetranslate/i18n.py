@@ -1,26 +1,14 @@
-
-from livetranslate.config.defaults import DEFAULT_TARGET_LANGUAGE, DEFAULT_SOURCE_LANGUAGE, DEFAULT_UI_LANGUAGE
-from livetranslate.config.languages import (
-    SOURCE_LANGUAGES, TARGET_LANGUAGES, PLAMO_TARGET_CODES, PLAMO_TARGET_LANGUAGES,
-    source_language_selection, source_languages_for_model,
-    target_language_selection, target_languages_for_model,
-)
-from livetranslate.assets import CRISPASR_TAG, LLAMA_TAG
+"""Load localized UI strings and select the display language."""
 import locale
+
 import yaml
 
-# Retain the language catalog/selection API for existing importers.
-__all__ = [
-    "DEFAULT_TARGET_LANGUAGE", "DEFAULT_SOURCE_LANGUAGE", "DEFAULT_UI_LANGUAGE",
-    "SOURCE_LANGUAGES", "TARGET_LANGUAGES", "PLAMO_TARGET_CODES", "PLAMO_TARGET_LANGUAGES",
-    "source_language_selection", "source_languages_for_model",
-    "target_language_selection", "target_languages_for_model",
-    "UI_LANGUAGES", "set_lang", "get_lang", "t",
-]
+from livetranslate.assets import CRISPASR_TAG, LLAMA_TAG
+from livetranslate.config.defaults import DEFAULT_UI_LANGUAGE
+from livetranslate.paths import LOCALE_DIR
 
 _strings: dict = {}
 _lang = DEFAULT_UI_LANGUAGE
-from livetranslate.paths import LOCALE_DIR as _dir
 
 # UI languages are independent of ASR and translation languages.
 UI_LANGUAGES = (
@@ -51,9 +39,9 @@ def _detect_system_lang() -> str:
 
 def set_lang(lang: str):
     global _lang, _strings
-    if lang not in dict(UI_LANGUAGES) or not (_dir / f"{lang}.yaml").is_file():
+    if lang not in dict(UI_LANGUAGES) or not (LOCALE_DIR / f"{lang}.yaml").is_file():
         lang = DEFAULT_UI_LANGUAGE
-    f = _dir / f"{lang}.yaml"
+    f = LOCALE_DIR / f"{lang}.yaml"
     _strings = yaml.safe_load(f.read_text("utf-8")) or {}
     tags = {
         "{llama_tag}": LLAMA_TAG,

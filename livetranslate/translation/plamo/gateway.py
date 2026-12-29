@@ -18,7 +18,7 @@ from livetranslate.paths import GLOSSARY_INDEX_FILE
 from livetranslate.translation.plamo.prompt import (
     normalize_source_language_code, build_pfml3_prompt, sanitize, STOP_STRINGS, TAG, MSG,
 )
-from livetranslate.translation.glossary import EMPTY_INDEX, get_glossary_index
+from livetranslate.translation.glossary import get_glossary_index
 from livetranslate.translation.history import SourceHistoryStore
 from livetranslate.translation.plamo.client import RETRY_FORMAT, RETRY_HEADER, _request
 from livetranslate.translation.hymt.diagnostics import write_console
@@ -307,11 +307,6 @@ class PlamoService:
     def update_settings(self, settings: GatewaySettings):
         self._settings.update(settings)
 
-    def _prepared_glossary(self, settings):
-        if not settings.glossary_enabled:
-            return EMPTY_INDEX
-        return get_glossary_index(self.glossary_output, settings.glossary_revision)
-
     def translate(self, text, *, include_history=False, extra_slot=None, on_retry=None,
                   source_language=None):
         # Capture once: retries and prompt construction use one committed revision.
@@ -321,11 +316,11 @@ class PlamoService:
         target_lang = request_target(settings, extra_slot)
         if not include_history and same_translation_language(effective_source, target_lang):
             return text, {"prompt_tokens": 0, "completion_tokens": 0}, [], source_lang, "stop"
-        glossary = self._prepared_glossary(settings).match(sanitize(text))
         history = self.history_store.get_context(settings.context_turns) if include_history else ""
         pfml = build_pfml3_prompt(
             text, target_lang, source_lang=source_lang, prompt=settings.prompt,
-            source_history=history, glossary=glossary,
+            source_history=history,
+            glossary_index=get_glossary_index(self.glossary_output, settings.glossary_revision),
         )
         usage = {"prompt_tokens": 0, "completion_tokens": 0}
         try:

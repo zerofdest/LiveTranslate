@@ -2,8 +2,8 @@
 import { ref, shallowRef, onMounted, watch, defineAsyncComponent, nextTick } from 'vue'
 import { emitTo } from '@tauri-apps/api/event'
 import { AudioLines, X } from '@lucide/vue'
-import { win, view, session, bootstrap, settings, connect, rpc, t, on, quit, notify, notice,
-  progress, cancelTransfer, modal, apply, savePosition } from './bridge.js'
+import { win, view, session, bootstrap, settings, connect, t, on, quit, notice,
+  progress, cancelTransfer, modal, savePosition } from './bridge.js'
 import { observe, restore } from './geometry.js'
 import UiText from './UiText.vue'
 
@@ -32,11 +32,6 @@ watch(settings, s => {
     family ? CSS.escape(family) + ', var(--font-system)' : '')
 }, { immediate:true })
 
-async function saved(result) {
-  if (!visible.value && result.restart) return quit()
-  await apply(result)
-  if (result.warning && !result.restart) closeEditor()
-}
 function closeEditor() {
   if (meta.value?.repair) return quit()
   if (session.firstRun) { custom.value=false; return }
@@ -90,7 +85,7 @@ onMounted(async () => {
     <Setup v-else-if="session.firstRun && !custom" @custom="custom=true"/>
     <Settings v-else-if="visible && (view === 'settings' || session.firstRun)"
       ref="editor" @ready="editorReady" :meta="meta" :settings="settings" :first-run="session.firstRun"
-      @close="closeEditor" @saved="saved"/>
+      @close="closeEditor"/>
     <Overlay v-else-if="view === 'main'" :meta="meta"/>
   </template>
   <div v-if="progress" class="mask">

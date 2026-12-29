@@ -29,9 +29,9 @@ class ManualRestartTests(unittest.TestCase):
         self.ack = ack_patch.start()
         self.addCleanup(ack_patch.stop)
 
-    def app(self, managed=True, emit=None):
+    def app(self, emit=None):
         self.emit = emit if emit is not None else Mock()
-        app = runtime.Runtime(deepcopy(STARTUP_CONFIG), self.saved, managed,
+        app = runtime.Runtime(deepcopy(STARTUP_CONFIG), self.saved,
                               None, None, Mock(), self.emit)
         self.addCleanup(app.close)
         app._pipeline = Mock()
@@ -96,18 +96,6 @@ class ManualRestartTests(unittest.TestCase):
         self.assertEqual(app.close(), 0)
         self.assertNotIn(("restart", {}), [call.args for call in self.emit.call_args_list])
         app._pipeline.stop.assert_called_once()
-
-    def test_unmanaged_restart_runs_existing_relaunch_after_cleanup(self):
-        app = self.app(managed=False)
-        order = []
-        app._pipeline.stop.side_effect = lambda: order.append("stop")
-        with patch.object(runtime, "restart_after_exit", side_effect=lambda: order.append("relaunch")) as restart:
-            self.assertEqual(app.handle("restart", {}), {"restart": True})
-            self.assertEqual(app.close(), 0)
-            self.assertEqual(app.close(), 0)
-            restart.assert_called_once_with()
-        self.assertEqual(order, ["stop", "relaunch"])
-        self.ack.assert_not_called()
 
     def test_manual_restart_also_works_if_pipeline_start_failed(self):
         app = self.app()

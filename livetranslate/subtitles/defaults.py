@@ -21,6 +21,7 @@ def _merge_settings(base, override):
     """Load current subtitle settings without rewriting line roles."""
     override = override or {}
     result = {key: deepcopy(override.get(key, value)) for key, value in base.items()}
-    if not isinstance(result["lines"], list):
+    lines = result["lines"]
+    if not isinstance(lines, list) or not all(isinstance(line, dict) for line in lines):
         result["lines"] = deepcopy(base["lines"])
     return result

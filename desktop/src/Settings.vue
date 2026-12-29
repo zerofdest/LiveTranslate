@@ -10,22 +10,19 @@ import AudioPanel from './settings/AudioPanel.vue'
 import TranslationPanel from './settings/TranslationPanel.vue'
 import StylePanel from './settings/StylePanel.vue'
 import SubtitlePanel from './settings/SubtitlePanel.vue'
-import { assetTarget, clone } from './settings/fields.js'
+import { assetTarget, clone, probeSettings } from './settings/fields.js'
 import { reportNames } from './settings/reports.js'
 
-const props = defineProps({ settings: Object, meta: Object, firstRun: Boolean, initialTab: String })
-const emit = defineEmits(['close','saved','ready'])
+const props = defineProps({ settings: Object, meta: Object, firstRun: Boolean })
+const emit = defineEmits(['close','ready'])
 const meta = props.meta
 const baseline = clone(props.settings)
-// Older profiles may only specify some line properties. Present effective values
-// for editing, keeping the same values in the baseline so untouched lines are not saved.
-baseline.subtitle_mode.lines = baseline.subtitle_mode.lines.map(line => ({ ...meta.lineDefaults, ...line }))
 const draft = reactive(clone(baseline))
 const tabs = [
   ['vad_asr', AudioLines], ['translation', Languages], ['style', Palette],
   ['subtitle', Captions], ['benchmark', ChartNoAxesCombined], ['changelog', History],
 ]
-const tab = ref(tabs.some(([key]) => key === props.initialTab) ? props.initialTab : 'vad_asr')
+const tab = ref('vad_asr')
 const scroller = ref()
 watch(tab, () => { if (scroller.value) scroller.value.scrollTop = 0 })
 async function navigate({language,glossary,device}) {
@@ -110,19 +107,6 @@ onMounted(() => {
 })
 onUnmounted(() => { closed = true; finishChoice(false) })
 
-// Only send the fields needed to probe runtime and model paths. API credentials
-// never enter version-check, file, download or diagnostics calls.
-function probeSettings() {
-  const a = draft.crispasr_local, l = draft.llama_cpp_local
-  return {
-    translation_backend: draft.translation_backend,
-    crispasr_local: {
-      crispasr_path: a.crispasr_path, asr_model: a.asr_model, model_path: a.model_path,
-      vad_model: a.vad_model,
-    },
-    llama_cpp_local: { llama_path: l.llama_path, model: l.model, model_path: l.model_path },
-  }
-}
 const generations = {}
 function invalidate(group) {
   generations[group] = (generations[group] || 0) + 1
@@ -134,7 +118,7 @@ async function check(group) {
   const key = group === 'crispasr' ? 'crispasr_checking_version' : 'local_checking_version'
   status[group] = meta.releases[group] ? {pending:true, messageKey:key} : {pending:true, message:'…'}
   try {
-    const result = await rpc('validate', { settings: probeSettings(), group })
+    const result = await rpc('validate', { settings:probeSettings(draft), group })
     if (!closed && generations[group] === generation) status[group] = result[group]
   } catch (e) {
     if (!closed && generations[group] === generation) status[group] = { ready:false, message:e.message || String(e) }
@@ -161,36 +145,36 @@ async function browseInstall() {
   } catch (e) { report(e) }
 }
 
-async function approveRuntimeUpdate() {
-  const answer = await ask(t('runtime_restart_notice'),
-    [[false,t('local_cancel')],[true,t('settings_confirm')]])
-  if (!answer || closed) {
-    if (!closed) await rpc('cancelRuntimeUpdate')
-    return
-  }
-  // This confirmation is the settings commit as well as the install approval.
-  const submit = () => rpc('confirmRuntimeUpdate', {
+// The runtime update confirmation is also a settings commit. Both paths must
+// preserve the draft when the user decides to edit a rejected glossary.
+async function submitDraft(method) {
+  const submit = () => rpc(method, {
     settings:clone(draft), baseline, resetPositions:resetPositions.value
   })
-  let result = await submit()
-  if (result.glossaryError) {
-    const action = await glossaryChoice(result.glossaryError)
-    if (!action || closed) {
-      if (!closed) await rpc('cancelRuntimeUpdate')
-      return
-    }
-    if (action === 'edit') {
-      await rpc('cancelRuntimeUpdate')
+  const result = await submit()
+  if (!result.glossaryError) return result
+  const action = !closed && await glossaryChoice(result.glossaryError)
+  if (closed || action !== 'disable') {
+    if (method === 'confirmRuntimeUpdate') await rpc('cancelRuntimeUpdate')
+    if (!closed && action === 'edit') {
       busy.value = false
       await navigate({glossary:'edit'})
-      return
     }
-    draft.llama_cpp_local.glossary_path = ''
-    result = await submit()
-    if (result.glossaryError) throw Error(result.glossaryError)
+    return
   }
+  draft.llama_cpp_local.glossary_path = ''
+  const retry = await submit()
+  if (retry.glossaryError) throw Error(retry.glossaryError)
+  return retry
+}
+
+async function approveRuntimeUpdate() {
+  const answer = !closed && await ask(t('runtime_restart_notice'),
+    [[false,t('local_cancel')],[true,t('settings_confirm')]])
+  if (!answer || closed) return rpc('cancelRuntimeUpdate')
+  const result = await submitDraft('confirmRuntimeUpdate')
   // A pending settings ACK is retried by the existing maintenance loop.
-  await apply(result)
+  if (result) await apply(result)
 }
 
 async function copyLink() {
@@ -280,7 +264,7 @@ async function confirm() {
   const attempted = new Set()
   try {
     while (!closed) {
-      const checks = await rpc('validate', { settings:probeSettings(), group:'all' })
+      const checks = await rpc('validate', { settings:probeSettings(draft), group:'all' })
       if (closed) return
       for (const [group, result] of Object.entries(checks)) {
         invalidate(group)
@@ -292,24 +276,10 @@ async function confirm() {
       if (!await promptRepair(missing, attempted)) return
     }
     if (closed) return
-    const submit = () => rpc('commit', { settings:clone(draft), baseline, resetPositions:resetPositions.value })
-    let result = await submit()
-    if (closed && !result.restart) return
-    if (result.glossaryError) {
-      const answer = await glossaryChoice(result.glossaryError)
-      if (closed || !answer) return
-      if (answer === 'edit') {
-        busy.value = false
-        await navigate({glossary:'edit'})
-        return
-      }
-      draft.llama_cpp_local.glossary_path = ''
-      result = await submit()
-      if (result.glossaryError) throw Error(result.glossaryError)
-      if (closed && !result.restart) return
-    }
-    emit('saved', result)
-    if (!result.restart && !result.warning) emit('close')
+    const result = await submitDraft('commit')
+    if (!result || (closed && !result.restart)) return
+    if (result.restart) await apply(result)
+    else emit('close')
   } catch (e) { report(e) }
   finally { busy.value = false }
 }
@@ -378,7 +348,7 @@ const reports = computed(() => reportNames(draft.ui_lang))
       <template v-if="choice">
         <h3 id="install-title">{{ t(choice.cuda ? 'cuda_download' : choice.runtime ? 'local_download_update' : 'local_download') }}</h3>
         <p v-if="!choice.runtime && status[choice.group]?.ready"><UiText :message="uiParts('local_replace_model', {filename:selected.filename})"/></p>
-        <p v-else-if="choice.info?.message" :style="choice.info.ready ? {} : {color:'var(--danger)'}" role="alert"><UiText :message="validationMessage(choice.info)"/></p>
+        <p v-else-if="choice.info?.messageKey || choice.info?.message" :style="choice.info.ready ? {} : {color:'var(--danger)'}" role="alert"><UiText :message="validationMessage(choice.info)"/></p>
         <div class="fields">
           <select v-if="choice.runtime" class="wide font-system" v-model="choice.key" @change="copied = false" aria-labelledby="install-title">
             <option v-for="(item,key) in meta.assets[choice.group]" :value="key" :key="key">

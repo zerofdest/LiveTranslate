@@ -10,8 +10,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from livetranslate.asr.local_settings import ASR_MODELS, CRISPASR_PACKAGES, VAD_MODELS
-from livetranslate.assets import LLAMA_PACKAGES, MODEL_ASSETS
+from livetranslate.assets import ASR_MODELS, CRISPASR_PACKAGES, VAD_MODELS, LLAMA_PACKAGES, MODEL_ASSETS
 from livetranslate.translation.local.downloads import DownloadCancelled, download_asset, verify_model
 
 MODELS = (*ASR_MODELS.values(), *(part for pair in VAD_MODELS.values() for part in pair),
@@ -161,7 +160,7 @@ def test_local_backends_launch_and_route_requests_from_any_working_directory(tmp
         assert Path(command[2]) == root / "models" / model
         assert command[command.index("--host") + 1] == "127.0.0.1"
         assert command[command.index("--temp") + 1] == str(expected)
-        assert active["shared_source_history"] is True and active["context_turns"] == 7
+        assert active["context_turns"] == 7
         assert active["prompt_profile"] == ("plamo3" if is_plamo else "hymt3")
         assert active["overrides"] == {"temperature": expected, "max_tokens": 512}
         assert active["api_base"] == f"http://127.0.0.1:{8765 if is_plamo else 8766}/v1/chat/completions"
@@ -207,7 +206,7 @@ def test_launcher_recovers_missing_glossary_index(tmp_path, monkeypatch):
     settings = tmp_path / "settings.json"
     source.write_text("a,b\n", encoding="utf-8")
     local = {"model": PLAMO_MODEL, "glossary_path": str(source)}
-    assert glossary.prepare_glossary_settings(local, {}, index) is None
+    glossary.publish_glossary(local, index)
     settings.write_text(json.dumps({LOCAL_BACKEND: local}), encoding="utf-8")
     index.unlink()
     monkeypatch.setattr(launcher, "SETTINGS_FILE", settings)
@@ -227,6 +226,16 @@ def test_launcher_recovers_missing_glossary_index(tmp_path, monkeypatch):
     settings.write_text(json.dumps({LOCAL_BACKEND: new}), encoding="utf-8")
     launcher._prepare_committed_local({LOCAL_BACKEND: new})
 
+    # A changed source path requires a refresh even if the previous index is valid.
+    other = tmp_path / "other.txt"
+    other.write_text("a,c\n", encoding="utf-8")
+    new["glossary_path"] = str(other)
+    settings.write_text(json.dumps({LOCAL_BACKEND: new}), encoding="utf-8")
+    updated = launcher._prepare_committed_local({LOCAL_BACKEND: new})[LOCAL_BACKEND]
+    assert updated["glossary_prepared_path"] == str(other)
+    assert glossary.GlossaryIndex.load(index, updated["glossary_revision"]).match("a") == [
+        {"source": "a", "target": "c"}]
+
 
 def test_hymt_gateway_lifecycle_is_managed_across_restart(monkeypatch, tmp_path):
     from livetranslate import launcher
@@ -243,7 +252,7 @@ def test_hymt_gateway_lifecycle_is_managed_across_restart(monkeypatch, tmp_path)
     monkeypatch.setattr(launcher, "SETTINGS_FILE", path)
     loader = Mock(wraps=launcher._load_saved_settings)
     monkeypatch.setattr(launcher, "_load_saved_settings", loader)
-    monkeypatch.setattr(launcher, "DATA_DIR", tmp_path)
+    monkeypatch.setattr("livetranslate.paths.DATA_DIR", tmp_path)
     legacy = tmp_path / "source_history.txt"
     legacy.write_text("old private source")
     monkeypatch.setattr(launcher.shutil, "which", lambda _: None)
@@ -270,7 +279,7 @@ def test_hymt_gateway_lifecycle_is_managed_across_restart(monkeypatch, tmp_path)
         store = gateway.service.history_store
         assert store.snapshot() == ()
         if len(boots) == 1:
-            assert not legacy.exists()
+            assert legacy.read_text() == "old private source"
             config = gateway.service._settings.get()
             assert (config.source_lang, config.target_lang) == ("ja", "zh-hant")
             from livetranslate.translation.translator import Translator, HYMT_PROFILE
@@ -293,16 +302,13 @@ def test_hymt_gateway_lifecycle_is_managed_across_restart(monkeypatch, tmp_path)
             assert tries == [{"segment_id": 2, "text": "two"}] * 2
             assert call("history_record", segment_id=2, text="two")["segment_id"] == 2
             assert store.get_context(2) == "one\ntwo"
-            tries.clear()
-            with patch.object(translator_module, "managed_request", lose_first_ack):
-                assert translator.record_source("two finalized", 3, replaces_segment_id=2) == "two finalized"
-            assert tries == [{"segment_id": 3, "text": "two finalized", "replaces_segment_id": 2}] * 2
+            assert translator.record_source("final", 3) == "final"
             with pytest.raises(OSError):
                 request(env[PORT_ENV], "wrong-token", "history_record", segment_id=4, text="bad")
-            assert store.snapshot() == ("one", "two finalized")
+            assert store.snapshot() == ("one", "two", "final")
             translator.clear_shared_history()
             assert store.snapshot() == ()
-            translator.record_source("three", 4, replaces_segment_id=3)
+            translator.record_source("three", 4)
             assert store.snapshot() == ("three",)
 
             # Prove restart and runtime updates don't reread the file.
@@ -334,7 +340,7 @@ def test_hymt_gateway_lifecycle_is_managed_across_restart(monkeypatch, tmp_path)
     monkeypatch.setattr(launcher.subprocess, "Popen", spawn)
     assert launcher._launch(None) == 0
     loader.assert_called_once_with(path)
-    assert not legacy.exists()
+    assert legacy.read_text() == "old private source"
     assert len(gateways) == len(boots) == 2
     assert all(server.socket.fileno() == -1 for server in gateways)
 
@@ -374,6 +380,39 @@ def test_terminal_handoff_reads_once_and_authenticates_bootstrap(tmp_path, monke
     threads[0].join(5)
     assert results == [saved]
     loader.assert_called_once_with(path)
+
+
+def test_restart_joins_both_terminal_workers_and_keeps_their_routes_separate(monkeypatch):
+    from livetranslate import launcher
+    from livetranslate.launch_entry import RESTART_EXIT_CODE
+
+    app, trace, asr, llama = Mock(), Mock(), Mock(), Mock()
+    released = Event()
+    connection = object()
+    payload = {"command": ["llama-server.exe"]}
+
+    def open_tab(terminal, window, child, title, mode, data):
+        assert released.wait(2)
+        if title == "ASR & VAD":
+            raise OSError("Simulated tab failure")
+        assert data is payload
+        return connection
+
+    def restart():
+        released.set()
+        return RESTART_EXIT_CODE
+
+    monkeypatch.setattr(launcher, "_open_log_tab", open_tab)
+    app.wait.side_effect = restart
+    tabs = [("ASR & VAD", "--asr-log-tab", asr), ("llama.cpp", "--server-tab", llama, payload)]
+    connections = {}
+    assert launcher._wait_for_gui(app, "wt.exe", "test", trace, tabs, connections) == RESTART_EXIT_CODE
+    asr.fallback.assert_called_once_with()
+    asr.start.assert_not_called()
+    llama.start.assert_called_once_with(connection)
+    llama.fallback.assert_not_called()
+    assert connections == {"llama.cpp": connection}
+    trace.finish.assert_called_once_with()
 
 
 def test_llama_health_loading_then_ready_and_exit():

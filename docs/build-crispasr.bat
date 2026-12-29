@@ -54,12 +54,19 @@ echo [INFO] Repository: !CD!
 echo [INFO] Build template: !profile!
 echo [INFO] Parallel jobs: !jobs!
 
+git switch main
+if errorlevel 1 goto :failed
+
+git pull --ff-only origin main
+if errorlevel 1 goto :failed
+
 git remote get-url upstream >nul 2>&1
 if not errorlevel 1 (
-    git pull --no-rebase upstream main && git submodule update --init --recursive && git push origin main
+    git pull --no-rebase upstream main && git submodule sync --recursive && git submodule update --init --recursive && git push origin main
 ) else (
-    git pull --ff-only origin main && git submodule update --init --recursive
+    git submodule sync --recursive && git submodule update --init --recursive
 )
+
 if errorlevel 1 (
     echo [ERROR] Git update failed.
     goto :failed

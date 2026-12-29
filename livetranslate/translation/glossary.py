@@ -1,25 +1,21 @@
-"""Compile glossary outputs and match current source text with the persisted trie."""
+"""Compile one shared glossary index and match source text against its trie."""
 import json
 import logging
-import os
-import tempfile
 import threading
 import unicodedata
 import uuid
 from collections import OrderedDict
 from pathlib import Path
 
-from livetranslate.config.defaults import GLOSSARY_INDEX_FORMAT as INDEX_FORMAT
-from livetranslate.paths import (
-    GLOSSARY_INDEX_FILE, HYMT_GLOSSARY_FILE, PLAMO_GLOSSARY_FILE, resolve_user_path,
-)
-from livetranslate.storage.atomic import atomic_text
-from livetranslate.translation.plamo.prompt import sanitize as sanitize_plamo
+from livetranslate.paths import resolve_user_path
+from livetranslate.storage.atomic import atomic_bytes
 from livetranslate.translation.hymt.tokens import sanitize as sanitize_hymt
+from livetranslate.translation.plamo.prompt import sanitize as sanitize_plamo
 
 log = logging.getLogger("LiveTranslate.Glossary")
 INDEX_VERSION = 1
 HYMT_SEPARATOR = " translates to "
+
 
 def is_ignored_glossary_char(char: str) -> bool:
     return char in "\u200b\ufeff"
@@ -29,10 +25,9 @@ def normalize_japanese(text: str) -> str:
     """Normalize matching keys only; never rewrite the translation input."""
     text = "".join(c for c in text if not is_ignored_glossary_char(c))
     text = unicodedata.normalize("NFKC", text)
-    text = unicodedata.normalize("NFKC", "".join(c for c in text if not is_ignored_glossary_char(c)))
     return "".join(
         chr(ord(c) + 0x60) if "\u3041" <= c <= "\u3096" or c in "ゝゞ" else c
-        for c in text if not is_ignored_glossary_char(c)
+        for c in text
     ).casefold()
 
 
@@ -117,16 +112,13 @@ class GlossaryIndex:
     def enabled(self):
         return len(self._nodes) > 1
 
-    def to_json(self):
-        return json.dumps({
+    def to_bytes(self):
+        return (json.dumps({
             "version": INDEX_VERSION,
             "unicode_version": unicodedata.unidata_version,
             "revision": self.revision,
             "nodes": self._nodes,
-        }, ensure_ascii=False, separators=(",", ":")) + "\n"
-
-    def save(self, path):
-        atomic_text(path, self.to_json())
+        }, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
 
     @classmethod
     def load(cls, path, revision):
@@ -217,11 +209,6 @@ def parse_glossary(path):
     return entries
 
 
-def glossary_path(value):
-    return resolve_user_path(value)
-
-
-EMPTY_INDEX = GlossaryIndex([[{}, []]], None)
 _cache_lock = threading.Lock()
 _cache = OrderedDict()
 
@@ -229,12 +216,12 @@ _cache = OrderedDict()
 def get_glossary_index(path, revision):
     """Share loaded snapshots within a process; reload only on revision change.
 
-    The GUI and PLaMo gateway are separate processes and load the same file.
+    Both local gateways consume the same index published by the GUI.
     A failed load is not cached: a concurrent settings publication/rollback
     may briefly make the old revision unavailable on disk.
     """
     if not path or not isinstance(revision, str) or not revision:
-        return EMPTY_INDEX
+        return None
     key = (Path(path), revision)
     with _cache_lock:
         if key in _cache:
@@ -242,158 +229,50 @@ def get_glossary_index(path, revision):
             return _cache[key]
         try:
             index = GlossaryIndex.load(path, revision)
-        except (OSError, ValueError, UnicodeError) as error:
+        except (OSError, ValueError) as error:
             log.warning("Could not load glossary index: %s", error)
-            return EMPTY_INDEX
+            return None
         _cache[key] = index
         if len(_cache) > 4:
             _cache.popitem(last=False)
         return index
 
 
-def glossary_needs_update(local, previous, *, force=False):
+def publish_glossary(local, output):
+    """Refresh a draft from its source. Return an undo action only if the index changed."""
     value = str(local.get("glossary_path") or "").strip()
-    keys = ("glossary_prepared_path", "glossary_revision", "glossary_enabled")
-    return (force or previous.get("glossary_prepared_path") != value
-            or previous.get("glossary_format") != INDEX_FORMAT
-            or not all(key in previous for key in keys))
-
-
-def _legacy_entries(local, output):
-    """One-time migration from the committed legacy backend artifact, if present."""
-    parent = Path(output).parent
-    if local.get("glossary_format") == "hymt3":
-        path = parent / HYMT_GLOSSARY_FILE.name
-        if not path.is_file():
-            return None
-        entries = []
-        for number, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
-            if not line:
-                continue
-            source, separator, target = line.partition(HYMT_SEPARATOR)
-            if not separator or not source or not target:
-                raise ValueError(f"Invalid legacy glossary line {number}")
-            entries.append({"source": source, "target": target})
-        return entries
-    path = parent / PLAMO_GLOSSARY_FILE.name
-    if not path.is_file():
-        return None
-    entries = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(entries, list) or not all(
-        isinstance(item, dict) and all(isinstance(item.get(k), str) and item[k] for k in ("source", "target"))
-        for item in entries
-    ):
-        raise ValueError("Invalid legacy glossary JSON")
-    return entries
-
-
-def _glossary_files(output):
-    output = Path(output)
-    return output.with_name(PLAMO_GLOSSARY_FILE.name), output.with_name(HYMT_GLOSSARY_FILE.name), output
-
-
-def backup_glossary_files(output):
-    backups = {}
-    for path in _glossary_files(output):
-        try:
-            backups[path] = path.read_bytes()
-        except FileNotFoundError:
-            backups[path] = None
-    return backups
-
-
-def prepare_glossary_settings(local, previous, output=GLOSSARY_INDEX_FILE, *, force=False, backups=None):
-    """Synchronize the glossary exports and commit their index revision to local settings."""
-    value = str(local.get("glossary_path") or "").strip()
-    local["glossary_path"] = value
-    keys = ("glossary_prepared_path", "glossary_revision", "glossary_enabled")
-    if not glossary_needs_update(local, previous, force=force):
-        local.update({key: previous[key] for key in keys}, glossary_format=INDEX_FORMAT)
-        return None
-
-    if value or previous.get("glossary_path") or previous.get("glossary_enabled"):
-        local.update(glossary_prepared_path=value, glossary_revision=None,
-                     glossary_enabled=False, glossary_format=INDEX_FORMAT)
     if not value:
-        # Disabling must also succeed if the generated directory is read-only.
-        # The revision is detached. Keep the last artifacts for recovery.
+        # Detach the index without touching the disk, even on a read-only volume.
+        local.update(glossary_path="", glossary_prepared_path="", glossary_revision=None,
+                     glossary_enabled=False)
         return None
-    migrating = (not force and previous.get("glossary_format") != INDEX_FORMAT
-                 and previous.get("glossary_prepared_path") == value
-                 and all(key in previous for key in keys))
-    # Do not reactivate a previously disabled/invalid glossary on migration.
-    if migrating and not previous["glossary_enabled"]:
-        return None
-    written = {}
+
+    source = resolve_user_path(value).resolve()
+    output = Path(output)
+    if source == output.resolve():
+        raise ValueError("Glossary input must not be the generated index")
+    entries = parse_glossary(source)
+    if any(HYMT_SEPARATOR in entry["source"] for entry in entries):
+        raise ValueError("Glossary source contains the reserved Hy-MT3 separator")
+
     try:
-        json_path, hymt_path, index_path = _glossary_files(output)
-        entries = []
-        if value:
-            source = glossary_path(value).resolve()
-            if any(source == path.resolve() for path in (json_path, hymt_path, index_path)):
-                raise ValueError("Glossary input must not be a generated glossary file")
-            entries = _legacy_entries(previous, output) if migrating else None
-            if entries is None:
-                entries = parse_glossary(source)
-        if any(HYMT_SEPARATOR in entry["source"] for entry in entries):
-            raise ValueError("Glossary source contains the reserved Hy-MT3 separator")
+        previous = output.read_bytes()
+    except FileNotFoundError:
+        previous = None
+    revision = local.get("glossary_revision")
+    index = GlossaryIndex.compile(entries, revision)
+    changed = previous is None or not isinstance(revision, str) or not revision or previous != index.to_bytes()
+    if changed:
+        # Only a new revision invalidates the gateways' in-memory snapshots.
+        index.revision = uuid.uuid4().hex
+        atomic_bytes(output, index.to_bytes())
+    local.update(glossary_path=value, glossary_prepared_path=value,
+                 glossary_revision=index.revision, glossary_enabled=index.enabled)
 
-        if backups is None:
-            backups = backup_glossary_files(output)
-        previous_revision = previous.get("glossary_revision")
-        revision = (previous_revision or uuid.uuid4().hex) if value else "empty"
-        index = GlossaryIndex.compile(entries, revision)
-        index_json = index.to_json()
-        if value and revision == previous_revision and backups[index_path] != index_json.encode("utf-8"):
-            # Publish a new revision when changing the index so gateways reload it.
-            index.revision = uuid.uuid4().hex
-            index_json = index.to_json()
-        contents = {
-            json_path: json.dumps(entries, ensure_ascii=False, indent=2) + "\n",
-            hymt_path: "".join(f'{entry["source"]}{HYMT_SEPARATOR}{entry["target"]}\n' for entry in entries),
-            index_path: index_json,
-        }
-        for path, content in contents.items():
-            if content.encode("utf-8") != backups[path]:
-                atomic_text(path, content)
-                written[path] = backups[path]
-    except (OSError, ValueError, RuntimeError, TypeError) as error:
-        restore_glossary_files(written)
-        for key in (*keys, "glossary_format"):
-            if key in previous:
-                local[key] = previous[key]
-            else:
-                local.pop(key, None)
-        return str(error) or type(error).__name__
-    if value:
-        local.update(glossary_revision=index.revision, glossary_enabled=index.enabled)
-    return None
+    def undo():
+        if previous is None:
+            output.unlink(missing_ok=True)
+        else:
+            atomic_bytes(output, previous)
 
-
-def restore_glossary_files(backups):
-    """Restore glossary output files after a failed publication or settings save."""
-    error = None
-    for path, previous in reversed(tuple(backups.items())):
-        try:
-            _restore_glossary_file(previous, path)
-        except OSError as failure:
-            error = failure
-            log.exception("Unable to restore glossary file %s", path)
-    if error is not None:
-        raise error
-
-
-def _restore_glossary_file(previous, output):
-    if previous is None:
-        output.unlink(missing_ok=True)
-        return
-    if output.exists() and output.read_bytes() == previous:
-        return
-    fd, path = tempfile.mkstemp(dir=output.parent, prefix="glossary-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(previous)
-        os.replace(path, output)
-    finally:
-        if os.path.exists(path):
-            os.unlink(path)
+    return undo if changed else None

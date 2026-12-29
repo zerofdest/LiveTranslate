@@ -4,6 +4,7 @@ import logging
 import queue
 import threading
 import time
+from typing import NamedTuple
 
 import numpy as np
 import pyaudiowpatch as pyaudio
@@ -67,13 +68,12 @@ def _unique_device(matches, name):
     return matches[0]
 
 
-class AudioFrame(tuple):
-    """Preserve (pcm, mic_rms) unpacking and track the source across a blocking read."""
+class AudioFrame(NamedTuple):
+    """A captured frame belongs to the source active when it was queued."""
 
-    def __new__(cls, pcm, mic_rms, revision):
-        frame = super().__new__(cls, (pcm, mic_rms))
-        frame.revision = revision
-        return frame
+    pcm: np.ndarray
+    mic_rms: float | None
+    revision: int
 
 
 class AudioCapture:
@@ -98,7 +98,6 @@ class AudioCapture:
         self._failed = False
         self._device_name = device
         self._mic_device_name = None
-        self._loopback_disabled = device == "__disabled__"
         self._pa = None
         self._stream = self._mic_stream = None
         self._current_device_name = self._current_mic_name = None
@@ -160,7 +159,7 @@ class AudioCapture:
         # A late callback can only write to its own session's queue.
         packets = self._mic_packets
 
-        def on_samples(data, frame_count, time_info, status):
+        def on_samples(data, _frame_count, _time_info, _status):
             packets.put(data)
             return None, pyaudio.paContinue
 
@@ -214,14 +213,7 @@ class AudioCapture:
                 return
             self._device_name = device_name
             self._mic_device_name = mic_name
-            self._loopback_disabled = device_name == "__disabled__"
             self._request_restart()
-
-    def set_mic_device(self, device_name):
-        self.set_devices(self._device_name, device_name)
-
-    def set_device(self, device_name):
-        self.set_devices(device_name, self._mic_device_name)
 
     def retry_failed_devices(self):
         """A settings save can explicitly retry the same selection after reconnect."""
@@ -262,7 +254,7 @@ class AudioCapture:
         with self._lock:
             self._restart_event.clear()
             sources = []
-            if not self._loopback_disabled:
+            if self._device_name != "__disabled__":
                 sources.append(("audio_device", self._open_stream))
             if self._mic_device_name:
                 sources.append(("mic_device", self._open_mic_stream))
@@ -378,7 +370,7 @@ class AudioCapture:
             if self._stream is None and self._mic_stream is None:
                 # A named device stays paused until the user reselects or
                 # retries it. Only a missing system default can auto-recover.
-                disabled = self._loopback_disabled and not self._mic_device_name
+                disabled = self._device_name == "__disabled__" and not self._mic_device_name
                 if not self._restart_event.wait(None if self._failed or disabled else DEVICE_CHECK_INTERVAL):
                     self._restart_event.set()
                 continue
@@ -389,7 +381,7 @@ class AudioCapture:
                 check_at = now + DEVICE_CHECK_INTERVAL
                 continue
 
-            if self._loopback_disabled:
+            if self._stream is None:
                 # Block for a packet, a source change, or the next device
                 # check. Never pace the microphone with the wall clock.
                 try:

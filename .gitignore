@@ -1,5 +1,6 @@
 __pycache__/
 .pytest_cache/
+.ruff_cache/
 *.pyc
 *.pyo
 .venv/
@@ -10,7 +11,6 @@ models/
 logs/
 data/
 node_modules/
-dist/
 *.log
 
 # IDE

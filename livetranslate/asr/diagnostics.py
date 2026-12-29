@@ -53,7 +53,8 @@ class ASRConsole(logging.Handler):
         self.port = int(os.environ[PORT_ENV])
         self.token = os.environ[TOKEN_ENV]
         self.queue = queue.Queue(maxsize=4096)
-        self.original_stdout, self.original_stderr = sys.stdout, sys.stderr
+        # Keep both original streams alive while their descriptors are redirected.
+        self._streams = ((1, "stdout", sys.stdout), (2, "stderr", sys.stderr))
         self.fallback_stream = sys.stdout
         self.stopping = threading.Event()
         self.saved_fds = {}
@@ -110,8 +111,7 @@ class ASRConsole(logging.Handler):
         """Redirect CRT fds and Win32 standard handles, keeping Python logs on
         duplicates of the original console. Process-wide, not thread-local.
         """
-        for fd, name in ((1, "stdout"), (2, "stderr")):
-            original = getattr(sys, name)
+        for fd, name, original in self._streams:
             original.flush()
             saved = os.dup(fd)
             self.saved_fds[fd] = saved

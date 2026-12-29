@@ -112,7 +112,8 @@ def test_loopback_routes_settings_and_redacts_overlay_events(monkeypatch, tmp_pa
     desktop = host.Desktop()
     model = {"name": "Test API", "model": "local", "api_base": "http://127.0.0.1/v1",
              "api_key": "test-private-value", "proxy": "test-private-proxy"}
-    app = runtime.Runtime(deepcopy(STARTUP_CONFIG), {"models": [model]}, False,
+    monkeypatch.setattr(runtime, "managed_request", lambda action, **kw: {"revision": kw["revision"]})
+    app = runtime.Runtime(deepcopy(STARTUP_CONFIG), {"models": [model]},
                           None, None, Mock(), desktop.emit)
     started = []
     app.start = lambda: started.append(threading.get_ident())
@@ -124,6 +125,9 @@ def test_loopback_routes_settings_and_redacts_overlay_events(monkeypatch, tmp_pa
         assert replies["main-1"]["settings"]["models"] == [{"name": "Test API", "model": "local"}]
         assert "test-private" not in json.dumps(replies["main-1"])
         assert replies["settings-1"]["settings"]["models"] == [model]
+        assert replies["main-1"]["meta"]["haasModel"] == replies["settings-1"]["meta"]["haasModel"]
+        assert "assets" not in replies["main-1"]["meta"]
+        assert replies["settings-1"]["meta"]["assets"]["asr"]
         for key in ("main-2", "main-3"):
             peer.send(key, "ready")
             assert peer.read() == {"id": key, "result": True}
@@ -138,7 +142,7 @@ def test_loopback_routes_settings_and_redacts_overlay_events(monkeypatch, tmp_pa
         assert "test-private" not in json.dumps([reply, events])
         assert json.loads(path.read_text(encoding="utf-8"))["models"] == [model]
 
-        caption = {"text": "おはよう", "translations": {"": "早安"}}
+        caption = {"id": 1, "text": "おはよう", "translations": {"": "早安"}}
         desktop.emit("subtitle", caption)
         assert peer.read() == {"event": "subtitle", "data": caption}
         peer.send("subtitle-1", "subtitleState")
@@ -220,7 +224,7 @@ def test_native_restart_request_exits_managed_host_without_renderer_reply(monkey
     path.write_text(json.dumps(saved), encoding="utf-8")
     before = path.read_bytes()
     desktop = host.Desktop()
-    app = runtime.Runtime(deepcopy(STARTUP_CONFIG), saved, True,
+    app = runtime.Runtime(deepcopy(STARTUP_CONFIG), saved,
                           None, None, Mock(), desktop.emit)
     app._pipeline = Mock()
     ack = Mock(side_effect=AssertionError("Manual restart must not write settings"))
@@ -268,12 +272,13 @@ def test_validation_checks_dll_model_paths_versions_and_api_bypass(monkeypatch, 
     euphon = folder / editor.ASSETS["vad"][asr["vad_model"]][1].filename
     euphon.write_bytes(b"GGUF" + bytes(48))
     status = editor.validate(settings, "vad")["vad"]
-    assert not status["ready"] and "SHA-256" in status["message"] and euphon.name in status["message"]
+    assert not status["ready"] and "message" not in status
     assert status["messageKey"] == "local_model_invalid"
     assert status["messageValues"]["filename"] == euphon.name
     euphon.unlink()
     status = editor.validate(settings, "vad")["vad"]
-    assert not status["ready"] and euphon.name in status["message"]
+    assert not status["ready"] and status["messageKey"] == "local_model_missing"
+    assert status["messageValues"]["filename"] == euphon.name
     downloads = editor.Downloads(lambda *_: None)
     transferred = []
     def transfer(asset, directory, *callbacks):
@@ -289,7 +294,7 @@ def test_validation_checks_dll_model_paths_versions_and_api_bypass(monkeypatch, 
     monkeypatch.setattr(editor, "prepare_download", prepare)
     publish = Mock()
     monkeypatch.setattr(editor, "install_prepared", publish)
-    assert downloads.asset("crispasr", package, str(folder))
+    assert downloads.runtime("crispasr", package, str(folder))
     assert transferred[-1] == package
     assert publish.call_args.args[0][0].filename == package
     versions[editor.CRISPASR_EXECUTABLE] = "version : 0.7.0"
@@ -311,7 +316,11 @@ def test_subtitle_state_uses_periodic_timing_and_only_committed_images(tmp_path)
     with pytest.raises(ValueError):
         editor.background(settings, str(image))
     settings["subtitle_mode"]["lines"] = [{"type": "original", "bg_image": str(image)}]
+    draft = editor.subtitle_config(settings["subtitle_mode"])
+    assert draft["min_display_ms_short"] > 0
+    assert "font_size" not in settings["subtitle_mode"]["lines"][0]
     cfg = editor.subtitle_state(settings)
+    assert draft["lines"] == cfg["lines"]
     assert cfg["lines"][0]["font_size"] > 0
     assert all(cfg[f"min_display_ms_{key}"] == 0 for key in ("short", "medium", "long"))
     assert settings["subtitle_mode"]["min_display_ms_short"] > 0

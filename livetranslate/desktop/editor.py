@@ -1,6 +1,6 @@
 """Desktop editor operations. Paths are relative to the portable application."""
 import base64
-from functools import lru_cache
+from functools import lru_cache, partial, wraps
 import os
 from pathlib import Path
 import re
@@ -8,16 +8,16 @@ import subprocess
 import threading
 import webbrowser
 
-from livetranslate.asr.local_settings import (
-    CRISPASR_EXECUTABLE, VAD_DEFAULT, parse_crispasr_version, version_status,
-)
+from livetranslate.asr.local_settings import parse_crispasr_version, version_status
 from livetranslate.config.defaults import SUBTITLE_LINE_DEFAULTS
 from livetranslate.desktop.metadata import ASSETS, BENCHMARK, FLUSHER, FOLDERS, RELEASES
 from livetranslate.i18n import t
 from livetranslate.launch_entry import _python_module_command
 from livetranslate.paths import APP_DIR, GLOSSARY_DIR, resolve_user_path
 from livetranslate.subtitles.defaults import effective_subtitle_settings
-from livetranslate.assets import LLAMA_EXECUTABLE, MIN_LLAMA_BUILD, RECOMMENDED_LLAMA_BUILD, version_level
+from livetranslate.assets import (
+    CRISPASR_EXECUTABLE, VAD_DEFAULT, LLAMA_EXECUTABLE, MIN_LLAMA_BUILD, RECOMMENDED_LLAMA_BUILD, version_level,
+)
 from livetranslate.cuda import resolve_cuda, dll_version, runtime_env
 from livetranslate.translation.local.config import LLAMA_SERVER_EXECUTABLE, LOCAL_BACKEND
 from livetranslate.translation.local.downloads import (DownloadCancelled, download_asset, library_receipt, verify_model,
@@ -25,10 +25,7 @@ from livetranslate.translation.local.downloads import (DownloadCancelled, downlo
 
 
 def _validation_result(ready, key, **values):
-    # Keep the formatted message for existing callers; the renderer can style
-    # the fixed localized copy separately from filenames and version numbers.
-    return {"ready": ready, "message": t(key).format(**values),
-            "messageKey": key, "messageValues": values}
+    return {"ready": ready, "messageKey": key, "messageValues": values}
 
 
 def _probe(group, directory, *, details=True):
@@ -188,10 +185,14 @@ def fonts():
     return sorted(families, key=str.casefold)
 
 
+def subtitle_config(cfg):
+    """Fill missing line styles without applying playback timing to the editor."""
+    lines = [{**SUBTITLE_LINE_DEFAULTS, **line} for line in cfg.get("lines", []) if isinstance(line, dict)]
+    return {**cfg, "lines": lines}
+
+
 def subtitle_state(settings):
-    cfg = dict(effective_subtitle_settings(settings))
-    cfg["lines"] = [{**SUBTITLE_LINE_DEFAULTS, **line} for line in cfg.get("lines", [])]
-    return cfg
+    return subtitle_config(effective_subtitle_settings(settings))
 
 
 def background(settings, path):
@@ -238,6 +239,23 @@ def runtime_plan(group, directory, filenames):
     return assets, resolve_user_path(directory or FOLDERS[group]).resolve()
 
 
+def _exclusive_download(operation):
+    """Serialize transfers and release the lock on cancellation and failure."""
+    @wraps(operation)
+    def run(self, *args, **kwargs):
+        if not self._lock.acquire(blocking=False):
+            raise ValueError(t("local_downloading"))
+        try:
+            self._cancel.clear()
+            return operation(self, *args, **kwargs)
+        except DownloadCancelled:
+            return False
+        finally:
+            self._lock.release()
+
+    return run
+
+
 class Downloads:
     def __init__(self, emit):
         self.emit = emit
@@ -247,94 +265,68 @@ class Downloads:
     def cancel(self):
         self._cancel.set()
 
+    def _progress(self, title):
+        last = None
+
+        def report(percent, installing=False, *, verifying=False):
+            nonlocal last
+            state = (percent, installing, verifying)
+            if state != last:
+                last = state
+                self.emit("progress", dict(title=title, percent=percent, installing=installing, verifying=verifying))
+
+        return report
+
+    @_exclusive_download
     def install(self, targets, *, quick=False):
-        if not self._lock.acquire(blocking=False):
-            raise ValueError(t("local_downloading"))
-        try:
-            self._cancel.clear()
-            for i, (asset, folder) in enumerate(targets, start=1):
-                title = f"{i}/{len(targets)} · {asset.filename}"
-                last = None
+        for i, (asset, folder) in enumerate(targets, start=1):
+            progress = self._progress(f"{i}/{len(targets)} · {asset.filename}")
+            progress(-1)
+            options = {"keep_archive": True} if quick and asset.runtime_executable else {}
+            download_asset(asset, folder, self._cancel, progress, partial(progress, -1, True), **options)
+        return not self._cancel.is_set()
 
-                def progress(percent, installing=False):
-                    nonlocal last
-                    if (percent, installing) != last:
-                        last = (percent, installing)
-                        self.emit("progress", dict(title=title, percent=percent, installing=installing))
-
-                progress(-1)
-                options = {"keep_archive": True} if quick and asset.runtime_executable else {}
-                download_asset(asset, folder, self._cancel, progress, lambda: progress(-1, True), **options)
-            return not self._cancel.is_set()
-        except DownloadCancelled:
-            return False
-        finally:
-            self._lock.release()
-
+    @_exclusive_download
     def runtime(self, group, key, directory="", files=None, handoff=None):
-        if not self._lock.acquire(blocking=False):
-            raise ValueError(t("local_downloading"))
-        try:
-            self._cancel.clear()
-            catalog = runtime_catalog(group)
-            folder = resolve_user_path(directory or FOLDERS[group]).resolve()
-            if files is not None:
-                if not isinstance(files, list) or not all(isinstance(path, str) for path in files):
-                    raise ValueError("Invalid local package selection")
-                assets = stage_local_files(files, tuple(catalog.values()), folder, self._cancel,
-                    lambda title, percent: self.emit("progress", {"title": title, "percent": percent,
-                                                                 "installing": False, "verifying": True}))
-            else:
-                item = ASSETS[group][key]
-                assets = item if isinstance(item, tuple) else (item,)
-                for i, asset in enumerate(assets, 1):
-                    title = f"{i}/{len(assets)} · {asset.filename}"
-                    last = None
-                    def progress(percent):
-                        nonlocal last
-                        if percent != last:
-                            last = percent
-                            self.emit("progress", {"title": title, "percent": percent,
-                                                   "installing": False, "verifying": False})
-                    progress(-1)
-                    prepare_download(asset, folder, self._cancel, progress)
-            names = [a.filename for a in assets]
-            runtime_plan(group, str(folder), names)
-            if self._cancel.is_set():
-                return False
-            if handoff is not None:
-                # No file is replaced in the process which loaded the native engine.
-                return handoff({"group": group, "directory": str(folder), "filenames": names})
-            self._publish_runtime(assets, folder)
-            return True
-        except DownloadCancelled:
+        catalog = runtime_catalog(group)
+        folder = resolve_user_path(directory or FOLDERS[group]).resolve()
+        if files is not None:
+            if not isinstance(files, list) or not all(isinstance(path, str) for path in files):
+                raise ValueError("Invalid local package selection")
+            assets = stage_local_files(files, tuple(catalog.values()), folder, self._cancel,
+                lambda title, percent: self.emit("progress", {"title": title, "percent": percent,
+                                                             "installing": False, "verifying": True}))
+        else:
+            item = ASSETS[group][key]
+            assets = item if isinstance(item, tuple) else (item,)
+            for i, asset in enumerate(assets, 1):
+                progress = self._progress(f"{i}/{len(assets)} · {asset.filename}")
+                progress(-1)
+                prepare_download(asset, folder, self._cancel, progress)
+        names = [a.filename for a in assets]
+        runtime_plan(group, str(folder), names)
+        if self._cancel.is_set():
             return False
-        finally:
-            self._lock.release()
+        if handoff is not None:
+            # No file is replaced in the process which loaded the native engine.
+            return handoff({"group": group, "directory": str(folder), "filenames": names})
+        self._publish_runtime(assets, folder)
+        return True
 
     def _publish_runtime(self, assets, folder):
-        self.emit("progress", {"title": " + ".join(a.filename for a in assets),
-                               "percent": -1, "verifying": True, "installing": False})
-        install_prepared(assets, folder, self._cancel,
-            lambda: self.emit("progress", {"title": " + ".join(a.filename for a in assets),
-                                           "percent": -1, "verifying": False, "installing": True}))
+        progress = self._progress(" + ".join(a.filename for a in assets))
+        progress(-1, verifying=True)
+        install_prepared(assets, folder, self._cancel, partial(progress, -1, True))
 
+    @_exclusive_download
     def resume_runtime(self, plan):
-        if not self._lock.acquire(blocking=False):
-            raise ValueError(t("local_downloading"))
-        try:
-            self._cancel.clear()
-            assets, folder = runtime_plan(**plan)
-            self._publish_runtime(assets, folder)
-            return True
-        except DownloadCancelled:
-            return False
-        finally:
-            self._lock.release()
+        assets, folder = runtime_plan(**plan)
+        self._publish_runtime(assets, folder)
+        return True
 
     def asset(self, group, key, directory=""):
         if group in RUNTIME_GROUPS:
-            return self.runtime(group, key, directory)
+            raise ValueError("Use the runtime installer for engine packages")
         item = ASSETS[group][VAD_DEFAULT if group == "vad" else key]
         assets = item if isinstance(item, tuple) else (item,)
         folder = resolve_user_path(directory or FOLDERS[group])

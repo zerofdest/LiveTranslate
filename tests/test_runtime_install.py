@@ -15,7 +15,7 @@ from livetranslate import assets, launcher
 from livetranslate.config import settings as store
 from livetranslate.config.defaults import STARTUP_CONFIG
 from livetranslate.config.ipc import request, PORT_ENV, TOKEN_ENV
-from livetranslate.desktop import editor, host, runtime
+from livetranslate.desktop import editor, runtime
 from livetranslate.translation.local import downloads
 
 
@@ -128,7 +128,7 @@ def test_approve_saves_unchanged_path_and_commits_update_once(tmp_path, monkeypa
     coordinator = launcher.SettingsCoordinator({"exists":True,"saved":saved})
     ack = Mock(side_effect=lambda action, **fields: coordinator.dispatch({"action":action, **fields}))
     monkeypatch.setattr(runtime,"managed_request",ack)
-    app = runtime.Runtime(deepcopy(STARTUP_CONFIG),saved,True,None,None,Mock(),Mock())
+    app = runtime.Runtime(deepcopy(STARTUP_CONFIG),saved,None,None,Mock(),Mock())
     asset = assets.CRISPASR_PACKAGES[0]
     plan = {"group":"crispasr","directory":str(tmp_path),"filenames":[asset.filename]}
     baseline = app.settings()

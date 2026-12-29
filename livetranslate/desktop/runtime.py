@@ -11,13 +11,14 @@ import time
 
 import psutil
 
-from livetranslate.asr.local_settings import ASR_MODELS, CRISPASR_SETTINGS
-from livetranslate.config.defaults import ASR_LANGUAGE_MODELS_KEY, HAAS_ASR_MODEL
+from livetranslate.asr.local_settings import CRISPASR_SETTINGS
+from livetranslate.assets import ASR_MODELS
+from livetranslate.config.defaults import ASR_LANGUAGE_MODELS_KEY, HAAS_ASR_MODEL, HAAS_REMINDER_DISMISSED
 from livetranslate.config.ipc import managed_request
 from livetranslate.config.languages import SOURCE_LANGUAGES
 from livetranslate.config.service import SettingsService
 from livetranslate.i18n import set_lang, t
-from livetranslate.launch_entry import RESTART_EXIT_CODE, restart_after_exit
+from livetranslate.launch_entry import RESTART_EXIT_CODE
 from livetranslate.paths import MODEL_DIR, resolve_user_path
 from livetranslate.startup import gui_step, mark
 from livetranslate.subtitles.lines import extra_target_languages
@@ -26,7 +27,6 @@ from livetranslate.translation.local.downloads import verify_model
 
 
 log = logging.getLogger("LiveTranslate.Desktop")
-_DISMISSED = "haas_download_reminder_dismissed"
 
 
 def devices():
@@ -71,29 +71,23 @@ class _Display:
     """Pipeline output port shared by the desktop and OBS renderers."""
     def __init__(self, emit):
         self._emit = emit
-        self._subtitle = False, frozenset()
+        self.caption_targets: frozenset[str] | None = None
         self._meter_at = 0
         self._clear = False
 
     def configure(self, settings):
         subtitle = settings["subtitle_mode"]
-        languages = extra_target_languages(subtitle["lines"])
-        # One immutable reference for reads from the translation worker.
-        self._subtitle = subtitle["enabled"] or subtitle.get("obs_enabled", False), frozenset(languages)
+        # None disables captions. An empty set still publishes primary/original lines.
+        enabled = subtitle["enabled"] or subtitle["obs_enabled"]
+        self.caption_targets = frozenset(extra_target_languages(subtitle["lines"])) if enabled else None
 
-    def isVisible(self):
-        return self._subtitle[0]
-
-    def get_target_languages(self):
-        return self._subtitle[1]
-
-    def update_text(self, text, translations, *, msg_id=None, original_only=False):
-        # Publish a complete, immutable-by-convention row after all translations.
-        row = {"text": text, "translations": dict(translations)}
+    def update_text(self, text, translations, *, msg_id, original_only=False):
+        # Either renderer may have been disabled during translation.
+        if self.caption_targets is None:
+            return
+        row = {"id": msg_id, "text": text, "translations": dict(translations)}
         if original_only:
             row["original_only"] = True
-        if msg_id is not None:
-            row["id"] = msg_id
         self._emit("subtitle", row)
 
     def audio_device_error(self, device, name, detail):
@@ -140,13 +134,12 @@ class _Display:
 
 
 class Runtime:
-    def __init__(self, config, saved, managed, preloaded, translation_readiness,
+    def __init__(self, config, saved, preloaded, translation_readiness,
                  publish_startup_trace, emit):
         mark("GUI initialization started")
         if saved.get("ui_lang"):
             set_lang(saved["ui_lang"])
         self._config = config
-        self._managed = managed
         self._preloaded = preloaded
         self._readiness = translation_readiness
         self._publish_trace = publish_startup_trace
@@ -163,16 +156,14 @@ class Runtime:
         self._prepared_update = None
         self._update_to_commit = None
         self._startup_failed = False
-        self._ack_revision = 0 if managed else None
+        self._ack_revision = 0
         self._running_revision = None
         self.glossary_error = None
         self._source_generation = 0
         self._display = _Display(emit)
         self.service = SettingsService(config, saved)
-        self.service.initialize_effective()
         self._display.configure(self.service.snapshot())
-        if managed:
-            self.service.synchronize = self._synchronize
+        self.service.synchronize = self._synchronize
         self.service.committed.connect(self._on_commit)
         gui_step("Effective settings initialized")
 
@@ -201,15 +192,10 @@ class Runtime:
             # Keep discovery/first run usable without loading audio or NumPy.
             from livetranslate.pipeline.controller import LiveTranslateApp
 
-            app = LiveTranslateApp(self._config, warning=self._warn)
+            app = LiveTranslateApp(self._config, display=self._display, warning=self._warn,
+                                   preloaded=self._preloaded, translation_readiness=self._readiness)
             self._pipeline = app
-            app.adopt_preloaded(self._preloaded)
             self._preloaded = None
-            app.translation_readiness = self._readiness
-            app.set_overlay(self._display)
-            app.set_subtitle_window(self._display)
-            app.set_memory_warning_callback(
-                lambda rss: self._warn(t("mem_warning_msg").format(rss=int(rss))))
             app.bind_settings(self.service)
             self.service.publish_initial()
             gui_step("Initial settings published")
@@ -286,16 +272,16 @@ class Runtime:
                         self._emit("restart", {})
             if tick % 2 == 0:
                 try:
-                    self._emit("resources", {"cpu": int(proc.cpu_percent() / cores),
-                                             "rss": proc.memory_info().rss / (1024 * 1024)})
+                    rss_mb = proc.memory_info().rss / (1024 * 1024)
+                    self._emit("resources", {"cpu": int(proc.cpu_percent() / cores), "rss": rss_mb})
                     if tick % 30 == 0 and self._pipeline is not None:
-                        self._pipeline._log_mem_periodic()
+                        self._pipeline.log_memory(rss_mb)
                 except (OSError, psutil.Error) as exc:
                     log.debug("Process statistics unavailable: %s", exc)
 
     def _reply(self, **fields):
         return {"settings": self.service.snapshot(), "restart": self._restart,
-                "warning": None, "configStatus": self.config_status(), **fields}
+                "configStatus": self.config_status(), **fields}
 
     def _commit(self, changes, **options):
         if not isinstance(changes, dict):
@@ -321,7 +307,7 @@ class Runtime:
     def prepare_runtime_update(self, plan):
         """Remember verified bytes without stopping anything or saving a draft."""
         with self._lock:
-            if (not self._managed or self._stopped.is_set() or self._restart
+            if (self._stopped.is_set() or self._restart
                     or self._manual_restart or self._update_pending):
                 raise RuntimeError("The launcher is unavailable for a runtime update")
             self._prepared_update = plan
@@ -344,8 +330,6 @@ class Runtime:
         return {"restart": self._restart}
 
     def handle(self, method, params):
-        if method == "devices":
-            return devices()
         if method == "source":
             return self._source(params)
         with self._lock:
@@ -361,7 +345,7 @@ class Runtime:
             if method == "patch":
                 return self._commit(params["changes"])
             if method == "disableGlossary":
-                return self._commit({LOCAL_BACKEND: {"glossary_path": ""}}, prepare_glossary=True)
+                return self._commit({LOCAL_BACKEND: {"glossary_path": ""}}, force_glossary=True)
             if method in {"commit", "confirmRuntimeUpdate"}:
                 baseline = params["baseline"]
                 if not isinstance(baseline, dict):
@@ -410,7 +394,7 @@ class Runtime:
                 return self._commit(changes)
             if model == HAAS_ASR_MODEL:
                 if params.get("dismiss"):
-                    return self._commit({**changes, _DISMISSED: True})
+                    return self._commit({**changes, HAAS_REMINDER_DISMISSED: True})
                 self._commit(changes)
             directory = resolve_user_path(local.get("model_path") or MODEL_DIR)
             asset = ASR_MODELS[model]
@@ -426,7 +410,7 @@ class Runtime:
                     or self._restart or self._manual_restart or self._update_pending):
                 return self._reply()
             if not available:
-                if model == HAAS_ASR_MODEL and self.service.get(_DISMISSED) is True:
+                if model == HAAS_ASR_MODEL and self.service.get(HAAS_REMINDER_DISMISSED) is True:
                     return self._reply()
                 return self._reply(needsDownload=model, directory=str(directory))
             if not params.get("confirm"):
@@ -436,7 +420,7 @@ class Runtime:
     def close(self):
         with self._lock:
             if self._stopped.is_set():
-                return RESTART_EXIT_CODE if self._restart and self._managed else 0
+                return RESTART_EXIT_CODE if self._restart else 0
             self._stopped.set()
             if self._pending is not None:
                 pending = self._pending
@@ -448,8 +432,4 @@ class Runtime:
         self._logs.close()
         if self._pipeline is not None:
             self._pipeline.stop()
-        if self._restart:
-            if self._managed:
-                return RESTART_EXIT_CODE
-            restart_after_exit()
-        return 0
+        return RESTART_EXIT_CODE if self._restart else 0

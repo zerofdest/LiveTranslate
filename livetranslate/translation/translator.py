@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from livetranslate.config.defaults import STARTUP_CONFIG, DEFAULT_TARGET_LANGUAGE, DEFAULT_SOURCE_LANGUAGE, API_MODEL_DEFAULTS, API_TIMEOUT, API_CONNECT_TIMEOUT, DIRECT_TRANSLATOR_THINKING_STYLE
+from copy import copy
 import json
 import logging
 import os
@@ -12,6 +12,11 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     import httpx
 
+from livetranslate.config.defaults import (
+    STARTUP_CONFIG, DEFAULT_TARGET_LANGUAGE, API_MODEL_DEFAULTS, API_TIMEOUT, API_CONNECT_TIMEOUT,
+    API_OVERRIDE_DEFAULTS, THINKING_STYLES, DIRECT_TRANSLATOR_THINKING_STYLE, OPENAI_PROFILE, PLAMO_PROFILE, HYMT_PROFILE, PROMPT_DEFAULTS,
+)
+from livetranslate.translation.prompts import format_translation_prompt
 from livetranslate.translation.plamo.client import request_live_translation
 from livetranslate.translation.local.config import EXTRA_TARGET_SLOTS
 from livetranslate.translation.protocol import text_user_message, usage_counts
@@ -19,10 +24,6 @@ from livetranslate.translation.history import normalize_source
 from livetranslate.config.ipc import managed_request
 
 log = logging.getLogger("LiveTranslate.TL")
-
-from livetranslate.translation.prompts import (
-    OPENAI_PROFILE, PLAMO_PROFILE, HYMT_PROFILE, PROMPT_DEFAULTS, format_translation_prompt,
-)
 
 
 def _api_timeout(timeout):
@@ -167,16 +168,6 @@ class ThinkingBudgetError(Exception):
     """Empty completion that still consumed completion tokens."""
 
 
-_OVERRIDE_KEYS = (
-    "temperature",
-    "top_p",
-    "max_tokens",
-    "frequency_penalty",
-    "presence_penalty",
-    "seed",
-)
-
-
 # Per-provider request shapes that turn thinking/reasoning off. Thinking
 # left ON silently burns the whole max_tokens budget on reasoning and the
 # completion comes back empty (issue #38), which the UI then renders as
@@ -187,7 +178,6 @@ _OVERRIDE_KEYS = (
 #   openai:   OpenAI GPT-5.1+/Grok 4.3+ (reasoning_effort=none)
 #   minimal:  original OpenAI GPT-5/-mini/-nano, which cannot go below minimal
 #   off:      send nothing (non-thinking models, LM Studio, Ollama /v1)
-THINKING_STYLES = ("auto", "deepseek", "qwen", "vllm", "openai", "minimal", "off")
 
 _NESTED_THINKING_MODELS = ("deepseek", "glm")
 _NESTED_THINKING_ENDPOINTS = ("deepseek", "volces", "api.z.ai", "bigmodel")
@@ -234,7 +224,7 @@ def resolve_thinking_style(style, api_base, model) -> str:
         m in endpoint for m in _NESTED_THINKING_ENDPOINTS
     ):
         return "deepseek"
-    if any(m in endpoint for m in _OPENAI_ENDPOINTS):
+    if is_openai_endpoint(endpoint):
         return _openai_reasoning_style(model_id)
     if any(m in endpoint for m in _PARAMLESS_ENDPOINTS):
         return "off"
@@ -275,13 +265,13 @@ class Translator:
         extra_body=None,
         thinking_style=DIRECT_TRANSLATOR_THINKING_STYLE,
         prompt_profile=OPENAI_PROFILE,
-        shared_source_history=False,
         input_price=API_MODEL_DEFAULTS["input_price"],
         output_price=API_MODEL_DEFAULTS["output_price"],
     ):
         self._input_rate = _per_token(input_price)
         self._output_rate = _per_token(output_price)
-        self._client = (None if prompt_profile in (PLAMO_PROFILE, HYMT_PROFILE) else
+        self._prompt_profile = prompt_profile
+        self._client = (None if self.uses_local_gateway else
                         make_api_client(api_base, api_key, proxy, timeout=timeout))
         self._owns_client = True
         self._timeout = timeout
@@ -290,7 +280,7 @@ class Translator:
         self._thinking_style = resolve_thinking_style(
             thinking_style, api_base, model
         )
-        self._json_response = json_response and prompt_profile != HYMT_PROFILE
+        self._json_response = json_response and not self.uses_local_gateway
         if self._thinking_style != "off":
             log.info(
                 f"Translator: thinking disabled for {model} via "
@@ -309,12 +299,10 @@ class Translator:
             log.info(f"Translator overrides: {self._overrides}")
         if self._extra_body:
             log.info(f"Translator extra_body keys: {sorted(self._extra_body)}")
-        self._prompt_profile = prompt_profile
         self._system_prompt_template = (
             PROMPT_DEFAULTS[prompt_profile] if system_prompt is None else system_prompt
         )
         self._context_turns = API_MODEL_DEFAULTS["context_turns"]
-        self._shared_source_history = shared_source_history or prompt_profile in (PLAMO_PROFILE, HYMT_PROFILE)
         self._history = []  # API models only; local gateways own shared in-memory history
         self._last_usage = (0, 0)
         self._last_plamo_warnings = ()
@@ -347,26 +335,21 @@ class Translator:
 
     def set_context_turns(self, n: int):
         self._context_turns = n
-        if self._context_turns == 0:
+        if n <= 0:
             self._history.clear()
+        else:
+            del self._history[:-n]
 
     @property
     def uses_plamo_gateway(self):
         return self._prompt_profile == PLAMO_PROFILE
 
-    @property
-    def uses_shared_source_history(self):
-        return self._shared_source_history
-
-    def record_source(self, text, segment_id, *, replaces_segment_id=None):
-        """Submit a FIFO history update and wait for its acknowledgement."""
+    def record_source(self, text, segment_id):
+        """Retry a lost acknowledgement using the same segment ID."""
         text = normalize_source(text)
-        fields = {"segment_id": segment_id, "text": text}
-        if replaces_segment_id is not None:
-            fields["replaces_segment_id"] = replaces_segment_id
         for attempt in range(2):
             try:
-                reply = managed_request("history_record", **fields)
+                reply = managed_request("history_record", segment_id=segment_id, text=text)
                 if reply.get("segment_id") != segment_id:
                     raise OSError("Invalid source history acknowledgement")
                 return text
@@ -379,40 +362,22 @@ class Translator:
         """Clear the managed store after draining the translation worker."""
         managed_request("history_clear")
 
-    def clear_history(self):
-        self._history.clear()
-
     @property
     def uses_local_gateway(self):
         return self._prompt_profile in (PLAMO_PROFILE, HYMT_PROFILE)
 
     def with_target_language(self, target_language: str) -> "Translator":
         """Create a new Translator with a different target language, sharing the same client."""
-        t = Translator.__new__(Translator)
-        t._client = self._client
+        t = copy(self)
         t._owns_client = False
-        t._timeout = self._timeout
-        t._api_base = self._api_base
-        t._extra_target_slot = None
+        t._target_language = target_language
         if self.uses_local_gateway:
             t._extra_target_slot = EXTRA_TARGET_SLOTS.get(target_language)
             if t._extra_target_slot is None:
                 raise ValueError(f"Invalid subtitle target language: {target_language}")
-        t._thinking_style = self._thinking_style
-        t._json_response = self._json_response
-        t._model = self._model
-        t._target_language = target_language
-        t._max_tokens = self._max_tokens
-        t._temperature = self._temperature
-        t._overrides = dict(self._overrides)
-        t._extra_body = dict(self._extra_body)
-        t._prompt_profile = self._prompt_profile
-        t._system_prompt_template = self._system_prompt_template
-        t._shared_source_history = self._shared_source_history
-        t._context_turns = self._context_turns if self.uses_shared_source_history else 0
+        else:
+            t._context_turns = 0
         t._history = []
-        t._input_rate = self._input_rate
-        t._output_rate = self._output_rate
         t._last_usage = (0, 0)
         t._last_plamo_warnings = ()
         return t
@@ -433,9 +398,7 @@ class Translator:
 
     def source_history_snapshot(self):
         """Return the recent in-memory sources for an API model."""
-        if self._context_turns <= 0:
-            return ()
-        return tuple(text for _, text in self._history[-self._context_turns:])
+        return tuple(self._history)
 
     def _build_messages(self, system_prompt, text):
         history = [{"role": "user", "content": source}
@@ -450,19 +413,12 @@ class Translator:
             text = f"{system_prompt}\n\n{text}"
         return [*history, text_user_message(text)]
 
-    def remember_source(self, text, *, segment_id=None, replaces_segment_id=None):
-        if self.uses_shared_source_history or self._context_turns <= 0 or not text:
-            return
-        record = (segment_id, text)
-        if replaces_segment_id is not None and self._history and self._history[-1][0] == replaces_segment_id:
-            self._history[-1] = record
-            return
-        self._history.append(record)
-        max_keep = self._context_turns + 2
-        if len(self._history) > max_keep:
-            self._history = self._history[-self._context_turns:]
+    def remember_source(self, text):
+        if text and not self.uses_local_gateway and self._context_turns > 0:
+            self._history.append(text)
+            del self._history[:-self._context_turns]
 
-    def _build_request_kwargs(self, system_prompt, text, source_language=DEFAULT_SOURCE_LANGUAGE):
+    def _build_request_kwargs(self, system_prompt, text):
         if self.uses_local_gateway:
             raise RuntimeError("Local translation requests are built by the gateway client")
         kwargs = dict(
@@ -474,7 +430,7 @@ class Translator:
         kwargs["messages"] = self._build_messages(system_prompt, text)
         if _rejects_temperature(self._api_base, self._model, self._thinking_style):
             del kwargs["temperature"]
-        for k in _OVERRIDE_KEYS:
+        for k in API_OVERRIDE_DEFAULTS:
             if k in self._overrides:
                 kwargs[k] = self._overrides[k]
         if is_openai_endpoint(self._api_base):
@@ -517,7 +473,8 @@ class Translator:
             else:
                 source_language = "en" if source_language is None else source_language
                 system_prompt = self._build_system_prompt(source_language)
-                result, prompt, completion = self._translate_sync(system_prompt, text, source_language)
+                kwargs = self._build_request_kwargs(system_prompt, text)
+                result, prompt, completion = request_chat_completion(self._client, kwargs, self._timeout)
         except Exception as exc:
             # A failed gateway retry can still report usage from earlier attempts.
             self._last_usage = usage_counts(getattr(exc, "usage", None))
@@ -525,11 +482,11 @@ class Translator:
         # Save usage before validating the generated text. Malformed structured
         # output and empty reasoning completions may still be billable.
         self._last_usage = (prompt, completion)
-        if self._json_response and not self.uses_local_gateway:
+        if self._json_response:
             result = self._extract_json_translation(result)
         if not self.uses_plamo_gateway:
             self._warn_if_thinking_burned(result)
-        if remember and result and not self.uses_local_gateway:
+        if remember and result:
             self.remember_source(text)
         return result
 
@@ -559,7 +516,3 @@ class Translator:
         raise ThinkingBudgetError(
             f"empty completion, check thinking_style ({self._thinking_style})"
         )
-
-    def _translate_sync(self, system_prompt, text, source_language=DEFAULT_SOURCE_LANGUAGE):
-        kwargs = self._build_request_kwargs(system_prompt, text, source_language=source_language)
-        return request_chat_completion(self._client, kwargs, self._timeout)

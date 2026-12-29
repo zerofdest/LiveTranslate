@@ -84,7 +84,6 @@ def test_no_settings_cancel_bypasses_normal_startup(tmp_path, monkeypatch):
     from livetranslate.config import normalize
     path = tmp_path / "user_settings.json"
     monkeypatch.setattr(launcher, "SETTINGS_FILE", path)
-    monkeypatch.setattr(launcher, "DATA_DIR", tmp_path)
     monkeypatch.setattr(launcher.shutil, "which", lambda _: None)
     monkeypatch.setattr(launcher, "_load_saved_settings", Mock(side_effect=AssertionError("disk normalization")))
     monkeypatch.setattr(normalize, "startup_values", Mock(side_effect=AssertionError("runtime normalization")))
@@ -101,7 +100,6 @@ def test_successful_setup_reloads_then_normalizes(tmp_path, monkeypatch):
     from livetranslate.config import normalize
     path = tmp_path / "user_settings.json"
     monkeypatch.setattr(launcher, "SETTINGS_FILE", path)
-    monkeypatch.setattr(launcher, "DATA_DIR", tmp_path)
     monkeypatch.setattr(launcher.shutil, "which", lambda _: None)
     saved = {"translation_backend": "openai_compatible"}
     def setup(*args, **kwargs):

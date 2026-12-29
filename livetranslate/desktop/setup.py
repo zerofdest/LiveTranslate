@@ -18,7 +18,6 @@ class Setup:
         self.repair = repair
         self.update_error = update_error
         self.service = SettingsService(deepcopy(STARTUP_CONFIG), saved or {})
-        self.service.initialize_effective()
         self.hardware = None
         self.saved = False
 
@@ -73,7 +72,7 @@ class Setup:
                 if asset.runtime_executable:
                     with suppress(OSError):
                         partial_path(asset, folder).unlink(missing_ok=True)
-        return {"restart": True, "warning": None, "settings": self.settings()}
+        return {"restart": True, "settings": self.settings()}
 
     def close(self):
         return RESTART_EXIT_CODE if self.saved else 0

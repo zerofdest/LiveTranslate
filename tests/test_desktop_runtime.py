@@ -13,7 +13,8 @@ from unittest.mock import Mock
 import pytest
 
 from livetranslate.asr.crispasr import ASRSettings, VADReading
-from livetranslate.asr.local_settings import ASR_MODELS, CRISPASR_SETTINGS
+from livetranslate.asr.local_settings import CRISPASR_SETTINGS
+from livetranslate.assets import ASR_MODELS
 from livetranslate.config import settings as store
 from livetranslate.config.defaults import ASR_DEFAULT, HAAS_ASR_MODEL, STARTUP_CONFIG
 from livetranslate.desktop import runtime
@@ -36,7 +37,7 @@ def desktop(monkeypatch, tmp_path):
     trace = Mock()
     ack = Mock(side_effect=lambda action, **params: {"revision": params["revision"]})
     monkeypatch.setattr(runtime, "managed_request", ack)
-    app = runtime.Runtime(deepcopy(STARTUP_CONFIG), saved, True, None, None,
+    app = runtime.Runtime(deepcopy(STARTUP_CONFIG), saved, None, None,
                           trace, lambda name, msg: events.append((name, msg)))
     app.service._glossary_path = tmp_path / "glossary_index.json"
     yield app, events, path, trace, ack
@@ -102,7 +103,7 @@ def test_source_switch_verifies_optional_download_and_remembers_dismissal(deskto
 def test_switch_away_from_haas_publishes_language_and_model_together(monkeypatch, tmp_path):
     monkeypatch.setattr(store, "SETTINGS_FILE", tmp_path / "settings.json")
     saved = {CRISPASR_SETTINGS: {"asr_model": HAAS_ASR_MODEL, "model_path": str(tmp_path)}}
-    app = runtime.Runtime(deepcopy(STARTUP_CONFIG), saved, True, None, None,
+    app = runtime.Runtime(deepcopy(STARTUP_CONFIG), saved, None, None,
                           Mock(), Mock())
     ack = Mock(return_value={"revision": 1})
     monkeypatch.setattr(runtime, "managed_request", ack)
@@ -163,7 +164,7 @@ def test_real_fifo_and_preload_publish_structured_events(desktop, monkeypatch):
     engine.model_ready = threading.Event()
     engine.model_ready.set()
     app._preloaded = engine
-    translator = Mock(last_usage=(11, 6), last_cost=0, uses_plamo_gateway=False, uses_shared_source_history=False)
+    translator = Mock(last_usage=(11, 6), last_cost=0, uses_plamo_gateway=False, uses_local_gateway=False)
     translator.translate.return_value = "Good morning"
     extra = translator.with_target_language.return_value = Mock(last_usage=(3, 1), last_cost=0)
     extra.translate.return_value = "早安"
@@ -211,8 +212,7 @@ def test_named_device_failure_opens_audio_settings_and_only_panel_can_retry(desk
     app, events, *_ = desktop
     audio = Mock(source_revision=1)
     monkeypatch.setattr(controller, "AudioCapture", Mock(return_value=audio))
-    pipeline = app._pipeline = controller.LiveTranslateApp(app._config)
-    pipeline.set_overlay(app._display)
+    pipeline = app._pipeline = controller.LiveTranslateApp(app._config, display=app._display)
     pipeline._running = True
     pipeline._configure_crispasr = Mock()
     pipeline.bind_settings(app.service)

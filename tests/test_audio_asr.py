@@ -10,9 +10,10 @@ import numpy as np
 import pytest
 
 from livetranslate.asr.crispasr import ASRSettings, CrispASREngine, VADEndpointDetector, VADReading
-from livetranslate.asr.native import FRAME_SAMPLES as N, ASRModel, SileroEuphonVAD, OpenParams, VADContextParams
+from livetranslate.asr.native import ASRModel, SileroEuphonVAD, OpenParams, VADContextParams
 from livetranslate.asr.local_settings import CRISPASR_SETTINGS
 from livetranslate.audio import capture as audio_capture
+from livetranslate.config.defaults import ASR_VAD_FRAME_SAMPLES as N, STARTUP_CONFIG
 from livetranslate.pipeline.controller import LiveTranslateApp
 
 @pytest.fixture
@@ -30,10 +31,10 @@ def capture(monkeypatch):
 
 
 def test_source_change_discards_queued_and_in_flight_audio(capture):
-    capture.audio_queue.put((np.ones(N), None))
+    capture.audio_queue.put(audio_capture.AudioFrame(np.ones(N), None, capture.source_revision))
 
     def resample(*args):
-        capture.set_device("Headphones")
+        capture.set_devices("Headphones", None)
         capture._running = False
         return np.ones(N)
 
@@ -83,7 +84,7 @@ def test_idle_loopback_keeps_periodic_vad_clock_running(capture):
 
     def consume(item):
         nonlocal actual_frames
-        pcm, mic_rms = item
+        pcm, mic_rms = item.pcm, item.mic_rms
         assert len(pcm) == N and mic_rms is None  # Capture and VAD both use 20 ms frames.
         # A 2.5 ms filter tail in the next packet is not a voiced 20 ms frame.
         voiced = np.mean(np.abs(pcm)) > .5
@@ -128,7 +129,7 @@ def test_idle_loopback_preserves_partial_packet_and_mixes_microphone(capture):
 
     def consume(item):
         capture._running = False
-        pcm, rms = item
+        pcm, rms = item.pcm, item.mic_rms
         # The 240-tap FIR at 48 kHz delays a half-frame pulse by 40 output samples.
         np.testing.assert_array_equal(np.flatnonzero(pcm > .75), np.arange(40, 40 + N // 2))
         np.testing.assert_allclose(pcm[80:N // 2], 1.25, atol=1e-6)
@@ -263,12 +264,12 @@ def test_frames_and_workers_are_independent(worker):
 
 
 def test_max_speech_queues_while_previous_asr_is_running(worker):
-    engine, lib, results, _, cfg = worker([.8] * 9 + [.1, .1], .080)
+    engine, lib, results, _, _ = worker([.8] * 9 + [.1, .1], .080)
     engine.feed_audio(np.concatenate([frame(i) for i in range(4)]))
     assert lib.asr.started.wait(3)
-    assert engine.vad_status == "SPEECH"
+    assert engine.vad_reading.status == "SPEECH"
     engine.feed_audio(np.concatenate([frame(i) for i in range(4, 11)]))
-    wait_until(lambda: engine.vad_status == "SILENCE")
+    wait_until(lambda: engine.vad_reading.status == "SILENCE")
     assert results.empty()
     lib.asr.release.set()
     engine.finish()
@@ -518,6 +519,24 @@ def test_vad_reading_tracks_native_frames_and_applied_thresholds(worker):
     assert engine.vad_reading is None
 
 
+@pytest.mark.parametrize("periodic", [True, False])
+def test_mode_switch_waits_for_the_current_speech_round(worker, periodic):
+    engine, lib, results, _, cfg = worker([.8, .8, .1, .1] * 2, periodic_asr=periodic)
+    lib.asr.release.set()
+    engine.feed_audio(frame(0))
+    wait_until(lambda: engine.vad_reading is not None)
+    engine.update_runtime_settings(replace(cfg, periodic_asr=not periodic))
+    engine.feed_audio(np.concatenate([frame(i) for i in range(1, 8)]))
+    engine.finish()
+    # Periodic endpoints include the confirmation frame. The other mode
+    # ends at the first silent frame, retaining one frame for pre-roll.
+    expected = ([0, 1, 2, 3], [4, 5, 6]) if periodic else ([0, 1, 2], [3, 4, 5, 6, 7])
+    for audio, indices in zip(lib.asr.audio, expected, strict=True):
+        np.testing.assert_array_equal(audio, np.repeat(indices, N))
+    assert [result[5:] for result in results.queue] == (
+        [("認識結果", False), ()] if periodic else [(), ("認識結果", False)])
+
+
 def test_vad_confirms_silence_with_preroll_and_excludes_unconfirmed_tail():
     detector = VADEndpointDetector(.6, .35, 100, min_speech_ms=0)
     probs = [.05, .2, .6, .9, .1, .2, .4, .2, .1, .1]
@@ -659,19 +678,15 @@ def test_native_asr_selects_backend_and_language_and_releases_results(model, exp
 
 
 def test_hot_settings_keep_model_and_source_change_restarts_session():
-    app = object.__new__(LiveTranslateApp)
-    app._config = {"audio": {"sample_rate": 16000}, "asr": {"language": "ja"}}
-    app._asr_lock = threading.RLock()
-    legacy = {"periodic_asr": False}
-    engine = app._asr = CrispASREngine(ASRSettings.from_settings(legacy, "ja"), Mock(), Mock())
-    app._asr_config_key = (legacy, "ja")
+    app = LiveTranslateApp({**STARTUP_CONFIG, "asr": {"language": "ja"}})
+    initial = {"periodic_asr": False}
+    engine = app._asr = CrispASREngine(ASRSettings.from_settings(initial, "ja"), Mock(), Mock())
+    app._asr_config_key = (initial, "ja")
     app._asr_generation = 7
     app._audio = Mock(source_revision=1)
     app._crispasr_audio_revision = 1
-    app._overlay = None
     app._accept_asr_results = True
     app._start_crispasr_session = Mock()
-    app._asr_queue = queue.Queue()
     app._process_segment_text = Mock()
     app._on_crispasr_result(7, "old", 12, "ja", 320)
     app._configure_crispasr({"asr_language": "en", CRISPASR_SETTINGS: {
@@ -693,18 +708,12 @@ def test_hot_settings_keep_model_and_source_change_restarts_session():
 
 
 def test_preloaded_session_is_adopted_without_reloading(worker):
-    engine, lib, _, _, cfg = worker([.1, .9, .1, .1])
+    engine, _, _, _, cfg = worker([.1, .9, .1, .1])
     session = engine._session
     assert engine.model_ready.is_set()
-    app = object.__new__(LiveTranslateApp)
-    app._config = {"audio": {"sample_rate": 16000}, "asr": {"language": "ja"}}
-    app._asr_lock = threading.RLock()
-    app._asr = None
-    app._asr_generation = 0
+    app = LiveTranslateApp({**STARTUP_CONFIG, "asr": {"language": "ja"}}, preloaded=engine)
     app._audio = Mock(source_revision=2)
-    app._overlay = None
     app._start_crispasr_session = Mock()
-    app.adopt_preloaded(engine)
     with patch.object(ASRSettings, "from_settings", return_value=cfg):
         app._configure_crispasr({"asr_language": "ja"})
     assert app._asr is engine and engine._session is session

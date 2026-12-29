@@ -11,7 +11,8 @@ from livetranslate.config.snapshot import GatewaySettings, GatewaySettingsSlot
 from livetranslate.translation.glossary import get_glossary_index
 from livetranslate.translation.history import SourceHistoryStore
 from livetranslate.translation.hymt import diagnostics
-from livetranslate.translation.hymt.prompt import build_prompt, sanitize
+from livetranslate.translation.hymt.prompt import build_prompt
+from livetranslate.translation.hymt.tokens import sanitize
 from livetranslate.translation.plamo.gateway import Handler, make_server, request_target
 from livetranslate.translation.prompts import format_translation_prompt
 from livetranslate.translation.protocol import usage_counts
@@ -56,14 +57,11 @@ class HymtService:
             self._console(f"[Hy-MT3] WARNING: Bad prompt template, falling back to default: {error}")
             instruction = format_translation_prompt(PROMPT_DEFAULTS[HYMT_PROFILE], source_lang, target_lang)
 
-        glossary = (get_glossary_index(self.glossary_output, settings.glossary_revision)
-                    if settings.glossary_enabled
-                    else None)
         history = self.history_store.get_context(settings.context_turns) if include_history else ""
         prompt = build_prompt(
             text, instruction,
             background_text=history,
-            glossary_index=glossary,
+            glossary_index=get_glossary_index(self.glossary_output, settings.glossary_revision),
         )
         payload = {"model": self.model, "prompt": prompt, "max_tokens": self.max_tokens,
                    "temperature": self.temperature, "stream": False}

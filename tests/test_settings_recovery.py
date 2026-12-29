@@ -13,7 +13,6 @@ from livetranslate.config.service import SettingsService
 def target(tmp_path, monkeypatch):
     path = tmp_path / "user_settings.json"
     monkeypatch.setattr(launcher, "SETTINGS_FILE", path)
-    monkeypatch.setattr(launcher, "DATA_DIR", tmp_path)
     monkeypatch.setattr(launcher.shutil, "which", lambda _: None)
     monkeypatch.setattr(launcher.subprocess, "call", Mock(side_effect=AssertionError("Unexpected setup")))
     monkeypatch.setattr(launcher.subprocess, "Popen", Mock(side_effect=AssertionError("Unexpected GUI")))
@@ -105,7 +104,7 @@ def test_corruption_after_startup_prevents_position_autosaves_and_notifications(
     target.write_bytes(b'{"overlay_x": 4}')
     service = SettingsService(path=target)
     persisted = Mock()
-    service.persisted_changed.connect(persisted)
+    service.committed.connect(persisted)
     target.write_bytes(b'{"external":')
     assert not service.commit_changes({"overlay_x": 99}, origin="geometry")
     assert target.read_bytes() == b'{"external":'

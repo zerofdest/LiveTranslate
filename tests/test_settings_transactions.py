@@ -10,14 +10,13 @@ import pytest
 
 from livetranslate import launcher
 from livetranslate.config import settings as store
-from livetranslate.config.defaults import STARTUP_CONFIG
+from livetranslate.config.defaults import OPENAI_PROFILE, STARTUP_CONFIG
 from livetranslate.config.service import SettingsService
 from livetranslate.desktop import runtime, setup
 from livetranslate.launch_entry import RESTART_EXIT_CODE
 from livetranslate.pipeline import controller
 from livetranslate.translation import translator
 from livetranslate.translation.local.config import LOCAL_BACKEND
-from livetranslate.translation.prompts import OPENAI_PROFILE
 
 
 API = {"name": "profile", "model": "test", "api_base": "https://example.org/v1", "api_key": "private-key"}
@@ -38,9 +37,7 @@ def profile(tmp_path, monkeypatch):
 
 def _settings(profile):
     saved, path = profile
-    s = SettingsService(deepcopy(STARTUP_CONFIG), saved, path=path, glossary_path=launcher.GLOSSARY_INDEX_FILE)
-    s.initialize_effective()
-    return s
+    return SettingsService(deepcopy(STARTUP_CONFIG), saved, path=path, glossary_path=launcher.GLOSSARY_INDEX_FILE)
 
 
 @pytest.mark.parametrize("invalid", [
@@ -123,7 +120,7 @@ def _runtime(profile, monkeypatch, emit):
     monkeypatch.setattr(controller, "AudioCapture", Mock())
     monkeypatch.setattr(controller.LiveTranslateApp, "_configure_crispasr", Mock())
     monkeypatch.setattr(controller.LiveTranslateApp, "start", Mock())
-    app = runtime.Runtime(deepcopy(STARTUP_CONFIG), profile[0], True, None, None, Mock(), emit)
+    app = runtime.Runtime(deepcopy(STARTUP_CONFIG), profile[0], None, None, Mock(), emit)
     app.service._glossary_path = launcher.GLOSSARY_INDEX_FILE
     app.start()
     return app
@@ -201,3 +198,18 @@ def test_glossary_compile_failure_requires_explicit_choice(profile, monkeypatch)
         assert terms.read_text() == "bad line"
     finally:
         app.close()
+
+
+def test_launcher_and_gateways_leave_disabled_glossary_inactive(profile, tmp_path):
+    from livetranslate.config.defaults import HYMT_PROFILE, PLAMO_PROFILE
+    from livetranslate.config.snapshot import GatewaySettings
+
+    source = tmp_path / "terms.txt"
+    source.write_text("a,b\n")
+    local = {"glossary_path": str(source), "glossary_enabled": False, "glossary_revision": "old"}
+    saved = {LOCAL_BACKEND: local}
+    before = profile[1].read_bytes()
+    assert launcher._prepare_committed_local(saved) == saved
+    assert profile[1].read_bytes() == before and not launcher.GLOSSARY_INDEX_FILE.exists()
+    for backend in (PLAMO_PROFILE, HYMT_PROFILE):
+        assert GatewaySettings.from_settings(saved, backend).glossary_revision is None

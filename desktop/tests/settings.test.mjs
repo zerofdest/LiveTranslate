@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { assetTarget, bounded, clone, imagePath, maxInterval, modelRecord, parseExtra } from '../src/settings/fields.js'
+import { assetTarget, bounded, clone, imagePath, maxInterval, modelRecord, parseExtra, probeSettings, targetLanguages } from '../src/settings/fields.js'
 
 test('periodic intervals use the configured VAD frame step up to half Max speech', () => {
   const step = 20
@@ -80,7 +80,7 @@ test('subtitle images inside the install folder remain portable', () => {
 test('ASR and VAD downloads always use the shared model directory', () => {
   const settings = {
     crispasr_local: { crispasr_path:'C:/crispasr', model_path:'D:/models', asr_model:'haas-ja-v1.5',
-      vad_model:'silero+euphon', vad_model_path:'D:/obsolete-vad' },
+      vad_model:'silero+euphon' },
     llama_cpp_local: { llama_path:'C:/llama', model_path:'E:/translation', model:'plamo' }
   }
   assert.deepEqual(assetTarget(settings, 'asr'), ['D:/models','haas-ja-v1.5'])
@@ -90,4 +90,39 @@ test('ASR and VAD downloads always use the shared model directory', () => {
   settings.crispasr_local.model_path = ''
   assert.deepEqual(assetTarget(settings, 'asr'), ['', 'haas-ja-v1.5'])
   assert.deepEqual(assetTarget(settings, 'vad'), ['', 'silero+euphon'])
+})
+
+test('asset probes use isolated model selections and omit credentials and user text', () => {
+  const current = {
+    translation_backend:'llama_cpp_local',
+    crispasr_local:{crispasr_path:'asr',model_path:'models',asr_model:'A',vad_model:'V'},
+    llama_cpp_local:{llama_path:'llama',model_path:'models',model:'B'}
+  }
+  const probe = probeSettings({
+    ...current, models:[{api_key:'secret'}], translation_prompts:{plamo3:'private'},
+    llama_cpp_local:{...current.llama_cpp_local,glossary_path:'private.txt'}
+  })
+  assert.deepEqual(probe, current)
+  probe.crispasr_local.asr_model = 'C'
+  probe.llama_cpp_local.model = 'D'
+  assert.deepEqual(assetTarget(probe,'asr'), ['models','C'])
+  assert.deepEqual(assetTarget(probe,'vad'), ['models','V'])
+  assert.deepEqual(assetTarget(probe,'translation'), ['models','D'])
+  assert.equal(current.crispasr_local.asr_model, 'A')
+  assert.equal(current.llama_cpp_local.model, 'B')
+})
+
+test('overlay and subtitle editor use the same target catalog for local and API models', () => {
+  const meta = {plamoModels:['PLaMo-3'], plamoTargets:['en','ja'], targets:['en','ja','pl']}
+  const settings = {
+    translation_backend:'llama_cpp_local', llama_cpp_local:{model:'PLaMo-3'},
+    models:[{model:'chat'},{model:'provider/plamo-3-translate'}], active_model:0
+  }
+  assert.equal(targetLanguages(settings,meta), meta.plamoTargets)
+  settings.llama_cpp_local.model = 'Hy-MT3'
+  assert.equal(targetLanguages(settings,meta), meta.targets)
+  settings.translation_backend = 'openai_compatible'
+  assert.equal(targetLanguages(settings,meta), meta.targets)
+  settings.active_model = 1
+  assert.equal(targetLanguages(settings,meta), meta.plamoTargets)
 })

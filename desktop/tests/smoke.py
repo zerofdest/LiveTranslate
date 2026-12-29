@@ -1,5 +1,5 @@
 """Optional Chromium integration test. Run after npm run build, from project root.
-Only native windows, device enumeration and model inference are simulated.
+Native windows, launcher acknowledgements, device enumeration and model inference are simulated.
 """
 import functools
 import http.server
@@ -65,6 +65,12 @@ window.__TAURI_INTERNALS__={
 """
 
 
+def acknowledge(action, **payload):
+    assert action == "commit"
+    return {"revision": payload["revision"]}
+
+
+@patch.object(runtime, "managed_request", acknowledge)
 def run(url, browser, tmp):
     errors = []
     store.SETTINGS_FILE = Path(tmp) / 'settings.json'
@@ -75,7 +81,7 @@ def run(url, browser, tmp):
         'ui_lang': 'zh_TW', 'ui_font_family': 'Georgia', 'asr_language': 'ja', 'target_language': 'zh-hant',
         'crispasr_local': {'periodic_asr': True},
         'subtitle_mode': {'enabled': True, 'sentences': 4, 'auto_hide_timeout': 0, 'window_width': 900},
-    }, False, None, None, Mock(), engine.emit)
+    }, None, None, Mock(), engine.emit)
     app.start = Mock()
     app.service._glossary_path = Path(tmp) / "glossary_index.json"
     engine.runtime = app

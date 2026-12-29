@@ -83,26 +83,26 @@ def test_mic_only_drains_full_frames_and_isolates_old_callbacks(hardware, monkey
     callback(samples[319:].tobytes(), 662, {}, 0)
     for i in range(3):
         item = audio.get_audio(1)
-        frame, rms = item
+        frame, rms = item.pcm, item.mic_rms
         assert item.revision == audio.source_revision
         np.testing.assert_array_equal(frame, samples[i*320:(i+1)*320])
         assert rms == pytest.approx(np.sqrt(np.mean(frame**2)))
     assert audio.get_audio(.02) is None
-    audio.set_mic_device("Other mic")
+    audio.set_devices("__disabled__", "Other mic")
     name, _, replacement = opened.get(timeout=1)
     assert name == "Other mic"
     callback(samples.tobytes(), len(samples), {}, 0)
     replacement(samples[:320].tobytes(), 320, {}, 0)
     new = audio.get_audio(1)
     assert new.revision == item.revision + 1
-    np.testing.assert_array_equal(new[0], samples[:320])
+    np.testing.assert_array_equal(new.pcm, samples[:320])
     clock.sleep.assert_not_called()
     assert failures.empty()
 
 
 def test_named_output_never_falls_back_and_can_be_retried(hardware):
     audio, opened, failures, outputs, _ = hardware
-    audio.set_device("Speakers")
+    audio.set_devices("Speakers", None)
     assert not audio.start()
     assert failures.get(timeout=1)[:2] == ("audio_device", "Speakers")
     assert opened.empty()  # "Speakers Pro" is a different endpoint.
@@ -142,7 +142,7 @@ def test_idle_stream_hotplug_pauses_entire_mix(hardware, lost):
     name, _, new_callback = opened.get(timeout=1)
     assert name == "Other mic"
     new_callback(np.ones(320, np.float32).tobytes(), 320, {}, 0)
-    assert audio.get_audio(1)[1] == 1.0
+    assert audio.get_audio(1).mic_rms == 1.0
 
 
 def test_system_default_may_follow_an_endpoint_change(hardware):

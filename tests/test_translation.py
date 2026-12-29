@@ -12,10 +12,11 @@ import pytest
 import httpx
 
 from livetranslate.config.defaults import PLAMO_PROFILE, HYMT_PROFILE
+from livetranslate.config.service import SettingsService
 from livetranslate.config.snapshot import GatewaySettings
-from livetranslate.translation import glossary as glossary
+from livetranslate.translation import glossary
 from livetranslate.translation import translator as tm
-from livetranslate.translation.hymt import prompt as hymt, gateway as hymt_gateway
+from livetranslate.translation.hymt import tokens as hymt, gateway as hymt_gateway
 from livetranslate.translation.hymt.diagnostics import ConsoleRelay
 from livetranslate.translation import history
 from livetranslate.translation.plamo import client, gateway, prompt as plamo
@@ -138,24 +139,27 @@ def local_http():
 def plamo_session(tmp_path):
     source, index = tmp_path / "terms.txt", tmp_path / "glossary_index.json"
     store = history.SourceHistoryStore()
-    previous = {}
+    settings = SettingsService(saved_settings={}, path=tmp_path / "settings.json", glossary_path=index)
     config = None
     service = None
     revision = 0
 
     def configure(text="ぶいすぽ,VSPO!\n", *, force=False):
-        nonlocal previous, config, revision
+        nonlocal config, revision
         source.write_text(text, encoding="utf-8")
-        local = {"glossary_path": str(source), "context_turns": 2}
-        error = glossary.prepare_glossary_settings(local, previous, index, force=force)
+        result = settings.commit_changes(
+            {"llama_cpp_local": {"glossary_path": str(source), "context_turns": 2}},
+            force_glossary=force)
+        if not result:
+            assert result.glossary_error
+            return result.glossary_error
+        local = settings.get("llama_cpp_local")
         revision += 1
         config = GatewaySettings.from_settings({"translation_prompts": {"plamo3": "Context {source_lang}"},
                              "llama_cpp_local": local, "timeout": 3,
                              "asr_language": "ja", "target_language": "zh-hant"}, PLAMO_PROFILE, revision)
         if service is not None:
             service.update_settings(config)
-        previous = local
-        return error
 
     assert configure() is None
     backend = llama_server()
@@ -354,12 +358,12 @@ def test_shared_history_is_bounded_and_context_zero_preserves_recent_sources():
     sources = [f"原文 {i}" for i in range(50)]
     for number, source in enumerate(sources, 1):
         store.record(number, source)
-    assert store.snapshot() == tuple(sources[-21:])
+    assert store.snapshot() == tuple(sources[-history.MAX_CONTEXT_TURNS:])
     assert store.get_context(3) == "\n".join(sources[-3:])
     store.record(51, "disabled")
     assert store.get_context(0) == ""
     store.record(52, "enabled")
-    expected = [*sources[-19:], "disabled", "enabled"]
+    expected = [*sources[-18:], "disabled", "enabled"]
     assert store.snapshot() == tuple(expected)
     assert store.get_context(20) == "\n".join(expected[-20:])
     store.clear()
@@ -384,7 +388,7 @@ def test_history_replay_distinct_identical_text_and_clear():
         store.record(2, "one two")
     store.record(3, "new")
     assert store.snapshot() == ("new",)
-    store.record(5, "later", replaces_segment_id=4)
+    store.record(5, "later")
     assert store.snapshot() == ("new", "later")
 
 
@@ -393,7 +397,7 @@ def test_hymt_gateway_reads_shared_context_glossary_and_extra_targets(monkeypatc
     source, index = tmp_path / "terms.txt", tmp_path / "glossary_index.json"
     source.write_text("ぶい,Short\nぶいすぽ,VSPO!\nｶﾞ,Voiced\nunused,Not sent\n", encoding="utf-8")
     local = {"glossary_path": str(source), "context_turns": 2}
-    assert glossary.prepare_glossary_settings(local, {}, index) is None
+    glossary.publish_glossary(local, index)
 
     def config_for(local, revision, source_lang="ja"):
         return GatewaySettings.from_settings({
@@ -523,7 +527,7 @@ def test_hymt_gateway_reads_shared_context_glossary_and_extra_targets(monkeypatc
         t.translate(current, "ja")
         assert "VSPO!" in backend.requests[-1][1]["prompt"]
         updated = dict(local)
-        assert glossary.prepare_glossary_settings(updated, local, index, force=True) is None
+        glossary.publish_glossary(updated, index)
         service.update_settings(config_for(updated, 4, source_lang="zh"))
         t.translate(current, "ja")
         assert "New VSPO" in backend.requests[-1][1]["prompt"]

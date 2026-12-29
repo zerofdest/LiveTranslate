@@ -67,7 +67,7 @@ def _connect(listener, child, token):
 
 def _public(settings):
     """Only the editor's own bootstrap needs API credentials."""
-    return {**settings, "models": [{k: item[k] for k in ("name", "model", "prompt_profile") if k in item}
+    return {**settings, "models": [{k: item[k] for k in ("name", "model") if k in item}
                                     for item in settings.get("models", [])]}
 
 
@@ -163,10 +163,9 @@ class Desktop:
                     self.last_subtitle = None
                     self.obs.clear()
                 else:
-                    if "id" in data:
-                        if data["id"] <= max(self._cleared_through, self._last_caption_id):
-                            return
-                        self._last_caption_id = data["id"]
+                    if data["id"] <= max(self._cleared_through, self._last_caption_id):
+                        return
+                    self._last_caption_id = data["id"]
                     self.last_subtitle = (time.monotonic(), data)
                     self.obs.publish(data)
                 self.out.put({"event": event, "data": data})
@@ -190,15 +189,16 @@ class Desktop:
             raise ValueError("Unsupported subtitle request")
         if method == "bootstrap":
             settings = self.runtime.settings()
-            meta = metadata()
+            editing = view == "settings" or self.setup
+            meta = metadata(editing=editing)
+            if editing:
+                settings["subtitle_mode"] = editor.subtitle_config(settings["subtitle_mode"])
+            else:
+                settings = _public(settings)
             if self.setup and getattr(self.runtime, "repair", None):
                 meta["repair"] = self.runtime.repair
                 if getattr(self.runtime, "update_error", None):
                     meta["updateError"] = self.runtime.update_error
-            if view == "main" and not self.setup:
-                settings = _public(settings)
-                meta = {k: meta[k] for k in ("sources", "targets", "plamoTargets", "asrModels", "uiLanguages",
-                                              "translationModels", "plamoModels", "folders", "assets")}
             return dict(settings=settings, meta=meta, firstRun=self.setup, overlay=OVERLAY_DEFAULTS,
                         configStatus=None if self.setup else self.runtime.config_status(),
                         strings=i18n._strings, locale=i18n.get_lang())
@@ -219,7 +219,7 @@ class Desktop:
             age = time.monotonic() - last[0] if last else 0
             timeout = cfg.get("auto_hide_timeout", 0)
             return dict(config=cfg, last=last[1] if last and (not timeout or age < timeout) else None,
-                        age=age, strings={"drag": i18n.t("subwin_drag_hint")})
+                        age=age)
         if method == "background":
             return editor.background(self.runtime.settings(), params["path"])
         if method == "clear":
@@ -248,13 +248,6 @@ class Desktop:
             handoff = None if self.setup else self.runtime.prepare_runtime_update
             return self.downloads.runtime(group, params.get("key"), params.get("directory", ""),
                                           files=params.get("files"), handoff=handoff)
-        if method in {"confirmRuntimeUpdate", "cancelRuntimeUpdate"}:
-            if self.setup or view != "settings":
-                raise ValueError("Only running Settings can confirm a runtime update")
-            result = self.runtime.handle(method, params)
-            if isinstance(result, dict) and result.get("settings"):
-                result = {**result, "settings": _public(result["settings"])}
-            return result
         if method == "cancel":
             self.downloads.cancel()
             return True
@@ -262,7 +255,10 @@ class Desktop:
             raise ValueError("Restart is only available in the running overlay")
         if self.setup:
             return self.runtime.handle(method, params, self.downloads)
-        if method not in {"patch", "source", "commit", "disableGlossary", "restart"}:
+        if method in {"confirmRuntimeUpdate", "cancelRuntimeUpdate"}:
+            if view != "settings":
+                raise ValueError("Only running Settings can confirm a runtime update")
+        elif method not in {"patch", "source", "commit", "disableGlossary", "restart"}:
             raise ValueError("Unknown desktop request")
         result = self.runtime.handle(method, params)
         if isinstance(result, dict) and result.get("settings"):
@@ -339,9 +335,9 @@ class Desktop:
         return code or child.returncode
 
 
-def run_gui(config, saved, managed, preloaded, translation_readiness, publish_startup_trace, *, glossary_error=None):
+def run_gui(config, saved, preloaded, translation_readiness, publish_startup_trace, *, glossary_error=None):
     from livetranslate.desktop.runtime import Runtime
     host = Desktop()
-    runtime = Runtime(config, saved, managed, preloaded, translation_readiness, publish_startup_trace, host.emit)
+    runtime = Runtime(config, saved, preloaded, translation_readiness, publish_startup_trace, host.emit)
     runtime.glossary_error = glossary_error
     return host.run(runtime)

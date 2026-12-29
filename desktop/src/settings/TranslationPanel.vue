@@ -100,7 +100,7 @@ async function browseGlossary() {
         </select>
       </label>
       <label :title="t('context_turns_hint')">{{ t('label_context_turns') }}
-        <NumberInput v-model="local.context_turns" :max="20" />
+        <NumberInput v-model="local.context_turns" :max="meta.maxContextTurns" />
       </label>
       <AssetPath group="translation" :label="t('local_model_path')" />
       <label v-for="[key,min,max] in serverParams" :key="key">

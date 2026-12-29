@@ -10,7 +10,7 @@ import threading
 
 from livetranslate.cuda import _CUDA_DLL_PREFIXES, _cuda_dll_names, external_cuda_dirs, required_major
 from livetranslate.asr.language_detection import detect_source_language, language_content
-from livetranslate.config.defaults import ASR_SAMPLE_RATE, ASR_VAD_FRAME_SAMPLES
+from livetranslate.config.defaults import ASR_SAMPLE_RATE as SAMPLE_RATE, ASR_VAD_FRAME_SAMPLES as FRAME_SAMPLES
 
 log = logging.getLogger("LiveTranslate.ASR.Native")
 REQUIRED_DLLS = ("crispasr.dll", "ggml.dll", "ggml-base.dll", "ggml-cpu.dll")
@@ -34,8 +34,8 @@ def _native_log(level, message, _):
     if severity < logging.WARNING and message.lstrip().startswith(b"whisper_vad_detect_speech_impl:"):
         return
     log.log(severity, "%s", message.decode("utf-8", "replace").rstrip())
-FRAME_SAMPLES = ASR_VAD_FRAME_SAMPLES
-SAMPLE_RATE = ASR_SAMPLE_RATE
+
+
 _SENTENCE_END = re.compile(r"\.+|[。！？!?]")
 _SENTENCE_END_CHARS = ".。！？!?"
 _JA_COMMA = re.compile("、")
@@ -62,7 +62,7 @@ def sentence_end_count(text):
     """Count internal markers plus one virtual end for nonempty ASR text."""
     if not text.strip():
         return 0
-    return len(_SENTENCE_END.findall(text[:_sentence_tail_start(text)])) + 1
+    return len(_SENTENCE_END.findall(text, 0, _sentence_tail_start(text))) + 1
 
 
 def _japanese_comma_skip(text, source_lang):
@@ -76,8 +76,9 @@ def _japanese_comma_skip(text, source_lang):
     # Match the pipeline's Unicode override, even for a manually selected language.
     if (detect_source_language(content) or source_lang) != "ja":
         return None
-    for skip, mark in enumerate(reversed(list(_JA_COMMA.finditer(text)))):
-        suffix_length = len(language_content(text[mark.end():]))
+    suffix_length = 0
+    for skip, clause in enumerate(reversed(text.split("、")[1:])):
+        suffix_length += len(language_content(clause))
         if total - suffix_length < _JA_COMMA_MIN_PREFIX:
             break
         if suffix_length >= _JA_COMMA_MIN_SUFFIX:
@@ -325,25 +326,21 @@ class ASRModel:
             parts = [(self.lib.asr_text(result, i) or b"").decode("utf-8", "replace").strip()
                      for i in range(self.lib.asr_count(result))]
             text = " ".join(part for part in parts if part)
-            if find_sentence_cut:
-                cut = None
-                if sentence_end_count(text) >= 2:
-                    cut = self._sentence_cut(result, parts, len(audio))
-                if cut is None:
-                    skip = _japanese_comma_skip(text, self.language)
-                    if skip is not None:
-                        cut = self._punctuation_cut(result, parts, len(audio), _JA_COMMA, skip)
-                return text, cut
-            return text
+            if not find_sentence_cut:
+                return text
+            # Ignore all terminal marks, including runs spanning multiple segments.
+            tail = _sentence_tail_start(text)
+            cut = None
+            if _SENTENCE_END.search(text, 0, tail):
+                terminal = len(_SENTENCE_END.findall(text, tail))
+                cut = self._punctuation_cut(result, parts, len(audio), _SENTENCE_END, terminal)
+            if cut is None:
+                skip = _japanese_comma_skip(text, self.language)
+                if skip is not None:
+                    cut = self._punctuation_cut(result, parts, len(audio), _JA_COMMA, skip)
+            return text, cut
         finally:
             self.lib.asr_result_free(result)
-
-    def _sentence_cut(self, result, parts, sample_count):
-        # Treat the end of this hypothesis as a virtual sentence mark. Ignore
-        # all real terminal marks (including a run spanning multiple segments).
-        text = " ".join(part for part in parts if part)
-        terminal = len(_SENTENCE_END.findall(text[_sentence_tail_start(text):]))
-        return self._punctuation_cut(result, parts, sample_count, _SENTENCE_END, terminal)
 
     def _punctuation_cut(self, result, parts, sample_count, pattern, skip):
         # Match backwards against native words, skipping marks after the selected

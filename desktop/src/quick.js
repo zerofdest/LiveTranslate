@@ -1,6 +1,6 @@
 import { emitTo } from '@tauri-apps/api/event'
 import { computed, ref, watch } from 'vue'
-import { assetTarget } from './settings/fields.js'
+import { assetTarget, probeSettings, targetLanguages } from './settings/fields.js'
 import { win, settings as s, native, rpc, t, uiParts, validationMessage, patch, ask, show, download, apply, notify } from './bridge.js'
 
 const local = 'llama_cpp_local'
@@ -12,16 +12,10 @@ export function useQuick(meta) {
   const busy=ref(false)
   const model = computed(()=> s.value.translation_backend === local
     ? s.value[local].model : 'api-'+s.value.active_model)
-  const targetList = computed(()=>{
-    const current = s.value.translation_backend === local
-      ? s.value[local] : s.value.models[s.value.active_model]
-    const plamo = current?.prompt_profile === 'plamo3' || current?.model?.toLowerCase().includes('plamo')
-    return plamo ? meta.plamoTargets : meta.targets
-  })
   const lists = computed(()=>({
     ui:meta.uiLanguages,
     source:meta.sources.map(([key,name])=>[key,name || t('asr_lang_auto')]),
-    target:targetList.value,
+    target:targetLanguages(s.value, meta),
     asr:meta.asrModels.map(m=>[m,m]),
     translation:[...meta.translationModels.map(m=>[m,m]),
       ...s.value.models.map((m,i)=>['api-'+i,'API · '+(m.name||m.model)])]
@@ -68,7 +62,7 @@ export function useQuick(meta) {
     if (index !== null && s.value.translation_backend === api) return patch({active_model:index})
     const name = index === null ? value : s.value.models[index].name
     if (editorOpen.value && !await confirmSwitch(name)) return
-    const next = JSON.parse(JSON.stringify(s.value))
+    const next = probeSettings(s.value)
     let changes
     if (key === 'asr') {
       next.crispasr_local.asr_model = value

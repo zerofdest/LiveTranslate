@@ -10,8 +10,8 @@ def extra_target_languages(lines):
     return {
         line["lang"]
         for line in lines
-        if line.get("enabled", SUBTITLE_LINE_DEFAULTS["enabled"])
+        if isinstance(line, dict) and line.get("enabled", SUBTITLE_LINE_DEFAULTS["enabled"])
         and line.get("type") == EXTRA_TRANSLATION
-        and line.get("lang")
+        and isinstance(line.get("lang"), str) and line["lang"]
     }
 
