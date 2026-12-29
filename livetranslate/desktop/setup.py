@@ -2,7 +2,7 @@
 from contextlib import suppress
 from copy import deepcopy
 
-from livetranslate.assets import CRISPASR_FEATURE_VERSION, CRISPASR_VERSION, LLAMA_CUDA
+from livetranslate.assets import LLAMA_CUDA
 from livetranslate.cuda import resolve_cuda
 from livetranslate.config.defaults import STARTUP_CONFIG
 from livetranslate.config.first_run import build_plan, detect_hardware
@@ -32,7 +32,6 @@ class Setup:
             self.hardware = hw = detect_hardware()
             return {"cuda": ".".join(map(str, hw.cuda)) if hw.cuda else None, "memory": hw.vram_mib,
                     "name": hw.name, "cudaWarning": hw.needs_cuda_warning,
-                    "featureWarning": CRISPASR_VERSION < CRISPASR_FEATURE_VERSION,
                     "unsupported": hw.cuda is not None and hw.cuda < (12, 4)}
         if method not in {"install", "commit"}:
             raise ValueError("Complete initial setup first")

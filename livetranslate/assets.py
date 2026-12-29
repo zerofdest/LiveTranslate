@@ -24,12 +24,6 @@ HAAS_ASR_MODEL = "haas-ja-v1.5"
 VAD_DEFAULT = "silero+euphon"
 
 # Update tags together with the corresponding package sizes and SHA-256 values.
-LLAMA_TAG = f"b{LLAMA_BUILD}"
-LLAMA_BASE = "https://github.com/ggml-org/llama.cpp/releases"
-LLAMA_RELEASE_URL = f"{LLAMA_BASE}/tag/{LLAMA_TAG}"
-LLAMA_EXECUTABLE = "llama.exe"
-
-
 @dataclass(frozen=True)
 class Asset:
     filename: str
@@ -48,6 +42,79 @@ def model_asset(filename, repo, size, *, revision, sha256):
     url = f"https://huggingface.co/{repo}/resolve/{revision}/{filename}?download=true"
     return Asset(filename, url, size, sha256)
 
+# CrispASR
+CRISPASR_EXECUTABLE = "crispasr.exe"
+CRISPASR_TAG = "v" + ".".join(map(str, CRISPASR_VERSION))
+CRISPASR_BASE = "https://github.com/CrispStrobe/CrispASR/releases"
+CRISPASR_RELEASE_URL = f"{CRISPASR_BASE}/tag/{CRISPASR_TAG}"
+CRISPASR_DOWNLOAD_URL = f"{CRISPASR_BASE}/download/{CRISPASR_TAG}"
+CRISPASR_PACKAGES = tuple(
+    Asset(filename, f"{CRISPASR_DOWNLOAD_URL}/{filename}", size, sha256,
+          runtime_executable="crispasr.dll" if filename.endswith(".tar.gz") else CRISPASR_EXECUTABLE)
+    for filename, size, sha256 in (
+        ("crispasr-windows-x86_64-cuda13.zip", "587 MB", "3de98a08ba70cc2f4ff89faba7c421eda56b12bd042307db2f2483b4cd316009"),
+        ("libcrispasr-windows-x86_64-cuda.tar.gz", "1.04 GB", "efffe428d98c290e8883c8ab164d810645530b1c8c43f6f84d4d4eb1484cfb14"),
+        ("libcrispasr-windows-x86_64-cuda126.tar.gz", "1.06 GB", "77a5ae548add7baddf44393896db06fe363904e77a01ad7e36a96b5ab8de038c"),
+        ("crispasr-windows-x86_64-cuda13-non-cuda.zip", "205 MB", "27aa124af1b98b88d26c113f613f3408b928c3d7b34d874a304303375c5532e1"),
+        ("libcrispasr-windows-x86_64-cuda-non-cuda.tar.gz", "510 MB", "c581b0b02af462df06c28ef5c88456b9c17498c8847973d253b580f919a2357f"),
+        ("libcrispasr-windows-x86_64-cuda126-non-cuda.tar.gz", "668 MB", "bf5fba4ea3108ba9cff286b1cf296cfda0c1f49e83d155d710047ca45d787d1f"),
+        ("libcrispasr-windows-x86_64-vulkan.tar.gz", "89 MB", "da9dfa682e1163e706c651044d3c4651f2d1c4295ceba93062f71529f4dd20c1"),
+        ("libcrispasr-windows-x86_64.tar.gz", "62.5 MB", "e68fa09c3864bc9a005b39748c43139d2866a27ff29eb66b2af56b9d5c38e1ff"),
+        ("libcrispasr-windows-x86_64-cpu-legacy.tar.gz", "62.3 MB", "2fcdbd49c81b7b7336c8665ec547e25c56f03130f89683db10bdc28ce2b8ec6f"),
+    )
+)
+
+CRISPASR_CUDA = tuple(
+    Asset(name, f"{CRISPASR_DOWNLOAD_URL}/{name}", size, digest,
+          "cudart64_12.dll" if name.endswith(".zip") else None)
+    for name, size, digest in (
+        ("cublas64_13.dll", "48 MB", "5d083083cdd613577496791dd96d00fe3a78c955684b53ca46a8ffa3e0b1e170"),
+        ("cublasLt64_13.dll", "456 MB", "e1c26671801ecd435baf97c6e9cfe28196cf55005c2039356b48030b09ce5dd5"),
+        ("cudart64_13.dll", "460 KB", "58c509047f9dd1879cf82c6d5375a95c02c7bd295ae6c8362c745c936e2afc31"),
+        ("cuda-runtime.zip", "553 MB", "0149a1f76c585d73c702bd401b7b91824240c85eb75c5f6587bbda67149fa7d6"),
+        ("cuda126-runtime.zip", "419 MB", "d2911f5741af1858aa274334a8ac6714e3b72cbcc117ce80007c3579170e656d"),
+    )
+)
+
+ASR_MODELS = {
+    ASR_DEFAULT: model_asset(
+        "cohere-transcribe-2-q8_0.gguf", "cstr/cohere-transcribe-2.0-GGUF", "2.31 GB",
+        revision="22225efed010d41d55c7b6e188111088fab07be4",
+        sha256="4f9e7fa9b5af1f4f993d6984f2218ffa38502a8578dc821f99aecefbea561820",
+    ),
+    NANO_ASR_MODEL: model_asset(
+        "cohere-transcribe-2-nano-q8_0.gguf", "cstr/cohere-transcribe-2.0-nano-GGUF", "504 MB",
+        revision="e6ea048e799a67d0d41085ccb48d72f34a6aaecb",
+        sha256="190d17c4cc5eb57cea55d4b8dae41ec1c033c6f7e8a7bd1efcd526d0cc4e9037",
+    ),
+    HAAS_ASR_MODEL: model_asset(
+        "haas-ja-v1.5-q8_0.gguf", "cstr/Haas-ja-v1.5-GGUF", "656 MB",
+        revision="1b39a6ee9d942bb83f61fb3ef2b1a60cc0068005",
+        sha256="f28ef2fb29850a0b9994e7dbfecf180b45a44227f48b065db04d9a5669bb1c55",
+    ),
+}
+# The VAD is one fixed ensemble with two independently downloaded files.
+# Tuple order matches the native "silero-path+euphon-path" model specification.
+VAD_MODELS = {
+    VAD_DEFAULT: (
+        model_asset(
+            "ggml-silero-v6.3.0.bin", "cstr/silero-vad-GGUF", "885 KB",
+            revision="baa429e63d02402131ff3ed4369e9b40d4981627",
+            sha256="93ecafbf3a42360a17ae2149ed24745587ce599d981c386ea48ab6fabcffdbd1",
+        ),
+        model_asset(
+            "euphon-vad-r-q8_0.gguf", "tetiai/euphon-vad-r-GGUF", "7.17 MB",
+            revision="b5aae6f9348292cd5b737601e8eedbc9fb87d5cc",
+            sha256="0564bab3fa4b7891fdbd4b91617d9aa85b924e0a0b1cd851e5077b1a20208a59",
+        ),
+    ),
+}
+
+## llama.cpp
+LLAMA_EXECUTABLE = "llama.exe"
+LLAMA_TAG = f"b{LLAMA_BUILD}"
+LLAMA_BASE = "https://github.com/ggml-org/llama.cpp/releases"
+LLAMA_RELEASE_URL = f"{LLAMA_BASE}/tag/{LLAMA_TAG}"
 
 LLAMA_PACKAGES = tuple(
     Asset(
@@ -72,6 +139,15 @@ LLAMA_PACKAGES = tuple(
     )
 )
 
+LLAMA_CUDA = tuple(
+    Asset(name, f"{LLAMA_BASE}/download/{LLAMA_TAG}/{name}", size, digest,
+          "cudart64_13.dll" if "13.5" in name else "cudart64_12.dll")
+    for name, size, digest in (
+        ("cudart-llama-bin-win-cuda-13.5-x64.zip", "407 MB", "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba"),
+        ("cudart-llama-bin-win-cuda-12.4-x64.zip", "373 MB", "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6"),
+        ("cudart-llama-bin-win-cuda-13.5-arm64.zip", "266 MB", "f89e7b2457f627d052dd99f42205ddfd01964454809754cdc649cffc74320dca"),
+    )
+)
 
 PLAMO_MODEL = "plamo-3-translate-2b-Q4_K_M.gguf"
 PLAMO_08B_MODEL = "plamo-3-translate-0.8b-Q4_K_M.gguf"
@@ -117,84 +193,6 @@ MODEL_ASSETS = {
             sha256="e08a5098918c6615e1a84fbe714637237bfdc832e17761bdde4bb65878eb17c9",
         ),
     )
-}
-
-CRISPASR_EXECUTABLE = "crispasr.exe"
-# Required by the desktop Haas v1.5 and dual-VAD integration (see README).
-CRISPASR_FEATURE_VERSION = (0, 8, 62)
-CRISPASR_TAG = "v" + ".".join(map(str, CRISPASR_VERSION))
-CRISPASR_BASE = "https://github.com/CrispStrobe/CrispASR/releases"
-CRISPASR_RELEASE_URL = f"{CRISPASR_BASE}/tag/{CRISPASR_TAG}"
-CRISPASR_DOWNLOAD_URL = f"{CRISPASR_BASE}/download/{CRISPASR_TAG}"
-CRISPASR_PACKAGES = tuple(
-    Asset(filename, f"{CRISPASR_DOWNLOAD_URL}/{filename}", size, sha256,
-          runtime_executable="crispasr.dll" if filename.endswith(".tar.gz") else CRISPASR_EXECUTABLE)
-    for filename, size, sha256 in (
-        ("crispasr-windows-x86_64-cuda13.zip", "587 MB", "3de98a08ba70cc2f4ff89faba7c421eda56b12bd042307db2f2483b4cd316009"),
-        ("libcrispasr-windows-x86_64-cuda.tar.gz", "1.04 GB", "efffe428d98c290e8883c8ab164d810645530b1c8c43f6f84d4d4eb1484cfb14"),
-        ("libcrispasr-windows-x86_64-cuda126.tar.gz", "1.06 GB", "77a5ae548add7baddf44393896db06fe363904e77a01ad7e36a96b5ab8de038c"),
-        ("crispasr-windows-x86_64-cuda13-non-cuda.zip", "205 MB", "27aa124af1b98b88d26c113f613f3408b928c3d7b34d874a304303375c5532e1"),
-        ("libcrispasr-windows-x86_64-cuda-non-cuda.tar.gz", "510 MB", "c581b0b02af462df06c28ef5c88456b9c17498c8847973d253b580f919a2357f"),
-        ("libcrispasr-windows-x86_64-cuda126-non-cuda.tar.gz", "668 MB", "bf5fba4ea3108ba9cff286b1cf296cfda0c1f49e83d155d710047ca45d787d1f"),
-        ("libcrispasr-windows-x86_64-vulkan.tar.gz", "89 MB", "da9dfa682e1163e706c651044d3c4651f2d1c4295ceba93062f71529f4dd20c1"),
-        ("libcrispasr-windows-x86_64.tar.gz", "62.5 MB", "e68fa09c3864bc9a005b39748c43139d2866a27ff29eb66b2af56b9d5c38e1ff"),
-        ("libcrispasr-windows-x86_64-cpu-legacy.tar.gz", "62.3 MB", "2fcdbd49c81b7b7336c8665ec547e25c56f03130f89683db10bdc28ce2b8ec6f"),
-    )
-)
-
-CRISPASR_CUDA = tuple(
-    Asset(name, f"{CRISPASR_DOWNLOAD_URL}/{name}", size, digest,
-          "cudart64_12.dll" if name.endswith(".zip") else None)
-    for name, size, digest in (
-        ("cublas64_13.dll", "48 MB", "5d083083cdd613577496791dd96d00fe3a78c955684b53ca46a8ffa3e0b1e170"),
-        ("cublasLt64_13.dll", "456 MB", "e1c26671801ecd435baf97c6e9cfe28196cf55005c2039356b48030b09ce5dd5"),
-        ("cudart64_13.dll", "460 KB", "58c509047f9dd1879cf82c6d5375a95c02c7bd295ae6c8362c745c936e2afc31"),
-        ("cuda-runtime.zip", "553 MB", "0149a1f76c585d73c702bd401b7b91824240c85eb75c5f6587bbda67149fa7d6"),
-        ("cuda126-runtime.zip", "419 MB", "d2911f5741af1858aa274334a8ac6714e3b72cbcc117ce80007c3579170e656d"),
-    )
-)
-LLAMA_CUDA = tuple(
-    Asset(name, f"{LLAMA_BASE}/download/{LLAMA_TAG}/{name}", size, digest,
-          "cudart64_13.dll" if "13.5" in name else "cudart64_12.dll")
-    for name, size, digest in (
-        ("cudart-llama-bin-win-cuda-13.5-x64.zip", "407 MB", "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba"),
-        ("cudart-llama-bin-win-cuda-12.4-x64.zip", "373 MB", "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6"),
-        ("cudart-llama-bin-win-cuda-13.5-arm64.zip", "266 MB", "f89e7b2457f627d052dd99f42205ddfd01964454809754cdc649cffc74320dca"),
-    )
-)
-
-ASR_MODELS = {
-    ASR_DEFAULT: model_asset(
-        "cohere-transcribe-2-q8_0.gguf", "cstr/cohere-transcribe-2.0-GGUF", "2.31 GB",
-        revision="22225efed010d41d55c7b6e188111088fab07be4",
-        sha256="4f9e7fa9b5af1f4f993d6984f2218ffa38502a8578dc821f99aecefbea561820",
-    ),
-    NANO_ASR_MODEL: model_asset(
-        "cohere-transcribe-2-nano-q8_0.gguf", "cstr/cohere-transcribe-2.0-nano-GGUF", "504 MB",
-        revision="e6ea048e799a67d0d41085ccb48d72f34a6aaecb",
-        sha256="190d17c4cc5eb57cea55d4b8dae41ec1c033c6f7e8a7bd1efcd526d0cc4e9037",
-    ),
-    HAAS_ASR_MODEL: model_asset(
-        "haas-ja-v1.5-q8_0.gguf", "cstr/Haas-ja-v1.5-GGUF", "656 MB",
-        revision="1b39a6ee9d942bb83f61fb3ef2b1a60cc0068005",
-        sha256="f28ef2fb29850a0b9994e7dbfecf180b45a44227f48b065db04d9a5669bb1c55",
-    ),
-}
-# The VAD is one fixed ensemble with two independently downloaded files.
-# Tuple order matches the native "silero-path+euphon-path" model specification.
-VAD_MODELS = {
-    VAD_DEFAULT: (
-        model_asset(
-            "ggml-silero-v6.3.0.bin", "cstr/silero-vad-GGUF", "885 KB",
-            revision="baa429e63d02402131ff3ed4369e9b40d4981627",
-            sha256="93ecafbf3a42360a17ae2149ed24745587ce599d981c386ea48ab6fabcffdbd1",
-        ),
-        model_asset(
-            "euphon-vad-r-q8_0.gguf", "tetiai/euphon-vad-r-GGUF", "7.17 MB",
-            revision="b5aae6f9348292cd5b737601e8eedbc9fb87d5cc",
-            sha256="0564bab3fa4b7891fdbd4b91617d9aa85b924e0a0b1cd851e5077b1a20208a59",
-        ),
-    ),
 }
 
 CRISP_BY_VARIANT = {a.filename.removeprefix("lib").removeprefix("crispasr-windows-x86_64-"): a for a in CRISPASR_PACKAGES}

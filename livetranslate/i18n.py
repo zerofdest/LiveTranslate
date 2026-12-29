@@ -5,7 +5,7 @@ from livetranslate.config.languages import (
     source_language_selection, source_languages_for_model,
     target_language_selection, target_languages_for_model,
 )
-from livetranslate.assets import CRISPASR_TAG, CRISPASR_FEATURE_VERSION, LLAMA_TAG
+from livetranslate.assets import CRISPASR_TAG, LLAMA_TAG
 import locale
 import yaml
 
@@ -58,7 +58,6 @@ def set_lang(lang: str):
     tags = {
         "{llama_tag}": LLAMA_TAG,
         "{crisp_tag}": CRISPASR_TAG,
-        "{feature_tag}": "v" + ".".join(map(str, CRISPASR_FEATURE_VERSION)),
     }
     for key, value in _strings.items():
         if isinstance(value, str):

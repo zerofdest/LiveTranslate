@@ -174,7 +174,6 @@ setup_detect_gpu: "Detecting graphics adapters, dedicated VRAM and CUDA/Vulkan c
 setup_detect_failed: "Quick setup is unavailable for this hardware. Opening Custom settings.\n{error}"
 setup_cuda_unsupported: "Detected CUDA {version}. Quick setup requires CUDA 12.4 or newer. Update your NVIDIA graphics driver and restart LiveTranslate. The application will now exit."
 setup_cuda_warning: "Quick Setup downloads llama.cpp cu135 (CUDA 13.5). It should work in most cases. If you run into problems, update your NVIDIA driver first."
-setup_feature_warning: "Quick Setup downloads CrispASR {crisp_tag}. Haas-ja 1.5 and dual VAD require {feature_tag} or later. If you have a compatible build, go back and choose Custom."
 setup_asr_mode: "Choose a speech recognition model before downloading"
 setup_japanese: "Japanese only · Haas-ja"
 setup_multilingual: "Multilingual · Cohere (Nano below 8 GiB of VRAM)"

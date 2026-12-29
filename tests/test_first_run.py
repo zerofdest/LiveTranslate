@@ -221,3 +221,14 @@ def test_committed_setup_defaults(tmp_path, monkeypatch, mode, model, language):
     assert saved["asr_language"] == language
     if mode == "multilingual":
         assert saved["asr_language_models"]["other"] == model
+
+
+def test_setup_detect_returns_hardware_only(monkeypatch):
+    from livetranslate.desktop import setup
+
+    hardware = Hardware((13, 4), 8192, "NVIDIA")
+    monkeypatch.setattr(setup, "detect_hardware", lambda: hardware)
+    assert setup.Setup().handle("detect", {}, Mock()) == {
+        "cuda": "13.4", "memory": 8192, "name": "NVIDIA",
+        "cudaWarning": True, "unsupported": False,
+    }

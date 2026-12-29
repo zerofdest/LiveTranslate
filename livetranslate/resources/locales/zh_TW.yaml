@@ -174,7 +174,6 @@ setup_detect_gpu: "正在偵測顯示卡、獨立顯示記憶體及 CUDA/Vulkan 
 setup_detect_failed: "目前硬體不適用快速設定，將進入自訂設定。\n{error}"
 setup_cuda_unsupported: "偵測到 CUDA {version}。快速設定需要 CUDA 12.4 或更高版本。請更新顯示卡驅動程式後重新啟動 LiveTranslate。程式將結束。"
 setup_cuda_warning: "快速設定會自動下載 llama.cpp cu135（CUDA 13.5）。絕大多數情況下應能正常運作，若遇到問題，請先更新 NVIDIA 顯示卡驅動程式。"
-setup_feature_warning: "目前自動下載 CrispASR {crisp_tag}。Haas-ja 1.5 與雙 VAD 需要 {feature_tag} 以上，已有相容版本請返回並選擇「自訂」。"
 setup_asr_mode: "下載前請選擇語音辨識模式"
 setup_japanese: "日語特化 · Haas-ja"
 setup_multilingual: "多語言通用 · Cohere（顯示記憶體低於 8 GiB 時使用 Nano）"

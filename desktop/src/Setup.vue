@@ -42,7 +42,6 @@ async function install() {
     <template v-else>
       <p><UiText :message="uiParts(gpu.cuda?'setup_download_start':'setup_vulkan_download_start',{...gpu,version:gpu.cuda})"/></p>
       <p v-if="gpu.cudaWarning"><UiText :message="uiParts('setup_cuda_warning',{version:gpu.cuda})"/></p>
-      <p v-if="gpu.featureWarning" class="warning">{{ t('setup_feature_warning') }}</p>
       <fieldset>
         <legend>{{ t('setup_asr_mode') }}</legend>
         <label v-for="item in ['japanese','multilingual']" :key="item">
@@ -57,7 +56,6 @@ async function install() {
 </template>
 <style scoped>
 .start { height:100%; display:grid; place-items:center; background:radial-gradient(ellipse at top right,#12363260,transparent 58%),var(--bg); padding:35px; overflow:auto }
-.warning { color:var(--warning, #e7b469) }
 fieldset { border:0; padding:0; display:grid; gap:10px }
 legend { margin-bottom:12px; font-weight:600 }
 label { display:flex; align-items:center; gap:10px; cursor:pointer }

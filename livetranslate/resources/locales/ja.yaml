@@ -162,7 +162,6 @@ setup_detect_gpu: "GPU、専用 VRAM と CUDA/Vulkan の互換性を検出して
 setup_detect_failed: "このハードウェアではクイック設定を使用できません。カスタム設定を開きます。\n{error}"
 setup_cuda_unsupported: "CUDA {version} が検出されました。クイック設定には CUDA 12.4 以降が必要です。GPU ドライバーを更新してから LiveTranslate を再起動してください。アプリを終了します。"
 setup_cuda_warning: "llama.cpp cu135（CUDA 13.5）を自動でダウンロードします。ほとんどの場合はそのまま動作しますが、問題が発生した場合はまず NVIDIA ドライバーを更新してください。"
-setup_feature_warning: "自動取得する CrispASR は {crisp_tag} です。Haas-ja 1.5 とデュアル VAD には {feature_tag} 以降が必要です。対応版をお持ちの場合は、戻ってカスタム設定を選んでください。"
 setup_asr_mode: "ダウンロード前に音声認識モードを選択してください"
 setup_japanese: "日本語特化 · Haas-ja"
 setup_multilingual: "多言語対応 · Cohere（VRAM が 8 GiB 未満の場合は Nano）"
