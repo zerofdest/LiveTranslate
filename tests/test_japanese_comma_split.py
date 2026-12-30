@@ -1,4 +1,4 @@
-"""Sentence and Japanese comma boundaries through the native ABI and periodic ASR worker."""
+"""Sentence, Japanese comma and question-word boundaries through the native ABI and periodic ASR worker."""
 from contextlib import closing
 import unittest
 from unittest.mock import Mock
@@ -69,6 +69,88 @@ def check_cut(segments, expected, language="ja"):
 ])
 def test_periodic_virtual_sentence_end_selects_latest_internal_timestamp(segments, expected):
     check_cut(segments, expected)
+
+
+@pytest.mark.parametrize("word", [
+    "Why", "What", "Who", "Whom", "Whose", "Which", "When", "Where", "How", "Whether", "If",
+])
+def test_question_word_fallback_all_words_without_length_or_language_requirement(word):
+    for lang in ("auto", "en", "ja", "zh"):
+        check_cut([(f"A {word}", ("A", word))], ("A", 0, 0), lang)
+
+
+@pytest.mark.parametrize("segments,expected", [
+    ([("Why are you here", ("Why", "are", "you", "here"))], None),
+    ([("  What happened", ("What", "happened"))], None),
+    ([("I know why what who whom whose which when where how whether if",
+       ("I", "know", "why", "what", "who", "whom", "whose", "which", "when", "where", "how", "whether", "if"))], None),
+    ([("A WHY WHAT HOW IF", ("A", "WHY", "WHAT", "HOW", "IF"))], None),
+    ([("A Whatever Whoever IfOnly Somewhere MyWhy", ("A", "Whatever", "Whoever", "IfOnly", "Somewhere", "MyWhy"))], None),
+    ([("A If2 _How What_", ("A", "If2", "_How", "What_"))], None),
+    ([("Why not How about this", ("Why", "not", "How", "about", "this"))], ("Why not", 0, 1)),
+    ([("A What happened When was it How", ("A", "What", "happened", "When", "was", "it", "How"))],
+     ("A What happened When was it", 0, 5)),
+    ([("A What happened how", ("A", "What", "happened", "how"))], ("A", 0, 0)),
+    ([("A,	  How", (" A,", "How"))], ("A,", 0, 0)),
+    ([("はいWhat", ("はい", "What"))], ("はい", 0, 0)),
+    ([("好　Who", ("好", " Who"))], ("好", 0, 0)),
+    ([("First", ("First",)), ("", ()), ("What happened", ("What", "happened"))], ("First", 0, 0)),
+    ([("First", ("First",)), ("A How", ("A", "How"))], ("First A", 1, 0)),
+    ([("A  B Who", (" A", " B ", "Who"))], ("A  B", 0, 1)),
+    ([("A Who", ("A Who",))], None),  # No independent word-end timestamp.
+    ([("A Who", ("B", "Who"))], None),  # Transcript/word mismatch.
+    ([("A Who", ("Who",))], None),
+    ([("A、Who", ("A、", "Who"))], None),  # Even an ineligible Japanese comma blocks this fallback.
+    ([("A Who、", ("A", "Who、"))], None),
+    ([("A, Who", ("A,", "Who"))], ("A,", 0, 0)),  # Only U+3001 blocks the fallback.
+    ([("A，Who", ("A，", "Who"))], ("A，", 0, 0)),
+    ([("First. A Who", ("First.", "A", "Who"))], ("First.", 0, 0)),
+    ([("First. A Who", ("First. A", "Who"))], ("First. A", 0, 0)),  # Sentence marker has no safe t1.
+    ([("A Who B How", ("A", "Who", "B How"))], None),  # Do not retry an earlier keyword.
+])
+def test_question_word_fallback_boundaries(segments, expected):
+    check_cut(segments, expected, "auto")
+
+
+@pytest.mark.parametrize("invalid", (0, -1, 200, 201))
+def test_question_word_fallback_rejects_invalid_timestamp(invalid):
+    model, lib = native_model([("A Who", ("A", "Who"))])
+    with closing(model):
+        lib.asr_word_t1.side_effect = None
+        lib.asr_word_t1.return_value = invalid
+        assert model.transcribe(AUDIO, find_sentence_cut=True) == ("A Who", None)
+
+
+def test_question_word_fallback_after_unusable_sentence_timestamp():
+    model, lib = native_model([("First. A Who", ("First.", "A", "Who"))])
+    with closing(model):
+        lib.asr_word_t1.side_effect = lambda _, s, w: 0 if w == 0 else 55
+        assert model.transcribe(AUDIO, find_sentence_cut=True) == ("First. A Who", ("First. A", 55 * 160))
+
+
+def test_question_word_fallback_never_applies_to_final_transcription():
+    model, lib = native_model([("A Who", ("A", "Who"))])
+    with closing(model):
+        assert model.transcribe(AUDIO) == "A Who"
+        lib.asr_n_words.assert_not_called()
+        lib.asr_word_t1.assert_not_called()
+
+
+def test_question_word_fallback_uses_existing_periodic_history_and_audio_cut():
+    model, _ = native_model([("A Who", ("A", "Who"))], "auto")
+    with closing(model):
+        engine = Mock()
+        session = _CaptureSession(engine, 7)
+        speech = _SpeechRound([np.ones(FRAME_SAMPLES, dtype=np.float32)
+                               for _ in range(150)], origin=0)
+        session._run_periodic_asr(model, _PeriodicRequest(speech, 100 * FRAME_SAMPLES, "periodic"), "auto")
+        assert speech.next_start == SAMPLE_RATE // 2
+        result = engine.on_result.call_args.args
+        assert result[1] == "A Who"
+        assert result[5:] == ("A", True)
+        session._run_periodic_asr(model, _PeriodicRequest(speech, 150 * FRAME_SAMPLES, "silence"), "auto")
+        assert speech.previous_start == 0
+        assert engine.on_result.call_args.args[5:] == ("A Who", False)
 
 
 class JapaneseCommaSplitTests(unittest.TestCase):

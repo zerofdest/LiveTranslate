@@ -53,7 +53,7 @@ def test_model_and_language_fallback_commit_in_one_write(service):
     installed.assert_called_once()
 
 
-def test_haas_source_language_is_normalized_in_committed_settings(service):
+def test_source_language_is_preserved_in_committed_settings(service):
     from livetranslate.config.normalize import startup_values
 
     svc, path, writes = service
@@ -65,19 +65,31 @@ def test_haas_source_language_is_normalized_in_committed_settings(service):
     assert effective["model_path"] == "custom-models"
     assert effective["vad_model"] == VAD_DEFAULT
     restored = SettingsService(deepcopy(STARTUP_CONFIG), saved, path=path)
-    assert restored.snapshot()["asr_language"] == "ja"
+    assert restored.snapshot()["asr_language"] == "en"
 
     assert svc.commit_changes({CRISPASR_SETTINGS: {"asr_model": HAAS_ASR_MODEL}}).restart_required
-    assert svc.snapshot()["asr_language"] == json.loads(path.read_text())["asr_language"] == "ja"
+    assert svc.snapshot()["asr_language"] == json.loads(path.read_text())["asr_language"] == "auto"
     writes.assert_called_once()
     assert svc.commit_changes({"asr_language": "zh"})
-    assert svc.snapshot()["asr_language"] == "ja"
-    writes.assert_called_once()
+    assert svc.snapshot()["asr_language"] == json.loads(path.read_text())["asr_language"] == "zh"
+    assert writes.call_count == 2
     assert svc.commit_changes({CRISPASR_SETTINGS: {"asr_model": "cohere-transcribe-2"},
                                "asr_language": "en"})
     assert svc.snapshot()["asr_language"] == "en"
     assert svc.commit_changes({CRISPASR_SETTINGS: {"vad_model": "unknown"}})
     assert svc.snapshot()[CRISPASR_SETTINGS]["vad_model"] == VAD_DEFAULT
+
+
+@pytest.mark.parametrize("model", [ASR_DEFAULT, HAAS_ASR_MODEL])
+@pytest.mark.parametrize("language", ["auto", "ja", "en", "zh", "custom"])
+def test_gateway_preserves_source_language(model, language):
+    from livetranslate.config.snapshot import GatewaySettings
+    from livetranslate.config.defaults import PLAMO_PROFILE
+
+    saved = {CRISPASR_SETTINGS: {"asr_model": model}, "asr_language": language}
+    assert GatewaySettings.from_settings(saved, PLAMO_PROFILE).source_lang == language
+    del saved["asr_language"]
+    assert GatewaySettings.from_settings(saved, PLAMO_PROFILE).source_lang == "auto"
 
 
 def test_startup_uses_current_model_catalog_without_name_or_interval_migration(tmp_path):

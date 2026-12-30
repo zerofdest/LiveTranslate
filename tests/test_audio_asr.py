@@ -646,7 +646,10 @@ def test_native_streaming_vad_keeps_context_and_frees_it():
 @pytest.mark.parametrize("model,expected_backend,configured,language", [
     ("cohere-transcribe-2", "cohere_v2", "auto", "auto"),
     ("cohere-transcribe-2-nano", "cohere_v2", "en", "en"),
-    ("haas-ja-v1.5", "haas", "en", "ja"),
+    ("haas-ja-v1.5", "haas", "en", "en"),
+    ("haas-ja-v1.5", "haas", "auto", "auto"),
+    ("haas-ja-v1.5", "haas", "ja", "ja"),
+    ("cohere-transcribe-2", "cohere_v2", "custom", "custom"),
 ])
 def test_native_asr_selects_backend_and_language_and_releases_results(model, expected_backend, configured, language):
     cfg = ASRSettings.from_settings({"asr_model": model}, configured)

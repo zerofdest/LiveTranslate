@@ -62,7 +62,7 @@ if errorlevel 1 goto :failed
 
 git remote get-url upstream >nul 2>&1
 if not errorlevel 1 (
-    git pull --no-rebase upstream main && git submodule sync --recursive && git submodule update --init --recursive && git push origin main
+    git pull --no-rebase upstream main && git submodule sync --recursive && git submodule update --init --recursive
 ) else (
     git submodule sync --recursive && git submodule update --init --recursive
 )

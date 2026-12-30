@@ -41,6 +41,9 @@ _SENTENCE_END_CHARS = ".。！？!?"
 _JA_COMMA = re.compile("、")
 _JA_COMMA_MIN_PREFIX = 18
 _JA_COMMA_MIN_SUFFIX = 5
+_QUESTION_WORD = re.compile(
+    r"\b(?:Why|What|Who|Whom|Whose|Which|When|Where|How|Whether|If)\b", re.ASCII
+)
 
 
 def _sentence_tail_start(text):
@@ -335,12 +338,51 @@ class ASRModel:
                 terminal = len(_SENTENCE_END.findall(text, tail))
                 cut = self._punctuation_cut(result, parts, len(audio), _SENTENCE_END, terminal)
             if cut is None:
-                skip = _japanese_comma_skip(text, self.language)
-                if skip is not None:
-                    cut = self._punctuation_cut(result, parts, len(audio), _JA_COMMA, skip)
+                if "、" in text:
+                    skip = _japanese_comma_skip(text, self.language)
+                    if skip is not None:
+                        cut = self._punctuation_cut(result, parts, len(audio), _JA_COMMA, skip)
+                else:
+                    cut = self._question_word_cut(result, parts, text, len(audio))
             return text, cut
         finally:
             self.lib.asr_result_free(result)
+
+    def _question_word_cut(self, result, parts, text, sample_count):
+        # Use the last case-sensitive English word, including in mixed-language
+        # text. Never cut at the beginning or inside a native word.
+        matches = list(_QUESTION_WORD.finditer(text))
+        if not matches:
+            return None
+        prefix = text[:matches[-1].start()].rstrip()
+        if not prefix:
+            return None
+
+        remaining = len(prefix)
+        for segment, part in enumerate(parts):
+            if not part:
+                continue
+            if remaining > len(part):
+                remaining -= len(part) + 1  # Space inserted between segments.
+                continue
+
+            # Match the selected segment's exact prefix against native words,
+            # ignoring whitespace only. A complete word must end at the cut.
+            target = "".join(part[:remaining].split())
+            matched = 0
+            for word in range(self.lib.asr_n_words(result, segment)):
+                word_text = (self.lib.asr_word_text(result, segment, word) or b"").decode("utf-8", "replace")
+                content = "".join(word_text.split())
+                if not content:
+                    continue
+                if not target.startswith(content, matched):
+                    return None
+                matched += len(content)
+                if matched == len(target):
+                    cut = self.lib.asr_word_t1(result, segment, word) * (SAMPLE_RATE // 100)
+                    return (prefix, cut) if 0 < cut < sample_count else None
+            return None
+        return None
 
     def _punctuation_cut(self, result, parts, sample_count, pattern, skip):
         # Match backwards against native words, skipping marks after the selected

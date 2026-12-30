@@ -9,8 +9,8 @@ from livetranslate.config.defaults import API_MODEL_DEFAULTS, ASR_LANGUAGE_MODEL
 from livetranslate.asr.local_settings import (
     CRISPASR_SETTINGS, asr_restart_key, normalize_asr_language_models,
 )
-from livetranslate.assets import ASR_DEFAULT, VAD_DEFAULT
-from livetranslate.config.languages import source_language_selection, target_language_selection
+from livetranslate.assets import VAD_DEFAULT
+from livetranslate.config.languages import target_language_selection
 from livetranslate.i18n import get_lang, UI_LANGUAGES
 from livetranslate.translation.configuration import (
     close_translator, prepare_translator, validate_api, validate_local,
@@ -155,9 +155,7 @@ class SettingsService:
             proposed["ui_lang"] = self._startup_ui_lang
         proposed["target_language"] = target_language_selection(
             proposed.get("target_language", self._config["translation"]["target_language"]), active_model_for(proposed))
-        asr_model = asr.get("asr_model") if isinstance(asr, dict) else ASR_DEFAULT
-        proposed["asr_language"] = source_language_selection(
-            proposed.get("asr_language", self._config["asr"].get("language")), asr_model)
+        proposed.setdefault("asr_language", self._config["asr"]["language"])
         proposed["translation_prompts"] = translation_prompts(proposed)
         proposed.setdefault("hide_same_language_subtitles", USER_DEFAULTS["hide_same_language_subtitles"])
 

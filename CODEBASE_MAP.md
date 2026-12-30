@@ -31,11 +31,11 @@ Use the symptom to pick a starting point. Python paths below are relative to
 | Missing CUDA DLLs | `CrispASRLibrary` in `asr/native.py` and `external_cuda_dirs` in `cuda.py` | `test_native_dll_loading.py` |
 | Gaps or drift | `audio/capture.py` and the frame constants in `config/defaults.py` | `test_capture_streaming.py` |
 | Early endpoint or missed periodic trigger | `VADEndpointDetector.process` and `update_parameters` in `asr/crispasr.py` | `test_audio_asr.py` |
-| Wrong punctuation cut | `sentence_end_count`, `_japanese_comma_skip` and `ASRModel._punctuation_cut` in `asr/native.py` | `test_audio_asr.py`, `test_japanese_comma_split.py` |
+| Wrong periodic cut | `sentence_end_count`, `_japanese_comma_skip`, `ASRModel._punctuation_cut` and `ASRModel._question_word_cut` in `asr/native.py` | `test_audio_asr.py`, `test_japanese_comma_split.py` |
 | Old audio after switching devices | `_ModelWorkers.switch_source` in `asr/crispasr.py` and generation checks in `pipeline/controller.py` | `test_engine_lifetime.py` |
 | Missing or repeated context | `_CaptureSession._run_periodic_asr` in `asr/crispasr.py`, then `_translation_loop` in `pipeline/controller.py` | `test_pipeline.py` |
 
-In periodic mode, check word timestamps for the sentence cut or Japanese comma fallback.
+In periodic mode, check word timestamps for the sentence cut, Japanese comma fallback or question-word fallback (only without `、`).
 The worker translates the full hypothesis. It commits the accepted prefix on the next
 trigger only for the same generation and translator. Silence discards it before replay.
 

@@ -137,7 +137,7 @@ def _run_app(resources, publish_startup_trace):
     # The controller will adopt this session before feeding any PCM.
     preloaded = None
     try:
-        native_cfg = ASRSettings.from_settings(asr, saved.get("asr_language"))
+        native_cfg = ASRSettings.from_settings(asr, saved.get("asr_language", config["asr"]["language"]))
         preloaded = CrispASREngine(native_cfg, lambda *_: None, lambda *_: None)
         def close_preload():
             if preloaded.generation is not None:

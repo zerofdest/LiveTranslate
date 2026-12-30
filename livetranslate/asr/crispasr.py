@@ -18,7 +18,6 @@ from livetranslate.config.defaults import (
     ASR_VAD_FRAME_SAMPLES as FRAME_SAMPLES, PERIODIC_ASR_DEFAULT, PERIODIC_ASR_DEFAULTS,
     PERIODIC_ASR_KEY, PERIODIC_INTERVAL_STEP_MS, PERIODIC_FIRST_TRIGGER_MS,
 )
-from livetranslate.config.languages import source_language_selection
 from livetranslate.startup import mark
 from livetranslate.paths import CRISPASR_DIR, MODEL_DIR, resolve_user_path
 
@@ -90,7 +89,7 @@ class ASRSettings:
             resolve_user_path(settings.get("crispasr_path") or CRISPASR_DIR).resolve(),
             model_dir / ASR_MODELS[asr_model].filename,
             model_dir / silero.filename,
-            BACKENDS[asr_model], source_language_selection(language, asr_model), threshold, neg, silence,
+            BACKENDS[asr_model], language, threshold, neg, silence,
             max_speech, speech, periodic, interval, euphon_path=model_dir / euphon.filename,
         )
 

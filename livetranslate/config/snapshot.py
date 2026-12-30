@@ -2,13 +2,12 @@
 from dataclasses import dataclass, field
 from threading import Lock
 
-from livetranslate.asr.local_settings import CRISPASR_SETTINGS
 from livetranslate.config.defaults import (
     API_TIMEOUT, DEFAULT_SOURCE_LANGUAGE, DEFAULT_TARGET_LANGUAGE,
     LOCAL_TRANSLATION_DEFAULTS, PROMPT_DEFAULTS,
 )
 from livetranslate.config.languages import (
-    source_language_selection, target_language_selection, target_languages_for_model,
+    target_language_selection, target_languages_for_model,
 )
 from livetranslate.subtitles.lines import extra_target_languages
 from livetranslate.translation.local.config import EXTRA_TARGET_SLOTS, LOCAL_BACKEND
@@ -53,7 +52,6 @@ class GatewaySettings:
         local = settings.get(LOCAL_BACKEND) or {}
         prompts = settings.get("translation_prompts") or {}
         prompt = prompts.get(profile) if isinstance(prompts, dict) else None
-        asr = settings.get(CRISPASR_SETTINGS) or {}
         subtitle = settings.get("subtitle_mode") or {}
         lines = subtitle.get("lines", [])
         model = {"prompt_profile": profile}
@@ -66,7 +64,7 @@ class GatewaySettings:
             glossary_revision=local.get("glossary_revision") if enabled is True else None,
             context_turns=local.get("context_turns", LOCAL_TRANSLATION_DEFAULTS["context_turns"]),
             revision=revision,
-            source_lang=source_language_selection(settings.get("asr_language"), asr.get("asr_model")),
+            source_lang=settings.get("asr_language", DEFAULT_SOURCE_LANGUAGE),
             target_lang=target_language_selection(settings.get("target_language"), model),
             extra_target_langs=frozenset(extra_targets.intersection(allowed_targets)),
         )

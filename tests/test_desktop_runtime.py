@@ -102,7 +102,7 @@ def test_source_switch_verifies_optional_download_and_remembers_dismissal(deskto
 
 def test_switch_away_from_haas_publishes_language_and_model_together(monkeypatch, tmp_path):
     monkeypatch.setattr(store, "SETTINGS_FILE", tmp_path / "settings.json")
-    saved = {CRISPASR_SETTINGS: {"asr_model": HAAS_ASR_MODEL, "model_path": str(tmp_path)}}
+    saved = {"asr_language": "ja", CRISPASR_SETTINGS: {"asr_model": HAAS_ASR_MODEL, "model_path": str(tmp_path)}}
     app = runtime.Runtime(deepcopy(STARTUP_CONFIG), saved, None, None,
                           Mock(), Mock())
     ack = Mock(return_value={"revision": 1})
