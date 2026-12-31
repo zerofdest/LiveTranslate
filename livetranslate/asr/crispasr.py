@@ -8,6 +8,7 @@ import threading
 import time
 
 from livetranslate.assets import ASR_DEFAULT, ASR_MODELS, HAAS_ASR_MODEL, NANO_ASR_MODEL, VAD_DEFAULT, VAD_MODELS
+from livetranslate.asr.diagnostics import watch_repetition
 from livetranslate.asr.local_settings import (
     MAX_SPEECH_MIN_S, MAX_SPEECH_MAX_S, PERIODIC_MAX_SPEECH_MIN_S,
     periodic_asr_parameters, periodic_interval_max_ms,
@@ -109,7 +110,7 @@ class _SpeechRound:
     frames: list
     origin: int  # First PCM sample of this round on the capture clock.
     next_start: int = 0  # Published to VAD; relative to origin, not the buffer.
-    previous_start: int = 0  # Start of the last ASR window in this round.
+    previous_start: int = 0  # Replay start for a subsequent silence request.
     discarded_frames: int = 0
 
 
@@ -222,7 +223,7 @@ class VADEndpointDetector:
                 self.last_end_sample = max(self.last_end_sample, end_sample)
                 self.start_sample = self.pending_end_sample = None
                 self._clear_frames()
-        # A successful punctuation cut advances the start of the uncommitted
+        # A punctuation cut or a committed preview advances the uncommitted
         # ASR window. Reset only the Max speech clock to that sample; the VAD
         # round, silence candidate and periodic schedule stay on their old clock.
         # A result from a finished round cannot change this round's deadline.
@@ -580,11 +581,13 @@ class _CaptureSession:
         if not self._trigger(request.reason):
             return
         started_at = time.perf_counter()
+        watch = None
         if request.final:
             text = model.transcribe(pcm)
             cut = None
         else:
-            text, cut = model.transcribe(pcm, find_sentence_cut=True)
+            with watch_repetition(enabled=self.settings.backend == "cohere_v2") as watch:
+                text, cut = model.transcribe(pcm, find_sentence_cut=True)
         elapsed = (time.perf_counter() - started_at) * 1000
         completed_wall_time = time.time()
         if self.cancelled.is_set():
@@ -598,6 +601,13 @@ class _CaptureSession:
         if request.final:
             history_text = text
             decision = "submit entire result to history" if text else "empty result"
+        elif watch is not None and watch.found:
+            # Commit once instead of deferring a prefix from this same window.
+            # Neither a queued preview nor silence may replay committed audio.
+            speech.next_start = speech.previous_start = request.end
+            history_text = text
+            action = "submit entire result to history" if text else "empty result"
+            decision = f"repetitive decode, {action}, next start {request.end * 1000 / SAMPLE_RATE:.0f} ms"
         elif cut is not None:
             history_text, cut_samples = cut
             next_start = start_sample + cut_samples

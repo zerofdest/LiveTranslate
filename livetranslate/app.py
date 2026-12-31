@@ -19,7 +19,7 @@ from datetime import datetime
 from livetranslate.config.ipc import managed_request
 from livetranslate.config.normalize import startup_asr
 from livetranslate.asr.crispasr import ASRSettings, CrispASREngine
-from livetranslate.asr.diagnostics import ASRConsole, ASRLogFilter, ASRLogFormatter, PORT_ENV as ASR_LOG_PORT
+from livetranslate.asr.diagnostics import ASRConsole, ASRLogFilter, ASRLogFormatter
 from livetranslate.translation.local.config import LOCAL_BACKEND
 from livetranslate.paths import SETTINGS_FILE, LOG_DIR, initialize_layout
 from livetranslate.launch_entry import LAUNCHED_ENV
@@ -103,22 +103,22 @@ def main():
 def _run_app(resources, publish_startup_trace):
     initialize_layout()
     asr_console = None
-    if os.environ.get(ASR_LOG_PORT):
-        try:
-            asr_console = ASRConsole()
-            asr_console.capture_native()
-        except (OSError, ValueError, KeyError) as exc:
-            if asr_console is not None:
-                asr_console.close_capture()
-            asr_console = None
-            print(f"[ASR/VAD] Native log relay unavailable: {exc}", flush=True)
+    # Cohere recovery messages also matter without a separate ASR console tab.
+    try:
+        asr_console = ASRConsole()
+        asr_console.capture_native()
+    except (OSError, ValueError, KeyError) as exc:
+        if asr_console is not None:
+            asr_console.close_capture()
+        asr_console = None
+        print(f"[ASR/VAD] Native log relay unavailable: {exc}", flush=True)
     if asr_console is not None:
         def close_asr_console():
             logging.getLogger().removeHandler(asr_console)
             asr_console.close_capture()
 
         resources.callback(close_asr_console)
-    setup_logging(asr_console)
+    setup_logging(asr_console if asr_console is not None and asr_console.port is not None else None)
     log.info("LiveTranslate starting...")
     config = deepcopy(STARTUP_CONFIG)
     mark("GUI process entry", ENTRY_NS)

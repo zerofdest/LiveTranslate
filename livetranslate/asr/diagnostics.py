@@ -1,5 +1,7 @@
 """ASR/VAD log relay, including best-effort native C stdout/stderr capture."""
+from contextlib import contextmanager
 import ctypes
+import itertools
 import json
 import logging
 import os
@@ -13,6 +15,50 @@ from livetranslate.config.defaults import LOCAL_HOST
 
 PORT_ENV = "LIVETRANSLATE_ASR_DIAGNOSTICS_PORT"
 TOKEN_ENV = "LIVETRANSLATE_ASR_DIAGNOSTICS_TOKEN"
+
+_stderr_capture = None
+_request_ids = itertools.count()
+_MARKER = b"\x1eLT-ASR-"
+_REPETITION = (b"cohere_v2: repetitive decode at ", b"cohere_v2: warning: repetitive decode at ")
+
+
+class _RepetitionWatch:
+    def __init__(self):
+        tag = _MARKER + b"%d-" % next(_request_ids)
+        self.begin = tag + b"BEGIN"
+        self.end = tag + b"END"
+        self.active = False
+        self.found = False
+        self.done = threading.Event()
+
+    def read(self, line):
+        if line == self.begin:
+            self.active = True
+        elif line == self.end:
+            self.active = False
+            self.done.set()
+        elif self.active and line.startswith(_REPETITION):
+            self.found = True
+
+
+@contextmanager
+def watch_repetition(*, enabled):
+    """Bracket one serialized Cohere preview on the native stderr pipe."""
+    capture = _stderr_capture
+    if not enabled or capture is None:
+        yield None
+        return
+    watch = _RepetitionWatch()
+    capture.watch = watch
+    try:
+        os.write(2, watch.begin + b"\n")
+        yield watch
+        # Only wait for the local reader, never the log relay or a periodic timer.
+        os.write(2, watch.end + b"\n")
+        if not watch.done.wait(1):
+            logging.getLogger("LiveTranslate.ASR").warning("Native stderr reader did not reach the ASR boundary")
+    finally:
+        capture.watch = None
 
 
 class ASRLogFormatter(logging.Formatter):
@@ -50,18 +96,22 @@ class ASRConsole(logging.Handler):
     """Never block native inference on a slow or unavailable Terminal tab."""
     def __init__(self):
         super().__init__(logging.DEBUG)
-        self.port = int(os.environ[PORT_ENV])
-        self.token = os.environ[TOKEN_ENV]
+        self.port = int(os.environ[PORT_ENV]) if os.environ.get(PORT_ENV) else None
+        self.token = os.environ[TOKEN_ENV] if self.port is not None else None
+        self.watch = None
         self.queue = queue.Queue(maxsize=4096)
         # Keep both original streams alive while their descriptors are redirected.
         self._streams = ((1, "stdout", sys.stdout), (2, "stderr", sys.stderr))
+        if self.port is None:
+            self._streams = self._streams[1:]
         self.fallback_stream = sys.stdout
         self.stopping = threading.Event()
         self.saved_fds = {}
         self.readers = []
         self.dropped = 0
         self.worker = threading.Thread(target=self._send, name="ASR-Log-Relay", daemon=True)
-        self.worker.start()
+        if self.port is not None:
+            self.worker.start()
 
     def emit(self, record):
         if record.name.startswith("LiveTranslate.ASR"):
@@ -111,6 +161,7 @@ class ASRConsole(logging.Handler):
         """Redirect CRT fds and Win32 standard handles, keeping Python logs on
         duplicates of the original console. Process-wide, not thread-local.
         """
+        global _stderr_capture
         for fd, name, original in self._streams:
             original.flush()
             saved = os.dup(fd)
@@ -134,13 +185,33 @@ class ASRConsole(logging.Handler):
             self.readers.append(reader)
             reader.start()
             self._set_handle(fd)
+        _stderr_capture = self
 
     def _read(self, fd, name):
         with os.fdopen(fd, "rb") as stream:
             while data := stream.readline(8192):
+                if name == "stderr":
+                    # A partial diagnostic may precede a private marker.
+                    line, marker, suffix = data.partition(_MARKER)
+                    watch = self.watch
+                    if watch is not None:
+                        watch.read(line.lstrip())
+                        if marker:
+                            watch.read((marker + suffix).rstrip(b"\r\n"))
+                    if marker:
+                        if not line:
+                            continue
+                        data = line
+                if self.port is None:
+                    sys.stderr.buffer.write(data)
+                    sys.stderr.buffer.flush()
+                    continue
                 self.submit(f"[native {name}] {data.decode('utf-8', 'replace').rstrip()}")
 
     def close_capture(self):
+        global _stderr_capture
+        if _stderr_capture is self:
+            _stderr_capture = None
         # Called after worker shutdown. Restore native handles first so pipe
         # readers see EOF; keep Python duplicate streams alive for logging.
         if self.saved_fds and os.name == "nt":
@@ -166,5 +237,6 @@ class ASRConsole(logging.Handler):
         for reader in self.readers:
             reader.join(.5)
         self.stopping.set()
-        self.worker.join(2)
+        if self.port is not None:
+            self.worker.join(2)
         super().close()

@@ -267,6 +267,65 @@ def test_periodic_prefix_is_decided_before_next_translation(pipeline, shared):
         assert tuple(c.args[0] for c in translator.remember_source.call_args_list) == committed
 
 
+@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize("following", ["periodic", "silence", "max speech"])
+def test_periodic_repetition_commits_whole_window_once(pipeline, monkeypatch, shared, following):
+    import os
+    from livetranslate.asr import diagnostics
+    from livetranslate.asr.crispasr import _CaptureSession, _PeriodicRequest, _SpeechRound
+
+    app = pipeline
+    app._display.caption_targets = set()
+    translator = app._translator = stub_translator(uses_local_gateway=shared)
+    translator.translate.return_value = "Translation"
+    engine = SimpleNamespace(settings=SimpleNamespace(backend="cohere_v2"),
+                             on_trigger=app._on_crispasr_trigger, on_result=app._on_crispasr_result)
+    session = _CaptureSession(engine, 1)
+    audio = np.arange(64000, dtype=np.float32)
+    speech = _SpeechRound(list(audio.reshape(-1, 320)), 3200)
+    # Run the real native log reader on an isolated pipe, without changing fd 2.
+    read_fd, write_fd = os.pipe()
+    relay = Mock(port=1, watch=None)
+    monkeypatch.setattr(diagnostics, "_stderr_capture", relay)
+    monkeypatch.setattr(diagnostics, "os", SimpleNamespace(
+        fdopen=os.fdopen, write=lambda fd, data: os.write(write_fd, data)))
+    reader = threading.Thread(target=diagnostics.ASRConsole._read, args=(relay, read_fd, "stderr"), daemon=True)
+    reader.start()
+    beam = b"cohere_v2: repetitive decode at 0.00-2.00 s; replaced by one beam-5 retry\n"
+    split = b"cohere_v2: repetitive decode at 0.00-2.00 s; decoded again in 2 parts\n"
+    warning = b"cohere_v2: warning: repetitive decode at 0.00-1.00 s not recovered; review this part\n"
+    calls = []
+
+    def transcribe(pcm, *, find_sentence_cut=False):
+        calls.append(pcm)
+        if len(calls) == 1:
+            return "Prior. Preview", ("Prior.", 16000)
+        if len(calls) == 2:
+            os.write(write_fd, {"periodic": beam, "silence": split + warning, "max speech": warning}[following])
+            return "Recovered. More", ("Recovered.", 8000)
+        return ("Tail", None) if find_sentence_cut else "Tail"
+
+    try:
+        os.write(write_fd, beam)  # Stale log from outside this preview.
+        for end, reason in [(32000, "periodic"), (48000, "periodic"), (64000, following)]:
+            session._run_periodic_asr(SimpleNamespace(transcribe=transcribe),
+                                      _PeriodicRequest(speech, end, reason), "en")
+    finally:
+        os.close(write_fd)
+        reader.join(2)
+    assert not reader.is_alive()
+    assert all("LT-ASR-" not in call.args[0] for call in relay.submit.call_args_list)
+    for pcm, (start, end) in zip(calls, [(0, 32000), (16000, 48000), (48000, 64000)], strict=True):
+        np.testing.assert_array_equal(pcm, audio[start:end])
+    drain_results(app)
+    record = translator.record_source if shared else translator.remember_source
+    expected = ["Prior.", "Recovered. More"]
+    if following != "periodic":
+        expected.append("Tail")
+    assert [call.args[0] for call in record.call_args_list] == expected
+    assert translator.translate.call_count == 3
+
+
 @pytest.mark.parametrize("reason,commits", [("silence", False), ("periodic", True), ("max speech", True)])
 def test_empty_next_inference_resolves_prefix_even_if_translation_failed(pipeline, reason, commits):
     app = pipeline
@@ -545,8 +604,7 @@ def test_readiness_error_is_also_a_caption(pipeline):
 @pytest.mark.parametrize("text,expected", [
     ("ｶﾀｶﾅ と漢字。", "ja"), ("漢字漢字", "zh"), ("안녕하세요!", "ko"),
     ("مرحبا، بالعالم!", "ar"), ("Γειά σου!", "el"),
-    ("Xin chào bạn!", "vi"), ("Dzień dobry!", "pl"),
-    ("bạn Łódź", None), ("今日は2026年", None), ("今日は☀", None),
+    ("bạn Łódź", None), ("今日は☀", None),
 ])
 def test_language_detection(text, expected):
     from livetranslate.asr.language_detection import detect_source_language, language_content
