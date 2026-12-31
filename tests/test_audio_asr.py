@@ -667,6 +667,7 @@ def test_native_asr_selects_backend_and_language_and_releases_results(model, exp
     assert model_path.endswith(f"{model}-q8_0.gguf".encode())
     assert backend == expected_backend.encode()
     assert (params.abi_version, params.use_gpu) == (2, 1)
+    assert params.verbosity == (1 if expected_backend == "cohere_v2" else 0)
     lib.gpu_device.assert_not_called()
     assert asr.transcribe(frame(0)) == "日本語"
     if language == "auto":

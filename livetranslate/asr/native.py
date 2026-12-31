@@ -295,7 +295,10 @@ class ASRModel:
         self.lib = lib
         self.language = language
         # Prefer GPU acceleration; let CrispASR select a CPU backend when needed.
-        params = OpenParams(2, 4, 1, 0, 1, -1)
+        # Cohere v2 reports successful repetitive-decode recovery to native
+        # stderr only at verbosity >= 1. The ASR console already relays stderr.
+        verbosity = 1 if backend == "cohere_v2" else 0
+        params = OpenParams(2, 4, 1, verbosity, 1, -1)
         self.ctx = lib.asr_open(os.fsencode(path), backend.encode("ascii"), C.byref(params))
         if not self.ctx:
             raise RuntimeError(f"Could not initialize ASR ({backend}): {path}")

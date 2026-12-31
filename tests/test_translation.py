@@ -662,6 +662,9 @@ console.capture_native()
 print("Python main console", flush=True)
 os.write(1, b"native ASR stdout\\n")
 os.write(2, b"native VAD stderr\\n")
+os.write(2, b"cohere_v2: repetitive decode at 0.00-4.80 s; replaced by one beam-5 retry\\n")
+os.write(2, b"cohere_v2: repetitive decode at 0.00-8.00 s; decoded again in 2 parts\\n")
+os.write(2, b"cohere_v2: warning: repetitive decode at 2.00-4.00 s not recovered; review this part\\n")
 console.close_capture()
 print("after restore", flush=True)
 """], env=env, capture_output=True, text=True, timeout=8, check=True)
@@ -670,8 +673,14 @@ print("after restore", flush=True)
             relay.start(sender)
             receiver.settimeout(2)
             with receiver.makefile("rb") as stream:
-                messages = {json.loads(stream.readline()), json.loads(stream.readline())}
-            assert messages == {"[native stdout] native ASR stdout", "[native stderr] native VAD stderr"}
+                messages = {json.loads(stream.readline()) for _ in range(5)}
+            assert messages == {
+                "[native stdout] native ASR stdout",
+                "[native stderr] native VAD stderr",
+                "[native stderr] cohere_v2: repetitive decode at 0.00-4.80 s; replaced by one beam-5 retry",
+                "[native stderr] cohere_v2: repetitive decode at 0.00-8.00 s; decoded again in 2 parts",
+                "[native stderr] cohere_v2: warning: repetitive decode at 2.00-4.00 s not recovered; review this part",
+            }
         finally:
             relay.close()
 
