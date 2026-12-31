@@ -56,18 +56,23 @@ def test_plan_matrix(version, choice, memory, crisp, llama, asr, plamo):
     filenames = [item.asset.filename for item in plan.targets]
     assert filenames[0] == (f"crispasr-windows-x86_64-{crisp}.zip" if crisp == "cuda13" else f"libcrispasr-windows-x86_64-{crisp}.tar.gz")
     assert filenames[1].startswith("llama-") and filenames[1].endswith(f"-bin-win-{llama}-x64.zip")
-    assert filenames[2:] == [
+    if version:
+        assert filenames[2] == f"cudart-llama-bin-win-{llama}-x64.zip"
+        assert plan.llama[1].directory == plan.llama[0].directory
+    else:
+        assert len(plan.llama) == 1
+    assert [item.asset.filename for item in plan.models] == [
         f"{asr}-q8_0.gguf", f"plamo-3-translate-{plamo}-Q4_K_M.gguf",
         "ggml-silero-v6.3.0.bin", "euphon-vad-r-q8_0.gguf",
     ]
     assert all(item.asset.sha256 for item in plan.targets)
-    assert all(target.directory == MODEL_DIR for target in plan.targets[2:])
+    assert all(target.directory == MODEL_DIR for target in plan.models)
     patch = plan.settings_patch()
     assert patch["translation_backend"] == "llama_cpp_local"
     assert patch["crispasr_local"]["asr_model"] == asr
     assert patch["crispasr_local"]["model_path"] == ""
     assert "vad_model_path" not in patch["crispasr_local"]
-    assert patch["llama_cpp_local"]["model"] == filenames[3]
+    assert patch["llama_cpp_local"]["model"] == plan.models[1].asset.filename
 
 
 def test_invalid_hardware_or_missing_mode():
@@ -188,7 +193,7 @@ def test_language_modes(cuda, memory):
     multi = build_plan(hw, "multilingual")
     assert ja.asr_model == HAAS_ASR_MODEL
     assert ja.settings_patch()["asr_language"] == "ja"
-    assert ja.targets[2].asset.filename.startswith(HAAS_ASR_MODEL)
+    assert ja.models[0].asset.filename.startswith(HAAS_ASR_MODEL)
     assert ja.translation_model == multi.translation_model
     expected = ASR_DEFAULT if memory >= 8192 else NANO_ASR_MODEL
     assert multi.asr_model == expected
@@ -212,8 +217,9 @@ def test_committed_setup_defaults(tmp_path, monkeypatch, mode, model, language):
     downloads = Mock()
     with pytest.raises(ValueError):
         wizard.handle("install", {}, downloads)
-    downloads.install.assert_not_called()
+    downloads.quick_install.assert_not_called()
     assert wizard.handle("install", {"mode": mode}, downloads)["restart"]
+    assert downloads.quick_install.call_args.args[-1] == 4
     saved = json.loads(path.read_text("utf-8"))
     assert saved["crispasr_local"]["asr_model"] == model
     assert saved["asr_language"] == language

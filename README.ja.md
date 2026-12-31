@@ -36,6 +36,7 @@ LiveTranslate では、音声認識と翻訳の言語をそれぞれのメニュ
 
 1. [Releases](https://github.com/zerofdest/LiveTranslate/releases) から `Livetranslate-Windows-x64.zip` をダウンロードして展開し、`LiveTranslate.exe` を実行します。ソースコードから起動する場合は、[ソースコードからの起動手順](docs/INSTALLATION.md#run-from-source)を参照してください。
 2. クイック設定は NVIDIA RTX 20 シリーズ以降や AMD Radeon など、一般向けの単体 GPU を 1 枚使用する環境専用です。ランタイムとモデルを自動でダウンロードします。複数の GPU やドライバー、内蔵 GPU を使う場合や、性能を細かく調整したい場合はカスタム設定を推奨します。 GPU の検出後、日本語特化または多言語対応を選び、**ダウンロード** を押します。
+   同時にダウンロードするファイル数を選択できます（初期値は 4）。既定のフォルダー、`CRISPASR_PATH`、`LLAMA_CPP_PATH` または `LLAMA_PATH`、最後に `PATH` の順に確認し、条件を満たすエンジンを個別に再利用します。CUDA 版 llama.cpp を新たにインストールする場合、対応する `cudart` パッケージを必ず llama.cpp の ZIP の直後にキューに追加します。
 3. カスタムを選んだ場合は、**設定 → VAD / ASR** で CrispASR のディレクトリ、ASR と 2 つの VAD モデルファイルに共通のモデルパス、ASR モデルを指定します。各モデルの横にあるダウンロードボタンからモデルを取得できます。続いて、再生デバイス、マイク、またはその両方を選びます。
 4. ローカル翻訳を手動で設定するには、**設定 → 翻訳** で **llama.cpp Local** を選び、llama.cpp と GGUF モデルのディレクトリを指定します。既存の翻訳サービスを使う場合は、**OpenAI-compatible API** を選び、API のベース URL、モデル ID、サービスが要求する API キーを入力します。原文と翻訳先の言語を選んで **確認** を押し、音声を再生するかマイクに向かって話して、字幕が表示されることを確認します。
 

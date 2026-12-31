@@ -2,8 +2,6 @@
 from contextlib import suppress
 from copy import deepcopy
 
-from livetranslate.assets import LLAMA_CUDA
-from livetranslate.cuda import resolve_cuda
 from livetranslate.config.defaults import STARTUP_CONFIG
 from livetranslate.config.first_run import build_plan, detect_hardware
 from livetranslate.config.service import SettingsService
@@ -40,18 +38,12 @@ class Setup:
             if self.hardware is None:
                 raise ValueError("Detect hardware first")
             plan = build_plan(self.hardware, params.get("mode"))
-            targets = [(target.asset, target.directory) for target in plan.targets]
-            if not downloads.install(targets, quick=True):
-                return {"restart": False, "cancelled": True}
-            # llama.cpp distributes the CUDA runtime separately. Reuse a complete toolkit.
-            llama, folder = targets[1]
-            major, paths = resolve_cuda(folder)
-            if "-cuda-" in llama.filename and major is not None and len(paths) != 3:
-                runtime = next(asset for asset in LLAMA_CUDA
-                               if llama.filename.endswith(asset.filename.removeprefix("cudart-llama")))
-                if not downloads.install([(runtime, folder)]):
-                    return {"restart": False, "cancelled": True}
+            parallel = params.get("parallel", 4)
+            if type(parallel) is not int or not 1 <= parallel <= len(plan.targets):
+                raise ValueError("Invalid number of parallel downloads")
             changes, baseline = plan.settings_patch(), None
+            if not downloads.quick_install(plan, changes, parallel):
+                return {"restart": False, "cancelled": True}
         else:
             changes, baseline = params["settings"], params["baseline"]
         if not self.repair and SETTINGS_FILE.exists():
@@ -68,10 +60,10 @@ class Setup:
             raise ValueError(result.error or t("settings_save_failed"))
         self.saved = True
         if method == "install":
-            for asset, folder in targets:
-                if asset.runtime_executable:
+            for target in plan.targets:
+                if target.asset.runtime_executable:
                     with suppress(OSError):
-                        partial_path(asset, folder).unlink(missing_ok=True)
+                        partial_path(target.asset, target.directory).unlink(missing_ok=True)
         return {"restart": True, "settings": self.settings()}
 
     def close(self):

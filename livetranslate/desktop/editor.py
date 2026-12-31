@@ -278,12 +278,16 @@ class Downloads:
         return report
 
     @_exclusive_download
-    def install(self, targets, *, quick=False):
+    def quick_install(self, plan, changes, parallel):
+        from livetranslate.desktop.quick_setup import install
+        return install(plan, changes, parallel, self._cancel, self.emit, _probe)
+
+    @_exclusive_download
+    def install(self, targets):
         for i, (asset, folder) in enumerate(targets, start=1):
             progress = self._progress(f"{i}/{len(targets)} · {asset.filename}")
             progress(-1)
-            options = {"keep_archive": True} if quick and asset.runtime_executable else {}
-            download_asset(asset, folder, self._cancel, progress, partial(progress, -1, True), **options)
+            download_asset(asset, folder, self._cancel, progress, partial(progress, -1, True))
         return not self._cancel.is_set()
 
     @_exclusive_download

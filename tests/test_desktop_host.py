@@ -163,11 +163,16 @@ def test_first_run_can_cancel_failed_download_then_retry_over_tcp(monkeypatch, t
     for module in (setup, store):
         monkeypatch.setattr(module, "SETTINGS_FILE", path)
     monkeypatch.setattr(setup, "detect_hardware", lambda: Hardware((13, 2), 8192, "Test GPU"))
+    from livetranslate.config import first_run
+    from livetranslate.desktop import quick_setup
+    for key in ("CRISPASR_DIR", "LLAMA_DIR", "MODEL_DIR"):
+        monkeypatch.setattr(first_run, key, tmp_path / key)
+    monkeypatch.setattr(quick_setup, "_candidates", lambda *_: ())
     calls = []
-    runtime_probe = Mock(side_effect=AssertionError("Quick setup must not probe an existing runtime"))
+    runtime_probe = Mock(side_effect=AssertionError("No runtime candidate present"))
     monkeypatch.setattr(editor, "_probe", runtime_probe)
 
-    def transfer(asset, directory, cancelled, progress, installing, **options):
+    def transfer(asset, directory, cancelled, progress, installing=None):
         calls.append(asset.filename)
         assert not cancelled.is_set()
         progress(5)
@@ -178,9 +183,12 @@ def test_first_run_can_cancel_failed_download_then_retry_over_tcp(monkeypatch, t
         if len(calls) == 2:
             raise OSError("staging failed")
         progress(100)
-        installing()
+        if installing:
+            installing()
 
-    monkeypatch.setattr(editor, "download_asset", transfer)
+    monkeypatch.setattr(quick_setup, "download_asset", transfer)
+    monkeypatch.setattr(quick_setup, "prepare_download", transfer)
+    monkeypatch.setattr(quick_setup, "install_prepared", lambda a, d, c, install, **kw: install())
     desktop = host.Desktop()
     app = setup.Setup()
     with _connected(monkeypatch, tmp_path, desktop, app, first_run=True,
@@ -188,33 +196,38 @@ def test_first_run_can_cancel_failed_download_then_retry_over_tcp(monkeypatch, t
         peer.send("main-1", "detect")
         hardware = peer.read()["result"]
         assert hardware["cudaWarning"] and hardware["cuda"] == "13.2"
-        peer.send("main-2", "install", mode="multilingual")
+        peer.send("main-2", "install", mode="multilingual", parallel=1)
         assert peer.read()["data"]["percent"] == -1
-        assert peer.read()["data"]["percent"] == 5
+        assert peer.read()["data"]["items"][0]["phase"] == "queued"
+        assert peer.read()["data"]["items"][0]["percent"] == -1
+        assert peer.read()["data"]["items"][0]["percent"] == 5
         peer.send("main-3", "cancel")
         replies = {msg["id"]: msg["result"] for msg in (peer.read(), peer.read())}
         assert replies == {"main-2": {"restart": False, "cancelled": True}, "main-3": True}
         assert not app.saved and not path.exists()
-        peer.send("main-4", "install", mode="multilingual")
+        peer.send("main-4", "install", mode="multilingual", parallel=1)
         failed, events = peer.until_reply("main-4")
         assert "staging failed" in failed["error"]
-        assert [event["data"]["percent"] for event in events] == [-1, 5]
+        assert [event["data"]["items"][0]["percent"] for event in events[2:]] == [-1, 5]
         assert not app.saved and not path.exists()
-        peer.send("main-5", "install", mode="multilingual")
+        peer.send("main-5", "install", mode="multilingual", parallel=1)
         result, events = peer.until_reply("main-5")
         assert result["result"]["restart"] and app.saved
         runtime_probe.assert_not_called()
-        assert sum(event["data"]["installing"] for event in events) == 6
+        assert sum(any(row["phase"] == "installing" for row in event["data"].get("items", []))
+                   for event in events) == 3
+        assert [row["phase"] for row in events[-1]["data"]["items"]] == ["done"] * 7
         assert calls[:3] == ["crispasr-windows-x86_64-cuda13.zip"] * 3
         assert "cuda-13.5" in calls[3]
-        assert len(calls) == 8
+        assert calls[4] == "cudart-llama-bin-win-cuda-13.5-x64.zip"
+        assert len(calls) == 9
         settings = json.loads(path.read_text(encoding="utf-8"))
         assert settings["crispasr_local"]["asr_model"] == ASR_DEFAULT
         assert settings["translation_backend"] == "llama_cpp_local"
         assert not desktop.started
-        peer.send("main-6", "install", mode="multilingual")
+        peer.send("main-6", "install", mode="multilingual", parallel=1)
         assert peer.read()["error"]
-        assert len(calls) == 8
+        assert len(calls) == 9
 
 
 def test_native_restart_request_exits_managed_host_without_renderer_reply(monkeypatch, tmp_path):

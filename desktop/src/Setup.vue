@@ -7,6 +7,7 @@ const emit=defineEmits(['custom'])
 const detecting=ref(false)
 const gpu=ref(null)
 const mode=ref(null)
+const parallel=ref(4)
 async function detect() {
   detecting.value=true
   try {
@@ -16,6 +17,7 @@ async function detect() {
       return quit()
     }
     mode.value=null
+    parallel.value=4
     gpu.value=hw
   } catch(e) {
     notify(uiParts('setup_detect_failed',{error:e.message}))
@@ -23,7 +25,7 @@ async function detect() {
   } finally { detecting.value=false }
 }
 async function install() {
-  try { await apply(await transfer('install',{mode:mode.value})) }
+  try { await apply(await transfer('install',{mode:mode.value,parallel:parallel.value})) }
   catch(e) { notify(uiParts('local_download_failed',{error:e.message})) }
 }
 </script>
@@ -49,6 +51,11 @@ async function install() {
           {{ t('setup_'+item) }}
         </label>
       </fieldset>
+      <label class="parallel">{{ t('setup_parallel') }}
+        <select v-model.number="parallel" name="parallel">
+          <option v-for="count in (gpu.cuda ? 7 : 6)" :key="count" :value="count">{{ count }}</option>
+        </select>
+      </label>
       <div class="actions"><button @click="gpu=null">{{ t('local_cancel') }}</button><button class="primary" :disabled="!mode" @click="install"><ArrowRight :size="17"/>{{ t('local_download') }}</button></div>
     </template>
   </section>
@@ -56,6 +63,8 @@ async function install() {
 </template>
 <style scoped>
 .start { height:100%; display:grid; place-items:center; background:radial-gradient(ellipse at top right,#12363260,transparent 58%),var(--bg); padding:35px; overflow:auto }
+.parallel { display:flex; align-items:center; gap:12px }
+.parallel select { width:82px }
 fieldset { border:0; padding:0; display:grid; gap:10px }
 legend { margin-bottom:12px; font-weight:600 }
 label { display:flex; align-items:center; gap:10px; cursor:pointer }

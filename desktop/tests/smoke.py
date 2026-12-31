@@ -387,8 +387,38 @@ def run(url, browser, tmp):
         first.wait_for_selector('fieldset input[type=radio]')
         assert 'cu135' in first.locator('main.start').inner_text()
         assert first.locator('.actions .primary').is_disabled()
+        parallel = first.locator('select[name=parallel]')
+        assert parallel.input_value() == '4'
+        assert parallel.locator('option').count() == 7
+        parallel.select_option('2')
+        assert parallel.input_value() == '2'
         first.locator('input[value=japanese]').check()
         assert first.locator('.actions .primary').is_enabled()
+        # Keep the simulated transfer open until cancellation and check the per-file meters.
+        first.evaluate('''() => {
+          const invoke = window.__TAURI_INTERNALS__.invoke
+          window.__TAURI_INTERNALS__.invoke = (cmd,p) => {
+            if (cmd==='request' && p.method==='install') {
+              window.pendingInstall = p
+              backend('progress', {items:[
+                {title:'llama.zip',percent:42,phase:'downloading'},
+                {title:'cudart.zip',percent:100,phase:'staged'}
+              ],reused:[{engine:'CrispASR',path:'A/test'}]})
+              return Promise.resolve()
+            }
+            return invoke(cmd,p)
+          }
+        }''')
+        first.locator('.actions .primary').click()
+        first.wait_for_selector('.meter')
+        assert first.evaluate('pendingInstall.params') == {'parallel':2,'mode':'japanese'}
+        assert first.locator('.meter progress').count() == 2
+        assert '42%' in first.locator('.meter').first.inner_text()
+        assert 'A/test' in first.locator('.reuse').inner_text()
+        first.locator('.dialog button').click()
+        first.wait_for_function("calls.some(x=>x.p?.method==='cancel')")
+        first.evaluate("signal('backend-main',{id:pendingInstall.id,result:{cancelled:true}})")
+        first.wait_for_selector('.dialog', state='hidden')
         first.locator('input[value=multilingual]').check()
         first.locator('.actions button').first.click()
     first.locator('.routes button').last.click()

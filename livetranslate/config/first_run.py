@@ -11,7 +11,7 @@ from livetranslate.config.gpu_probe import NVIDIA_VENDOR, enumerate_adapters, vu
 from livetranslate.paths import CRISPASR_DIR, LLAMA_DIR, MODEL_DIR
 from livetranslate.assets import (
     ASR_MODELS, VAD_DEFAULT, VAD_MODELS, Asset, QUICK_RUNTIMES, HAAS_ASR_MODEL, ASR_DEFAULT, NANO_ASR_MODEL,
-    MODEL_ASSETS, PLAMO_MODEL, PLAMO_08B_MODEL,
+    MODEL_ASSETS, PLAMO_MODEL, PLAMO_08B_MODEL, LLAMA_CUDA,
 )
 from livetranslate.translation.local.config import LOCAL_BACKEND
 
@@ -89,9 +89,16 @@ class InstallTarget:
 
 @dataclass(frozen=True)
 class QuickSetupPlan:
-    targets: tuple[InstallTarget, ...]
+    cuda_major: int | None
+    crisp: InstallTarget
+    llama: tuple[InstallTarget, ...]
+    models: tuple[InstallTarget, ...]
     asr_model: str
     translation_model: str
+
+    @property
+    def targets(self):
+        return (self.crisp, *self.llama, *self.models)
 
     def settings_patch(self):
         preferences = DEFAULT_ASR_LANGUAGE_MODELS.copy()
@@ -132,14 +139,21 @@ def build_plan(hardware, mode="multilingual"):
         else:
             tier = "cuda128" if hardware.cuda >= (12, 8) else "cuda124"
     crisp, llama = QUICK_RUNTIMES[tier]
+    llama_targets = [InstallTarget(llama, LLAMA_DIR)]
+    if hardware.cuda is not None:
+        # The CUDA build and its redistributable always travel together.
+        runtime = next(asset for asset in LLAMA_CUDA
+                       if llama.filename.endswith(asset.filename.removeprefix("cudart-llama")))
+        llama_targets.append(InstallTarget(runtime, LLAMA_DIR))
     asr_model = ASR_DEFAULT if hardware.vram_mib >= 8 * 1024 else NANO_ASR_MODEL
     if mode == "japanese":
         asr_model = HAAS_ASR_MODEL
     translation_model = PLAMO_MODEL if hardware.vram_mib >= 4 * 1024 else PLAMO_08B_MODEL
     return QuickSetupPlan(
+        hardware.cuda[0] if hardware.cuda else None,
+        InstallTarget(crisp, CRISPASR_DIR),
+        tuple(llama_targets),
         (
-            InstallTarget(crisp, CRISPASR_DIR),
-            InstallTarget(llama, LLAMA_DIR),
             InstallTarget(ASR_MODELS[asr_model], MODEL_DIR),
             InstallTarget(MODEL_ASSETS[translation_model], MODEL_DIR),
             *(InstallTarget(asset, MODEL_DIR) for asset in VAD_MODELS[VAD_DEFAULT]),

@@ -7,6 +7,10 @@ import { win, view, session, bootstrap, settings, connect, t, on, quit, notice,
 import { observe, restore } from './geometry.js'
 import UiText from './UiText.vue'
 
+const transferLabels = {
+  queued:'setup_queued', downloading:'local_downloading', staged:'setup_staged',
+  verifying:'runtime_verifying', installing:'local_installing', done:'setup_done',
+}
 const Overlay = defineAsyncComponent(() => import('./Overlay.vue'))
 const Settings = defineAsyncComponent(() => import('./Settings.vue'))
 const Subtitle = defineAsyncComponent(() => import('./Subtitle.vue'))
@@ -90,9 +94,27 @@ onMounted(async () => {
   </template>
   <div v-if="progress" class="mask">
     <section class="dialog" role="dialog" aria-modal="true">
-      <p class="font-system">{{ progress.title }}</p><progress :value="progress.percent < 0 ? undefined : progress.percent" max="100"/>
-      <div class="actions"><span style="margin-right:auto">{{ t(progress.cancelling ? 'local_cancelling' : progress.installing ? 'local_installing' : progress.verifying ? 'runtime_verifying' : 'local_downloading') }}
-        <span class="font-mono">{{ progress.percent >= 0 ? progress.percent + '%' : '' }}</span></span>
+      <template v-if="progress.items">
+        <div v-if="progress.reused?.length" class="reuse">
+          <b>{{ t('setup_reusing') }}</b>
+          <p v-for="entry in progress.reused" :key="entry.engine" class="font-system">{{ entry.engine }} · {{ entry.path }}</p>
+        </div>
+        <div class="file" v-for="(item,index) in progress.items" :key="item.title">
+          <p class="font-system">{{ index+1 }}/{{ progress.items.length }} · {{ item.title }}</p>
+          <div class="meter">
+            <progress :value="item.phase==='queued' ? 0 : item.percent < 0 ? undefined : item.percent" max="100"/>
+            <span>{{ t(transferLabels[item.phase]) }} {{ item.phase==='downloading' && item.percent>=0 ? item.percent+'%' : '' }}</span>
+          </div>
+        </div>
+      </template>
+      <template v-else>
+        <p class="font-system">{{ progress.title }}</p>
+        <progress :value="progress.percent < 0 ? undefined : progress.percent" max="100"/>
+      </template>
+      <div class="actions">
+        <span v-if="progress.cancelling" style="margin-right:auto">{{ t('local_cancelling') }}</span>
+        <span v-else-if="!progress.items && !progress.checking" style="margin-right:auto">{{ t(progress.installing ? 'local_installing' : progress.verifying ? 'runtime_verifying' : 'local_downloading') }}
+          <span class="font-mono">{{ progress.percent >= 0 ? progress.percent + '%' : '' }}</span></span>
         <button :disabled="progress.cancelling" @click="cancelTransfer">{{ t('local_cancel') }}</button></div>
     </section>
   </div>
@@ -105,5 +127,9 @@ onMounted(async () => {
   <div v-if="notice && view!=='subtitle'" class="toast" role="alert" @click="notice=''"><UiText :message="notice"/> <X :size="13"/></div>
 </template>
 <style scoped>
+.reuse b { color:var(--accent) }
+.reuse,.file { min-width:0 }
+.meter { display:grid; align-items:center; grid-template-columns:minmax(0,1fr) auto; gap:12px; font-size:12px }
+.meter progress { min-width:0 }
 .opening { background:var(--bg); color:var(--accent); display:flex; gap:10px; align-items:center; justify-content:center; height:100%; font-size:16px }
 </style>

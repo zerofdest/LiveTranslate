@@ -44,7 +44,7 @@ trigger only for the same generation and translator. Silence discards it before 
 | Task | Python entry points |
 | --- | --- |
 | Trace process roles | `__main__.py` → `launch_entry.py`. The supervisor in `launcher.py` starts the GUI in `app.py` and helpers in `terminal_tabs.py`. |
-| Change Quick Setup | `first_run.py` and `desktop/setup.py` handle setup. `config/gpu_probe.py` probes adapters. `config/first_run.py` selects runtimes and models in `build_plan`. |
+| Change Quick Setup | `first_run.py` and `desktop/setup.py` handle setup. `config/gpu_probe.py` probes adapters. `config/first_run.py` selects runtimes and models in `build_plan`. `desktop/quick_setup.py` discovers existing engines, downloads files in parallel and installs archives in order. |
 | Debug preload or logs | `app.py` starts preload. See `startup.py` for timing and `asr/diagnostics.py` for native logs. |
 | Locate settings or repair a failed load | `paths.py`, `launcher.py` (`_load_bootstrap`), `config/settings.py`, `storage/atomic.py` |
 | Change a setting | See `config/defaults.py` for defaults, `config/normalize.py` for startup, `desktop/editor.py` for validation and `config/service.py` for `SettingsService.commit_changes`. |

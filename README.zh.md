@@ -37,6 +37,7 @@
 
 1. 从 [Releases](https://github.com/zerofdest/LiveTranslate/releases) 下载并解压缩 `Livetranslate-Windows-x64.zip`，执行 `LiveTranslate.exe`。若从源代码执行，请见[源代码启动方式](docs/INSTALLATION.md#run-from-source)。
 2. 快速配置仅适用于单张主流消费级独立显卡，例如 NVIDIA RTX 20 系列及以上或 AMD Radeon 独显，会自动下载运行包和模型。双显卡、多套驱动、核显、需要自行优化性能等复杂情况，建议选择「自定义」。 GPU 检测完成后，选择日语特化或多语言通用，再按**下载**。
+   可选择同时下载的文件数（默认 4）。快速配置依次检查默认目录、`CRISPASR_PATH`、`LLAMA_CPP_PATH` 或 `LLAMA_PATH`，再检查 `PATH`，分别沿用符合要求的引擎。如需安装 CUDA 版 llama.cpp，对应的 `cudart` 包始终紧跟在 llama.cpp ZIP 之后。
 3. 若选择自订，请在**设定 → VAD / ASR** 指定 CrispASR 目录、ASR 与两个 VAD 模型文件共用的模型路径，以及 ASR 模型。可使用各模型旁的下载按钮下载模型。接着选择播放装置、麦克风，或同时使用两者。
 4. 若要手动设定本机翻译，请在**设定 → 翻译**选择 **llama.cpp Local**，指定 llama.cpp 与 GGUF 模型的目录。若已有翻译服务，选择 **OpenAI-compatible API**，填入 API 基础网址、模型 ID，以及服务要求的 API 密钥。选择原文与目标语言后按下**确认**，再播放音讯或对麦克风说话以确认字幕。
 
