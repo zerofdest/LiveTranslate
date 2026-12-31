@@ -126,7 +126,8 @@ call "!vcvars!" -vcvars_ver=!vc_version!
 if errorlevel 1 goto :failed
 
 :: Configure the selected build template.
-set "build_dir=..\build-!profile!"
+for %%I in ("!CD!") do set "repo_name=%%~nxI"
+set "build_dir=..\build-!repo_name!-!profile!"
 echo [INFO] Configuring !profile! in !build_dir!...
 
 if /i "!profile!"=="rtx50" (
