@@ -15,7 +15,7 @@ from livetranslate.i18n import get_lang, UI_LANGUAGES
 from livetranslate.translation.configuration import (
     close_translator, prepare_translator, validate_api, validate_local,
 )
-from livetranslate.translation.local.config import LOCAL_BACKEND, local_model_config, server_command
+from livetranslate.translation.local.config import LOCAL_BACKEND, local_model_config, server_command, translation_limit_ms
 from livetranslate.translation.prompts import translation_prompts
 from livetranslate.paths import GLOSSARY_INDEX_FILE
 from livetranslate.translation.glossary import publish_glossary
@@ -318,8 +318,13 @@ class SettingsService:
             if restart or self._config is None:
                 return
             self._active = current
-            if initial or any(previous.get(key) != current.get(key) for key in _RUNTIME_KEYS):
-                self.settings_changed.emit({key: deepcopy(current[key]) for key in _RUNTIME_KEYS if key in current})
+            # A timing update must not replace the translator or drop deferred ASR history.
+            limit = translation_limit_ms(current)
+            if (initial or limit != translation_limit_ms(previous)
+                    or any(previous.get(key) != current.get(key) for key in _RUNTIME_KEYS)):
+                runtime = {key: deepcopy(current[key]) for key in _RUNTIME_KEYS if key in current}
+                runtime["max_translate_time_ms"] = limit
+                self.settings_changed.emit(runtime)
         finally:
             close_translator(candidate)
             self._publishing = False

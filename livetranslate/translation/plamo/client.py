@@ -2,6 +2,9 @@
 
 import http.client
 import json
+import socket
+import threading
+import time
 from urllib.parse import urlsplit
 
 from livetranslate.translation.protocol import (
@@ -10,10 +13,35 @@ from livetranslate.translation.protocol import (
 )
 
 
-# Only the managed client opts into a two-record response on an actual
-# PLaMo retry. An ordinary OpenAI-compatible request always gets plain JSON.
+# Private LiveTranslate headers stop at the local gateway.
+DEADLINE_HEADER = "X-LiveTranslate-Deadline-Ns"
+CONTEXT_RETRY_HEADER = "X-LiveTranslate-Without-Context"
+CALIBRATION_HEADER = "X-LiveTranslate-Calibration"
+# Only the managed client opts into a two-record response on a PLaMo empty retry.
 RETRY_HEADER = "X-LiveTranslate-Retry-Progress"
 RETRY_FORMAT = "application/x-ndjson"
+
+
+class TranslationDeadlineExceeded(TimeoutError):
+    """One local subtitle attempt exhausted its wall-clock budget."""
+
+    elapsed_ms = 0.0
+
+
+def _remaining(deadline_ns):
+    ns = deadline_ns - time.perf_counter_ns()
+    if ns <= 0:
+        raise TranslationDeadlineExceeded("Max Translate Time exceeded")
+    return ns / 1_000_000_000
+
+
+def _interrupt(sock):
+    # HTTP/1.0 can transfer ownership to response.makefile(). Closing the
+    # connection alone does not wake a thread blocked on that file's read.
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass  # The request may already have closed its private socket.
 
 
 class HTTP10Connection(http.client.HTTPConnection):
@@ -51,9 +79,19 @@ def _read_retry(response):
         raise
 
 
-def _request(host, port, path, body, content_type, timeout, *, headers=None):
+def _request(host, port, path, body, content_type, timeout, *, headers=None, deadline_ns=None):
     connection = HTTP10Connection(host, port, timeout=timeout)
+    timer = None
     try:
+        if deadline_ns is not None:
+            # This clock is shared by the GUI and gateway on the same machine.
+            # Neither partial reads nor PLaMo's retry progress reset the budget.
+            connection.timeout = min(timeout, _remaining(deadline_ns))
+            connection.connect()
+            timer = threading.Timer(_remaining(deadline_ns), _interrupt, args=(connection.sock,))
+            timer.daemon = True
+            timer.start()
+            _remaining(deadline_ns)
         connection.request("POST", path, body=body, headers={
             "Content-Type": content_type, "Connection": "close",
             **(headers or {}),
@@ -74,19 +112,36 @@ def _request(host, port, path, body, content_type, timeout, *, headers=None):
                     detail = ""
                 _raise_http_error(response.status, payload, detail)
             return json.loads(raw)
+    except Exception as exc:
+        # shutdown() may surface as EOF, a socket error or incomplete JSON.
+        if (deadline_ns is not None and time.perf_counter_ns() >= deadline_ns
+                and not isinstance(exc, TranslationDeadlineExceeded)):
+            error = TranslationDeadlineExceeded("Max Translate Time exceeded")
+            error.usage = getattr(exc, "usage", None)
+            raise error from exc
+        raise
     finally:
+        if timer is not None:
+            timer.cancel()
         connection.close()
 
 
-def request_live_translation(url, text, timeout, *, extra_slot=None, source_language=None):
+def request_live_translation(url, text, timeout, *, extra_slot=None, source_language=None,
+                             calibration=False, deadline_ns=None, without_context=False):
     parts = urlsplit(url)
     if parts.scheme != "http" or not parts.hostname:
         raise ValueError("Local translation requires a local HTTP translation endpoint")
     body = json.dumps({"messages": [text_user_message(text)]}, ensure_ascii=False).encode("utf-8")
     headers = {LIVE_TRANSLATE_HEADER: LIVE_TRANSLATE_CLIENT, RETRY_HEADER: RETRY_FORMAT}
+    if calibration:
+        headers[CALIBRATION_HEADER] = "1"
+    elif deadline_ns is not None:
+        headers[DEADLINE_HEADER] = str(deadline_ns)
+        if without_context:
+            headers[CONTEXT_RETRY_HEADER] = "1"
     if source_language is not None:
         headers[SOURCE_LANGUAGE_HEADER] = source_language
     if extra_slot is not None:
         headers[EXTRA_TARGET_HEADER] = extra_slot
     return _request(parts.hostname, parts.port or 80, parts.path or CHAT_COMPLETIONS_PATH,
-                    body, "application/json", timeout, headers=headers)
+                    body, "application/json", timeout, headers=headers, deadline_ns=deadline_ns)

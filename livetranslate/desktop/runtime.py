@@ -22,7 +22,7 @@ from livetranslate.launch_entry import RESTART_EXIT_CODE
 from livetranslate.paths import MODEL_DIR, resolve_user_path
 from livetranslate.startup import gui_step, mark
 from livetranslate.subtitles.lines import extra_target_languages
-from livetranslate.translation.local.config import LOCAL_BACKEND
+from livetranslate.translation.local.config import LOCAL_BACKEND, translation_limit_ms
 from livetranslate.translation.local.downloads import verify_model
 
 
@@ -156,6 +156,8 @@ class Runtime:
         self._prepared_update = None
         self._update_to_commit = None
         self._startup_failed = False
+        self._calibration = None
+        self._calibration_failed = False
         self._ack_revision = 0
         self._running_revision = None
         self.glossary_error = None
@@ -173,8 +175,13 @@ class Runtime:
 
     def config_status(self):
         with self._lock:
-            return {"written": self.service.revision, "acknowledged": self._ack_revision,
-                    "running": self._running_revision, "failed": self._startup_failed}
+            status = {"written": self.service.revision, "acknowledged": self._ack_revision,
+                      "running": self._running_revision, "failed": self._startup_failed}
+            if self._calibration is not None:
+                status["calibrating"] = True
+            if self._calibration_failed:
+                status["calibrationFailed"] = True
+            return status
 
     def _publish_status(self):
         self._emit("configStatus", self.config_status())
@@ -216,6 +223,104 @@ class Runtime:
         self._maintenance = threading.Thread(target=self._maintain, daemon=True,
                                              name="LiveTranslate-Desktop")
         self._maintenance.start()
+        self._schedule_calibration()
+
+    def _needs_calibration(self, force=False):
+        with self._lock:
+            settings = self.service.select("translation_backend", LOCAL_BACKEND)
+            return (not self._startup_failed and not self._stopped.is_set()
+                    and not self._restart and not self._manual_restart and not self._update_pending
+                    and self._pending is None and settings["translation_backend"] == LOCAL_BACKEND
+                    and settings[LOCAL_BACKEND]["max_translate_time_enabled"]
+                    and (force or translation_limit_ms(settings) is None))
+
+    def _schedule_calibration(self, *, force=False):
+        with self._lock:
+            if (self._running_revision is None or self._calibration is not None
+                    or not self._needs_calibration(force)):
+                return False
+            token = self._calibration = object()
+            self._calibration_failed = False
+            self._publish_status()
+            threading.Thread(target=self._calibrate_translation, args=(token, force), daemon=True,
+                             name="LiveTranslate-Calibration").start()
+            return True
+
+    def _calibrate_translation(self, token=None, force=False):
+        def current():
+            with self._lock:
+                return self._calibration is token and self._needs_calibration(force)
+
+        failed = False
+        try:
+            # The launcher reports full readiness only after all startup checks pass.
+            # Bound polling if a diagnostic event was lost during startup.
+            deadline = time.monotonic() + 300
+            failures = 0
+            while current():
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Pipeline readiness was not confirmed")
+                try:
+                    state = managed_request("startup_status")
+                    failures = 0
+                except OSError:
+                    failures += 1
+                    if failures >= 3:
+                        raise
+                    self._stopped.wait(.2)
+                    continue
+                if state["pipeline_failed"] or state["translation_failed"]:
+                    raise RuntimeError("Local pipeline startup failed")
+                if state["pipeline_ready"] and state["translation_ready"]:
+                    break
+                self._stopped.wait(.2)
+            else:
+                return
+
+            from livetranslate.pipeline.controller import timed_translation
+            from livetranslate.translation.calibration import SOURCE
+            from livetranslate.translation.configuration import prepare_translator, close_translator
+            from livetranslate.translation.local.config import local_model_config
+
+            with self._lock:
+                if not current():
+                    return
+                settings = self.service.snapshot()
+            # Use the running gateway, with separate usage counters and no history writes.
+            model = local_model_config(settings)
+            client = prepare_translator(self._config, settings, model)
+            try:
+                if not current():
+                    return
+                result, elapsed = timed_translation(
+                    client.translate, SOURCE, "en", remember=False, calibration=True)
+                if not result or client.last_plamo_warnings:
+                    raise ValueError("No complete calibration translation")
+            finally:
+                close_translator(client)
+
+            ms = 50 * math.ceil(elapsed / 50)
+            with self._lock:
+                if not current() or local_model_config(self.service.snapshot()) != model:
+                    return
+                self._commit({LOCAL_BACKEND: {"max_translate_time_by_model": {model["model"]: ms}}},
+                             origin="calibration")
+            log.info("Translation calibration: %.3f ms, Max Translate Time: %d ms", elapsed, ms)
+        except Exception as error:
+            failed = True
+            log.warning("Translation calibration skipped: %s", error)
+        finally:
+            with self._lock:
+                if token is not None and self._calibration is token:
+                    self._calibration = None
+                    self._calibration_failed = failed
+                    self._publish_status()
+
+    @staticmethod
+    def _calibration_target(settings):
+        local = settings[LOCAL_BACKEND]
+        return (settings["translation_backend"], local["model"], local["max_translate_time_enabled"],
+                translation_limit_ms(settings))
 
     def _on_commit(self, previous, current, origin):
         if origin == "startup":
@@ -225,6 +330,12 @@ class Runtime:
             self._source_generation += 1
         self._display.configure(current)
         self._emit("settings", current)
+        if origin != "calibration" and self._calibration_target(previous) != self._calibration_target(current):
+            # Invalidate an in-flight sample even on a rapid disable / re-enable.
+            # Only hot edits need a new job here. A restart calibrates at startup.
+            self._calibration = None
+            self._calibration_failed = False
+            self._schedule_calibration()
 
     def _synchronize(self, saved, restart, revision):
         was_pending = self._pending is not None
@@ -339,6 +450,11 @@ class Runtime:
                 return self._request_restart()
             if self._stopped.is_set() or self._restart or self._manual_restart or self._update_pending:
                 raise RuntimeError("Desktop runtime is closing")
+            if method == "updateTranslateTime":
+                if (params.get("model") != self.service.get(LOCAL_BACKEND)["model"]
+                        or not self._schedule_calibration(force=True)):
+                    raise ValueError(t("max_translate_time_unavailable"))
+                return True
             if method == "cancelRuntimeUpdate":
                 self._prepared_update = None
                 return True

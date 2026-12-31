@@ -102,7 +102,8 @@ class StartupTrace:
                 self._report_locked()
 
     def status(self):
-        return {"translation_ready": self.translation_ready.is_set(),
+        return {"pipeline_ready": self.ready.is_set(), "pipeline_failed": self.failed.is_set(),
+                "translation_ready": self.translation_ready.is_set(),
                 "translation_failed": self.translation_failed.is_set()}
 
     def finish(self):

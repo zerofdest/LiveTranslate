@@ -69,6 +69,11 @@ watch(() => props.settings, current => {
     if (field === 'active_model' && JSON.stringify(baseline.models) !== JSON.stringify(draft.models)) continue
     if (draft[field] === baseline[field]) draft[field] = baseline[field] = current[field]
   }
+  const times = draft.llama_cpp_local.max_translate_time_by_model
+  const saved = baseline.llama_cpp_local.max_translate_time_by_model
+  for (const [model, ms] of Object.entries(current.llama_cpp_local.max_translate_time_by_model)) {
+    if (times[model] === saved[model]) times[model] = saved[model] = ms
+  }
   for (const field of ['click_through','enabled','window_x','window_y']) {
     if (draft.subtitle_mode[field] === baseline.subtitle_mode[field]) {
       draft.subtitle_mode[field] = baseline.subtitle_mode[field] = current.subtitle_mode[field]
@@ -286,6 +291,7 @@ async function confirm() {
 provide('editor', {
   t, meta, draft, status, check, invalidate, chooseDownload, openPath, report, resetPositions,
   devices, scanning, refreshDevices, fonts, loadingFonts, ensureFonts,
+  committed: computed(() => props.settings),
 })
 
 const config = computed(() => session.configStatus)

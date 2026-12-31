@@ -74,6 +74,14 @@ def startup_values(saved):
                 "overlay_x", "overlay_y", "overlay_w", "overlay_h", "panel_x", "panel_y", "panel_h"):
         if key in saved:
             result[key] = deepcopy(saved[key])
+    # Seed the target once, before Quick Start and Custom share the first save.
+    # Later UI changes must not replace a user's translation language.
+    if not result.get("target_language"):
+        from livetranslate.i18n import UI_LANGUAGES, get_lang
+        ui = result.get("ui_lang")
+        if not isinstance(ui, str) or ui not in dict(UI_LANGUAGES):
+            ui = get_lang()
+        result["target_language"] = {"zh": "zh-hans", "zh_TW": "zh-hant"}.get(ui, ui)
     # Optional Settings-window geometry: discard malformed saved values.
     for key in ("panel_x", "panel_y", "panel_h"):
         value = result.get(key)
@@ -90,6 +98,13 @@ def startup_values(saved):
     local = {key: raw_local[key] for key in ("glossary_enabled", "glossary_revision", "glossary_prepared_path")
              if key in raw_local}
     local["model"] = selected_model(raw_local)
+    # The previous scalar had no model identity. Never apply it to another GGUF.
+    local["max_translate_time_enabled"] = raw_local.get("max_translate_time_enabled") is True
+    times = raw_local.get("max_translate_time_by_model")
+    local["max_translate_time_by_model"] = {
+        model: ms for model, ms in times.items()
+        if model in MODEL_ASSETS and (ms is None or type(ms) is int and 1 <= ms <= 2**31 - 1)
+    } if isinstance(times, dict) else {}
     local["context_turns"] = _bounded(raw_local.get("context_turns"),
         LOCAL_TRANSLATION_DEFAULTS["context_turns"], 0, MAX_CONTEXT_TURNS)
     local["glossary_path"] = str(raw_local.get("glossary_path") or "").strip()

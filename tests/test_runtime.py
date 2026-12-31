@@ -332,7 +332,7 @@ def test_hymt_gateway_lifecycle_is_managed_across_restart(monkeypatch, tmp_path)
             assert boot["saved"][LOCAL_BACKEND]["port"] == 8766
             config = gateway.service._settings.get()
             assert config.context_turns == 5
-            assert (config.source_lang, config.target_lang) == ("ja", "zh-hans")
+            assert (config.source_lang, config.target_lang) == ("en", "zh-hans")
             app.wait.return_value = 0
         return app
 

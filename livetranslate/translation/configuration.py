@@ -88,6 +88,13 @@ def validate_local(local):
     for key, low, high in (("port", 1, 65535), ("context_turns", 0, MAX_CONTEXT_TURNS), ("ctx_size", 0, _INT_MAX),
                            ("n_predict", -2, _INT_MAX), ("parallel", -1, _INT_MAX), ("cache_ram", -1, _INT_MAX)):
         _number(local, key, low, high, integer=True)
+    if type(local.get("max_translate_time_enabled", False)) is not bool:
+        raise ValueError("Invalid max_translate_time_enabled")
+    times = local.get("max_translate_time_by_model", {})
+    if not isinstance(times, dict) or any(model not in MODEL_ASSETS for model in times):
+        raise ValueError("Invalid max_translate_time_by_model")
+    for ms in times.values():
+        _number({"max_translate_time": ms}, "max_translate_time", 1, _INT_MAX, integer=True, optional=True)
     groups = local.get("model_options", {})
     if not isinstance(groups, dict):
         raise ValueError("Invalid model_options")

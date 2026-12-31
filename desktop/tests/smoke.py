@@ -300,6 +300,32 @@ def run(url, browser, tmp):
     settings.locator('nav button').nth(1).click()
     settings.wait_for_timeout(160)
     shot(settings,'translation')
+    enabled = settings.locator('#max-translate-enabled')
+    limit = settings.locator('#max-translate-time')
+    update = settings.locator('#update-translate-time')
+    slots = settings.locator('#llama-parallel')
+    assert not enabled.is_checked() and limit.is_disabled() and update.is_disabled()
+    assert slots.input_value() == '1'
+    enabled.check()
+    assert slots.input_value() == '2' and limit.is_enabled()
+    assert update.is_disabled()  # The running model still uses the original configuration.
+    slots.fill('1')
+    slots.press('Tab')
+    assert slots.input_value() == '2'
+    limit.fill('450')
+    limit.press('Tab')
+    model = settings.locator('select.font-system').first
+    old_model = model.input_value()
+    model.select_option(index=1)
+    assert limit.input_value() == ''
+    limit.fill('300')
+    limit.press('Tab')
+    model.select_option(old_model)
+    assert limit.input_value() == '450'
+    shot(settings, 'translation-limit')
+    enabled.uncheck()
+    assert slots.input_value() == '1'
+    assert not app.settings()['llama_cpp_local']['max_translate_time_enabled']
     assert font(settings.locator('textarea')) == 'Consolas'
     assert font(settings.locator('h2')) == 'Georgia'
     assert settings.locator('#hide-same-language-subtitles').is_checked()
@@ -375,6 +401,7 @@ def run(url, browser, tmp):
     assert [line['font_family'] for line in saved['subtitle_mode']['lines']] == ['Arial', '測試字型']
     assert source.read_text(encoding='utf-8') == 'invalid'
     settings.close()
+    check_update_time(open_view, engine)
     engine.setup=True
     engine.runtime=setup.Setup()
     first=open_view('main',1040,740)
@@ -432,6 +459,44 @@ def run(url, browser, tmp):
     app.close()
     assert not errors,errors
     print('PASS · bootstrap, overlay, 203 rows, hot edit, logs, subtitle drag, settings, font pickers, proxy validation, glossary recovery, setup')
+
+
+def check_update_time(open_view, engine):
+    # Simulate a running model with an existing limit and a fresh 333 ms result.
+    from livetranslate.assets import PLAMO_MODEL
+    timer = Mock(timed_translation=Mock(return_value=("ok", 333.0)))
+    saved = {'llama_cpp_local': {'max_translate_time_enabled': True,
+                                 'max_translate_time_by_model': {PLAMO_MODEL: 200}}}
+    finished = threading.Event()
+
+    def emit(event, data):
+        engine.emit(event, data)
+        if event == 'configStatus' and not data.get('calibrating'):
+            finished.set()
+
+    app = runtime.Runtime(STARTUP_CONFIG, saved, None, None, Mock(), emit)
+    app._running_revision = 0
+    engine.runtime = app
+    page = open_view('settings', 700, 740)
+    page.locator('nav button').nth(1).click()
+    update = page.locator('#update-translate-time')
+    assert update.is_enabled() and page.locator('#max-translate-time').input_value() == '200'
+    page.locator('#glossary').fill('unsaved')
+    with patch.dict(sys.modules, {'livetranslate.pipeline.controller': timer}), patch.object(
+            runtime, 'managed_request', side_effect=lambda action, **params: (
+                dict(pipeline_ready=True, pipeline_failed=False, translation_ready=True, translation_failed=False)
+                if action == 'startup_status' else acknowledge(action, **params))):
+        update.click()
+        assert finished.wait(3)
+        # The smoke bridge normally drains only on RPC. Drain background events too.
+        page.evaluate("messages=>messages.forEach(msg=>signal('backend-settings', msg))", list(engine.out.queue))
+        engine.out.queue.clear()
+        page.wait_for_function("document.querySelector('#max-translate-time').value === '350'")
+    assert page.locator('#glossary').input_value() == 'unsaved'
+    assert app.settings()['llama_cpp_local']['glossary_path'] == ''
+    assert update.is_enabled()
+    page.close()
+    app.close()
 
 
 def check_status(page):

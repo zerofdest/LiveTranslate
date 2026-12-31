@@ -255,7 +255,10 @@ class Desktop:
             raise ValueError("Restart is only available in the running overlay")
         if self.setup:
             return self.runtime.handle(method, params, self.downloads)
-        if method in {"confirmRuntimeUpdate", "cancelRuntimeUpdate"}:
+        if method == "updateTranslateTime":
+            if view != "settings":
+                raise ValueError("Only Settings can update translation timing")
+        elif method in {"confirmRuntimeUpdate", "cancelRuntimeUpdate"}:
             if view != "settings":
                 raise ValueError("Only running Settings can confirm a runtime update")
         elif method not in {"patch", "source", "commit", "disableGlossary", "restart"}:

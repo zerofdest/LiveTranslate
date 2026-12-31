@@ -18,6 +18,7 @@ from livetranslate.config.defaults import ASR_IGNORED_TEXTS, ASR_SAMPLE_RATE, DE
 from livetranslate.config.languages import same_translation_language, target_language_selection
 from livetranslate.translation.history import normalize_source
 from livetranslate.translation.protocol import PLAMO_EMPTY_AFTER_RETRY
+from livetranslate.translation.plamo.client import TranslationDeadlineExceeded
 from livetranslate.translation.translator import Translator, APITranslationError
 from livetranslate.translation.configuration import close_translator
 from livetranslate.i18n import t
@@ -39,6 +40,13 @@ class _DeferredSource:
     translator: Translator
     msg_id: int
     text: str
+
+
+def timed_translation(request, *args, **kwargs):
+    """Measure one complete client call, excluding readiness and queue waits."""
+    started = time.perf_counter_ns()
+    result = request(*args, **kwargs)
+    return result, (time.perf_counter_ns() - started) / 1_000_000
 
 
 class LiveTranslateApp:
@@ -272,16 +280,47 @@ class LiveTranslateApp:
         )
         self._check_memory_threshold(rss_mb)
 
-    def _translate_request(self, translator, text, source_lang, *, remember=True):
+    def _translate_request(self, translator, text, source_lang, *, remember=True, **timing):
         # The FIFO worker is the sole writer. Always charge the client that
         # issued this request, even if the active model changed in flight.
         try:
-            return translator.translate(text, source_lang, remember=remember)
+            return translator.translate(text, source_lang, remember=remember, **timing)
         finally:
             prompt, completion = translator.last_usage
             self._total_prompt_tokens += prompt
             self._total_completion_tokens += completion
             self._total_cost += translator.last_cost
+
+    def _timed_request(self, translator, text, source_lang, *, remember=True):
+        limit = self._runtime_settings.get("max_translate_time_ms")
+        if not limit or not translator.uses_local_gateway:
+            return timed_translation(self._translate_request, translator, text, source_lang, remember=remember)
+
+        # Pin the limit to this subtitle. Each HTTP attempt has its own budget.
+        # Delay displayed to the user includes the discarded attempt and retry.
+        started = time.perf_counter_ns()
+        for without_context in (False, True):
+            attempt = time.perf_counter_ns() if without_context else started
+            deadline = attempt + limit * 1_000_000
+            try:
+                result = self._translate_request(
+                    translator, text, source_lang, remember=remember,
+                    deadline_ns=deadline, without_context=without_context)
+                finished = time.perf_counter_ns()
+                if finished <= deadline:
+                    return result, (finished - started) / 1_000_000
+                # The transport may have finished just before the deadline, with
+                # decoding or accounting crossing it. Never publish a late result.
+            except TranslationDeadlineExceeded:
+                finished = time.perf_counter_ns()
+            elapsed = (finished - attempt) / 1_000_000
+            if without_context:
+                error = TranslationDeadlineExceeded(
+                    f"Max Translate Time exceeded on retry ({elapsed:.1f} ms, limit {limit} ms)")
+                error.elapsed_ms = (finished - started) / 1_000_000
+                raise error
+            log.warning("Translate took %.1f ms (limit %d ms), retrying once without context",
+                        elapsed, limit)
 
     def _publish_stats(self):
         if self._display:
@@ -339,9 +378,7 @@ class LiveTranslateApp:
 
         try:
             self._wait_translation_ready()
-            started = time.perf_counter()
-            translated = self._translate_request(translator, source, source_lang, remember=remember)
-            elapsed = (time.perf_counter() - started) * 1000
+            translated, elapsed = self._timed_request(translator, source, source_lang, remember=remember)
             self._translate_count += 1
             log.info("Translate (%.0fms): %s", elapsed, translated)
             warnings = translator.last_plamo_warnings if plamo else ()
@@ -349,7 +386,8 @@ class LiveTranslateApp:
         except Exception as exc:
             error = self._translation_error(exc)
             if self._display:
-                self._display.update_translation(msg_id, error, 0)
+                delay = exc.elapsed_ms if isinstance(exc, TranslationDeadlineExceeded) else 0
+                self._display.update_translation(msg_id, error, delay)
             values[target_lang] = values[""] = error
             for lang in extra_langs:
                 values.setdefault(lang, error)
@@ -364,7 +402,7 @@ class LiveTranslateApp:
             try:
                 self._wait_translation_ready()
                 extra = translator.with_target_language(lang)
-                translated = self._translate_request(extra, source, source_lang)
+                translated, _ = self._timed_request(extra, source, source_lang)
                 warnings = extra.last_plamo_warnings if plamo else ()
                 values[lang] = self._caption_translation(translated, warnings)
                 diagnostics.extend(f"[error: {lang}: {reason}]" for reason in warnings)

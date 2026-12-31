@@ -1,12 +1,12 @@
 <script setup>
 import { computed, inject, ref, watch } from 'vue'
 import { ClipboardCopy, FolderOpen, FolderSearch, ExternalLink, RotateCcw } from '@lucide/vue'
-import { pick } from '../bridge.js'
+import { pick, rpc, session } from '../bridge.js'
 import AssetPath from './AssetPath.vue'
 import ApiModels from './ApiModels.vue'
 import NumberInput from './NumberInput.vue'
 
-const { draft, meta, t, openPath, report } = inject('editor')
+const { draft, meta, t, openPath, report, committed } = inject('editor')
 const local = draft.llama_cpp_local
 const useLocal = computed(() => draft.translation_backend === 'llama_cpp_local')
 const plamo = computed(() => meta.plamoModels.includes(local.model))
@@ -29,6 +29,34 @@ function setOverride(key, enabled) {
   const id = configKey.value + '/' + key
   if (!enabled) lastOptions.set(id, options.value[key])
   options.value[key] = enabled ? lastOptions.get(id) ?? meta.hyOptions[key] : null
+}
+
+const measuring = computed(() => session.configStatus?.calibrating === true)
+const updatePending = ref(false)
+const canUpdate = computed(() => {
+  const saved = committed.value.llama_cpp_local
+  const state = session.configStatus
+  return local.max_translate_time_enabled && !session.firstRun && !state?.failed
+    && state?.running != null && state.running === state.written
+    && committed.value.translation_backend === 'llama_cpp_local'
+    && saved.max_translate_time_enabled && saved.model === local.model
+    && saved.model_path === local.model_path && saved.llama_path === local.llama_path
+})
+async function updateTime() {
+  if (!canUpdate.value || updatePending.value || measuring.value) return
+  updatePending.value = true
+  const model = local.model
+  try {
+    // Update measures only the running model. Leave all other draft fields alone.
+    local.max_translate_time_by_model[model] = committed.value.llama_cpp_local.max_translate_time_by_model[model]
+    await rpc('updateTranslateTime', { model })
+  } catch (error) { report(error) }
+  finally { updatePending.value = false }
+}
+const parallel = computed(() => local.max_translate_time_enabled && local.parallel === 1 ? 2 : local.parallel)
+function setParallel(value) {
+  // A focus/blur of the effective value must not overwrite the user's original 1.
+  if (value !== parallel.value) local.parallel = value
 }
 
 const serverParams = [
@@ -103,9 +131,26 @@ async function browseGlossary() {
         <NumberInput v-model="local.context_turns" :max="meta.maxContextTurns" />
       </label>
       <AssetPath group="translation" :label="t('local_model_path')" />
+      <div class="wide timing">
+        <label class="check" :title="t('max_translate_time_hint')">
+          <input id="max-translate-enabled" type="checkbox" v-model="local.max_translate_time_enabled">
+          {{ t('max_translate_time') }}
+        </label>
+        <NumberInput id="max-translate-time" :key="local.model" :aria-label="t('max_translate_time')"
+                     v-model="local.max_translate_time_by_model[local.model]" nullable :min="1" unit="ms"
+                     :disabled="!local.max_translate_time_enabled || measuring || updatePending" />
+        <button id="update-translate-time" :disabled="!canUpdate || measuring || updatePending"
+                :title="t(canUpdate ? 'max_translate_time_hint' : 'max_translate_time_unavailable')" @click="updateTime">
+          {{ t(measuring || updatePending ? 'max_translate_time_measuring' : 'max_translate_time_update') }}
+        </button>
+        <small v-if="local.max_translate_time_enabled" class="muted">{{ t('max_translate_time_hint') }}</small>
+        <small v-if="canUpdate && session.configStatus?.calibrationFailed" role="alert">{{ t('max_translate_time_failed') }}</small>
+      </div>
       <label v-for="[key,min,max] in serverParams" :key="key">
         --{{ key.replaceAll('_', '-') }} {{ key === 'port' ? (plamo ? '· Chat Completions' : '· llama-server') : '' }}
-        <NumberInput v-model="local[key]" :min="min" :max="max" />
+        <NumberInput v-if="key === 'parallel'" id="llama-parallel" :model-value="parallel" :min="min" :max="max"
+                     @update:model-value="setParallel" />
+        <NumberInput v-else v-model="local[key]" :min="min" :max="max" />
       </label>
       <details class="wide">
         <summary>{{ t('label_advanced_params') }}</summary>
@@ -160,6 +205,9 @@ async function browseGlossary() {
 </template>
 
 <style scoped>
+.timing { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; }
+.timing .number-field { flex:1; min-width:100px; max-width:165px; }
+.timing small { flex-basis:100%; font-size:12px; }
 .gateway { border-top:1px solid var(--border); padding-top:12px; margin-top:16px; }
 .gateway .ghost { color:var(--accent); padding-left:0; }
 .gateway .muted { font-size:12px; }

@@ -60,7 +60,7 @@ def normalize_source_language_code(value):
 
 
 def build_pfml3_prompt(source, target_lang, *, source_lang=None, prompt="",
-                       source_history="", glossary_index=None):
+                       source_history="", glossary_index=None, omit_context=False):
     """Build BOS, dataset, context, optional glossary, input, and output."""
     target_lang = normalize_language_code(target_lang)
     if target_lang is None:
@@ -70,9 +70,10 @@ def build_pfml3_prompt(source, target_lang, *, source_lang=None, prompt="",
     bits = [BOS, TAG, "dataset", MSG, "translation"]
     # The locally saved description precedes verified source history.
     # An empty description or history contributes no separator.
-    context = "\n".join(part for part in
-                        (sanitize(prompt), sanitize(source_history)) if part)
-    bits.extend((TAG, "context", MSG, context))
+    if not omit_context:
+        context = "\n".join(part for part in
+                            (sanitize(prompt), sanitize(source_history)) if part)
+        bits.extend((TAG, "context", MSG, context))
     source = sanitize(source)
     matched = glossary_index.match(source) if glossary_index is not None else ()
     if matched:

@@ -20,7 +20,10 @@ from livetranslate.translation.plamo.prompt import (
 )
 from livetranslate.translation.glossary import get_glossary_index
 from livetranslate.translation.history import SourceHistoryStore
-from livetranslate.translation.plamo.client import RETRY_FORMAT, RETRY_HEADER, _request
+from livetranslate.translation.plamo.client import (
+    CALIBRATION_HEADER, CONTEXT_RETRY_HEADER, DEADLINE_HEADER, RETRY_FORMAT, RETRY_HEADER,
+    TranslationDeadlineExceeded, _request,
+)
 from livetranslate.translation.hymt.diagnostics import write_console
 from livetranslate.translation.protocol import (
     CHAT_COMPLETIONS_PATH, EXTRA_TARGET_HEADER, FLUSHER_API_KEY,
@@ -214,6 +217,15 @@ class Handler(BaseHTTPRequestHandler):
         live_request = not flusher and self.headers.get(LIVE_TRANSLATE_HEADER) == LIVE_TRANSLATE_CLIENT
         extra_slot = self.headers.get(EXTRA_TARGET_HEADER) if live_request else None
         options = {}
+        if live_request and self.headers.get(CALIBRATION_HEADER) == "1":
+            options["calibration"] = True
+        elif live_request and DEADLINE_HEADER in self.headers:
+            raw = self.headers[DEADLINE_HEADER]
+            if not raw.isdecimal() or len(raw) > 19 or int(raw) > time.perf_counter_ns() + (2**31 * 1_000_000):
+                self.send_api_error(400, "Invalid translation deadline")
+                return
+            options["deadline_ns"] = int(raw)
+            options["without_context"] = self.headers.get(CONTEXT_RETRY_HEADER) == "1"
         # Source is per ASR segment, never a write to the committed settings.
         # External OpenAI/Flusher requests retain the gateway's configured source.
         source_language = self.headers.get(SOURCE_LANGUAGE_HEADER) if live_request else None
@@ -228,6 +240,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             translated, usage, warnings, source_lang, finish_reason = self.server.service.translate(
                 text, include_history=live_request, extra_slot=extra_slot, **options)
+        except TranslationDeadlineExceeded:
+            # The managed client shares this deadline and discards the response.
+            self.close_connection = True
+            return
         except UnknownExtraTarget as exc:
             self.send_api_error(404, str(exc))
             return
@@ -277,7 +293,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_api_error(400, str(exc))
             return
 
-        self.handle_translation(fields)
+        try:
+            self.handle_translation(fields)
+        except ConnectionError:
+            # A timed client can disconnect between the last read and response write.
+            if DEADLINE_HEADER not in self.headers:
+                raise
 
 
 class PlamoService:
@@ -308,23 +329,30 @@ class PlamoService:
         self._settings.update(settings)
 
     def translate(self, text, *, include_history=False, extra_slot=None, on_retry=None,
-                  source_language=None):
+                  source_language=None, calibration=False, deadline_ns=None, without_context=False):
         # Capture once: retries and prompt construction use one committed revision.
         settings = self._settings.get()
         effective_source = settings.source_lang if source_language is None else source_language
         source_lang = normalize_source_language_code(effective_source)
-        target_lang = request_target(settings, extra_slot)
+        target_lang = "zh-hant" if calibration else request_target(settings, extra_slot)
         if not include_history and same_translation_language(effective_source, target_lang):
             return text, {"prompt_tokens": 0, "completion_tokens": 0}, [], source_lang, "stop"
-        history = self.history_store.get_context(settings.context_turns) if include_history else ""
+        if calibration:
+            from livetranslate.translation.calibration import CONTEXT, GLOSSARY
+            history, glossary = CONTEXT, GLOSSARY
+        else:
+            history = (self.history_store.get_context(settings.context_turns)
+                       if include_history and not without_context else "")
+            glossary = get_glossary_index(self.glossary_output, settings.glossary_revision)
         pfml = build_pfml3_prompt(
             text, target_lang, source_lang=source_lang, prompt=settings.prompt,
             source_history=history,
-            glossary_index=get_glossary_index(self.glossary_output, settings.glossary_revision),
+            glossary_index=glossary, omit_context=without_context,
         )
         usage = {"prompt_tokens": 0, "completion_tokens": 0}
         try:
-            return self._complete(pfml, settings.timeout, text, source_lang, usage, on_retry)
+            return self._complete(pfml, settings.timeout, text, source_lang, usage, on_retry,
+                                  deadline_ns, without_context)
         except Exception as exc:
             # Preserve completed attempts and any usage in a backend error.
             prompt, completion = usage_counts(getattr(exc, "usage", None))
@@ -333,13 +361,14 @@ class PlamoService:
             exc.usage = usage
             raise
 
-    def _complete(self, pfml, timeout, text, source_lang, usage, on_retry):
+    def _complete(self, pfml, timeout, text, source_lang, usage, on_retry, deadline_ns, without_context):
         request_label = f"[PLaMo #{next(self._request_ids)}]"
         attempt_counts = []
         warnings = []
         translated = ""
-        for attempt in range(2):
-            attempt_label = f"{request_label} attempt={attempt + 1}/2"
+        attempts = 1 if without_context else 2
+        for attempt in range(attempts):
+            attempt_label = f"{request_label} attempt={attempt + 1}/{attempts}"
             body = json.dumps({"model": self.model, "prompt": pfml, "stop": STOP_STRINGS},
                               ensure_ascii=False).encode("utf-8")
             # Format PFML3 for console display only; the submitted body retains
@@ -357,8 +386,9 @@ class PlamoService:
             self._console(
                 f"{attempt_label} BEGIN PFML3\n{display_pfml}\n{attempt_label} END PFML3"
             )
+            timing = {"deadline_ns": deadline_ns} if deadline_ns is not None else {}
             result = _request(LOCAL_HOST, self.backend_port, "/v1/completions",
-                              body, "application/json", timeout)
+                              body, "application/json", timeout, **timing)
             reported = result.get("usage")
             prompt_tokens, completion_tokens = usage_counts(reported, missing=None)
             usage["prompt_tokens"] += prompt_tokens or 0
@@ -383,7 +413,7 @@ class PlamoService:
             translated = sanitize(output).strip() if output is not None else ""
             if translated:
                 break
-            if attempt == 0 and on_retry is not None:
+            if attempt + 1 < attempts and on_retry is not None:
                 on_retry(dict(usage))
             self._console(f"{attempt_label} WARNING: Empty PLaMo translation")
         if len(attempt_counts) > 1:

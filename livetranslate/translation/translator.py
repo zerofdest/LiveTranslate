@@ -455,8 +455,11 @@ class Translator:
         kwargs.update(extra_body)
         return kwargs
 
-    def translate(self, text: str, source_language: str | None = None, *, remember=True):
+    def translate(self, text: str, source_language: str | None = None, *, remember=True,
+                  calibration=False, deadline_ns=None, without_context=False):
         """Return one complete translation for one ASR segment."""
+        if calibration and (not self.uses_local_gateway or remember):
+            raise ValueError("Calibration requires an isolated local request")
         self._last_usage = (0, 0)
         self._last_plamo_warnings = ()
         try:
@@ -465,8 +468,11 @@ class Translator:
                     raise RuntimeError("Start LiveTranslate through its launcher to use the local translation gateway")
                 response = request_live_translation(
                     self._api_base, text, self._timeout, extra_slot=self._extra_target_slot,
-                    source_language=source_language)
+                    source_language=source_language, calibration=calibration,
+                    deadline_ns=deadline_ns, without_context=without_context)
                 result, prompt, completion = parse_chat_completion(response)
+                if calibration and response["choices"][0].get("finish_reason") != "stop":
+                    raise ValueError("Incomplete calibration translation")
                 warnings = response.get("warnings", [])
                 if isinstance(warnings, list):
                     self._last_plamo_warnings = tuple(w for w in warnings if isinstance(w, str) and w)

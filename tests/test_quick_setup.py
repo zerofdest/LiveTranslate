@@ -195,3 +195,39 @@ def test_failed_worker_stops_peers_and_keeps_settings_uncommitted(plan, monkeypa
     with pytest.raises(OSError, match="transfer failed"):
         wizard.handle("install", {"mode": "japanese"}, editor.Downloads(Mock()))
     assert not wizard.saved and not setup.SETTINGS_FILE.exists()
+
+
+@pytest.mark.parametrize("mode", ["custom", "japanese", "multilingual"])
+@pytest.mark.parametrize("system,ui,target", [
+    ("zh_TW", "zh_TW", "zh-hant"), ("zh-Hant-HK", "zh_TW", "zh-hant"),
+    ("zh_CN", "zh", "zh-hans"), ("ja_JP", "ja", "ja"),
+    ("en_US", "en", "en"), ("fr_FR", "en", "en"),
+])
+def test_detected_ui_seeds_saved_target(plan, monkeypatch, mode, system, ui, target):
+    from livetranslate import i18n
+    from livetranslate.config.snapshot import GatewaySettings
+    from livetranslate.config.defaults import PLAMO_PROFILE
+
+    monkeypatch.setattr(i18n.locale, "getdefaultlocale", lambda: (system, None))
+    monkeypatch.setattr(i18n, "_lang", i18n._detect_system_lang())
+    wizard = setup.Setup()
+    initial = wizard.settings()
+    assert initial["ui_lang"] == ui and initial["target_language"] == target
+    if mode == "custom":
+        wizard.handle("commit", {"settings": initial, "baseline": initial}, Mock())
+    else:
+        wizard.hardware = first_run.Hardware((13, 5), 16384)
+        wizard.handle("install", {"mode": mode}, Mock(quick_install=Mock(return_value=True)))
+    saved = json.loads(settings.SETTINGS_FILE.read_text(encoding="utf8"))
+    assert saved["ui_lang"] == ui and saved["target_language"] == target
+    assert GatewaySettings.from_settings(saved, PLAMO_PROFILE).target_lang == target
+
+
+def test_existing_target_survives_ui_change(plan, monkeypatch):
+    from livetranslate import i18n
+    monkeypatch.setattr(i18n, "_lang", "zh_TW")
+    wizard = setup.Setup({"target_language": "ko"})
+    assert wizard.settings()["target_language"] == "ko"
+    assert wizard.service.commit_changes({"ui_lang": "ja"})
+    assert wizard.settings()["target_language"] == "ko"
+    assert setup.Setup({"ui_lang": "zh"}).settings()["target_language"] == "zh-hans"

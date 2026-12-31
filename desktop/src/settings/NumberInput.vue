@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch } from 'vue'
+import { nextTick, ref, watch } from 'vue'
 import { bounded } from './fields.js'
 
 defineOptions({ inheritAttrs: false })
@@ -10,6 +10,7 @@ const props = defineProps({
   step: { type: Number, default: 1 },
   unit: String,
   disabled: Boolean,
+  nullable: Boolean,
 })
 const emit = defineEmits(['update:modelValue'])
 const editing = ref(false)
@@ -17,11 +18,18 @@ const text = ref(props.modelValue)
 watch(() => props.modelValue, value => { if (!editing.value) text.value = value })
 function commit() {
   editing.value = false
+  if (props.nullable && (text.value === '' || text.value == null)) {
+    text.value = null
+    emit('update:modelValue', null)
+    return
+  }
   const value = Number(text.value)
   text.value = text.value !== '' && Number.isFinite(value)
     ? bounded(value, props.min, props.max, props.step)
     : props.modelValue
   emit('update:modelValue', text.value)
+  // A derived setting can map typed input back to the current effective value.
+  nextTick(() => { if (!editing.value) text.value = props.modelValue })
 }
 </script>
 

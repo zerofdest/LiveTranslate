@@ -69,6 +69,15 @@ def local_model_config(settings):
     }
 
 
+def translation_limit_ms(settings):
+    """Return the active GGUF's budget. Sampling groups can span multiple files."""
+    local = settings.get(LOCAL_BACKEND) or {}
+    if (settings.get("translation_backend", USER_DEFAULTS["translation_backend"]) == LOCAL_BACKEND
+            and local.get("max_translate_time_enabled") is True):
+        return local.get("max_translate_time_by_model", {}).get(selected_model(local))
+    return None
+
+
 def server_command(settings):
     """Return the effective launch arguments, or None for an API backend."""
     if settings.get("translation_backend", USER_DEFAULTS["translation_backend"]) != LOCAL_BACKEND:
@@ -81,6 +90,9 @@ def server_command(settings):
             "--host", LOCAL_HOST]
     for key, default in SERVER_DEFAULTS.items():
         value = local.get(key, default)
+        # Keep the saved preference so disabling the feature restores the original launch.
+        if key == "parallel" and value == 1 and local.get("max_translate_time_enabled") is True:
+            value = 2
         argv.extend((f"--{key.replace('_', '-')}", str(value)))
 
     options = sampling_options(model, local.get("model_options") or {})
