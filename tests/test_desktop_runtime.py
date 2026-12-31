@@ -62,7 +62,7 @@ def test_editor_draft_preserves_quick_changes_and_reset_is_atomic(desktop):
              "subtitle_mode": {"window_x": 50, "window_y": 60}}
     app.handle("patch", {"changes": patch})
     first = app.handle("commit", {"baseline": baseline, "settings": {**baseline, "timeout": 12}})
-    settings = first["settings"]
+    settings = app.settings()
     assert not first["restart"]
     assert settings["target_language"] == "ja" and settings["timeout"] == 12
     assert settings["overlay_x"] == 3 and settings["subtitle_mode"]["window_x"] == 50
@@ -88,15 +88,15 @@ def test_source_switch_verifies_optional_download_and_remembers_dismissal(deskto
     (tmp_path / asset.filename).write_bytes(b"invalid")
     result = app.handle("source", request)
     assert result["needsDownload"] == HAAS_ASR_MODEL and result["directory"] == str(tmp_path)
-    assert result["settings"]["asr_language"] == "ja"
-    assert result["settings"][CRISPASR_SETTINGS]["asr_model"] == ASR_DEFAULT
+    assert app.settings()["asr_language"] == "ja"
+    assert app.settings()[CRISPASR_SETTINGS]["asr_model"] == ASR_DEFAULT
     app.handle("source", {**request, "dismiss": True})
     app.handle("source", {"language": "en"})
     assert "needsDownload" not in app.handle("source", request)
     (tmp_path / asset.filename).write_bytes(b"valid")
     assert app.handle("source", request)["needsConfirm"] == HAAS_ASR_MODEL
     reply = app.handle("source", {**request, "confirm": True})
-    assert reply["restart"] and reply["settings"][CRISPASR_SETTINGS]["asr_model"] == HAAS_ASR_MODEL
+    assert reply["restart"] and app.settings()[CRISPASR_SETTINGS]["asr_model"] == HAAS_ASR_MODEL
     assert app.close() == RESTART_EXIT_CODE
 
 

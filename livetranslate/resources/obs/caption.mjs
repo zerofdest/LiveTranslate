@@ -1,27 +1,26 @@
 // Shared caption selection and timing. No DOM, Vue, OBS or transport dependencies.
-export function lineText(row, line, lines) {
-  if (row.original_only) {
-    const enabled = lines?.filter(item => item.enabled) || [line]
-    const selected = enabled.find(item => item.type === 'original')
-      || enabled.find(item => item.type === 'primary_translation') || enabled[0]
-    return line === selected ? row.text || '' : ''
-  }
-  if (line.type === 'original') return row.text || ''
-  if (line.type === 'primary_translation') return [row.translations?.[''], row.diagnostics].filter(Boolean).join(' ')
-  if (line.type === 'translation' && line.lang) return row.translations?.[line.lang] || ''
+function lineText(row, line, originalOnlyLine) {
+  if (row.original_only) return line === originalOnlyLine ? row.text : ''
+  if (line.type === 'original') return row.text
+  // The pipeline attaches diagnostics to the affected translation before publication.
+  if (line.type === 'primary_translation') return row.translations['']
+  if (line.type === 'translation' && line.lang) return row.translations[line.lang]
   return ''
 }
 
 export function captionLines(rows, config) {
-  return config.lines.filter(line => line.enabled).map(line => ({
-    line, text: rows.map(row => lineText(row, line, config.lines)).filter(Boolean).join(' | '),
+  const lines = config.lines.filter(line => line.enabled)
+  const originalOnlyLine = lines.find(line => line.type === 'original')
+    || lines.find(line => line.type === 'primary_translation') || lines[0]
+  return lines.map(line => ({
+    line, text: rows.map(row => lineText(row, line, originalOnlyLine)).filter(Boolean).join(' | '),
   }))
 }
 
 export function holdTime(row, config) {
   if (!row) return 0
-  const lengths = config.lines.filter(line => line.enabled && line.type !== 'original')
-    .map(line => Array.from(lineText(row, line, config.lines)).length)
+  const lengths = captionLines([row], config).filter(({line}) => line.type !== 'original')
+    .map(({text}) => Array.from(text).length)
   const count = Math.max(0, ...lengths)
   if (count < config.translation_length_threshold_1) return config.min_display_ms_short
   if (count < config.translation_length_threshold_2) return config.min_display_ms_medium
@@ -54,7 +53,7 @@ export function advanceCaption(state, config, now, incoming = [], age = 0, key =
   } else if (rows.length && (pending || newest)) {
     const holdEnabled = [config.min_display_ms_short, config.min_display_ms_medium,
       config.min_display_ms_long].some(ms => ms > 0)
-    if (holdTime(rows.at(-1), config) > now - shownAt) {
+    if (holdEnabled && holdTime(rows.at(-1), config) > now - shownAt) {
       if (newest) pending = newest // Only the most recent waiting row survives.
     } else {
       const queued = pending

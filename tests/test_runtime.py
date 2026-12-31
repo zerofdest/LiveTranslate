@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from livetranslate.assets import ASR_MODELS, CRISPASR_PACKAGES, VAD_MODELS, LLAMA_PACKAGES, MODEL_ASSETS
-from livetranslate.translation.local.downloads import DownloadCancelled, download_asset, verify_model
+from livetranslate.translation.local.downloads import DownloadCancelled, download_model, verify_model, prepare_download, install_prepared
 
 MODELS = (*ASR_MODELS.values(), *(part for pair in VAD_MODELS.values() for part in pair),
           *MODEL_ASSETS.values())
@@ -24,7 +24,12 @@ def download(payload, asset, directory, *, cancelled=None, progress=None, length
     context.__enter__ = Mock(return_value=response)
     context.__exit__ = Mock(return_value=False)
     with patch("httpx.stream", return_value=context):
-        download_asset(asset, directory, cancelled or Event(), progress or Mock(), Mock())
+        cancel = cancelled or Event()
+        if asset.runtime_executable:
+            prepare_download(asset, directory, cancel, progress or Mock())
+            install_prepared((asset,), directory, cancel, Mock())
+        else:
+            download_model(asset, directory, cancel, progress or Mock())
 
 
 def test_every_model_is_pinned_to_a_revision_and_file_digest():

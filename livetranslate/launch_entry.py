@@ -5,22 +5,15 @@ RESTART_EXIT_CODE = 75
 LAUNCHED_ENV = "LIVETRANSLATE_LAUNCHED"
 
 
-def _python_module_command(module, *args):
+def launch_command(*args):
+    """Run the same application options from source and the bundled executable."""
     import sys
 
     if getattr(sys, "frozen", False):
-        # sys.executable is the onedir launcher. It only accepts application
-        # options, including the two dedicated GUI entry points below.
-        roles = {
-            "livetranslate": (),
-            "livetranslate.app": ("--app",),
-            "livetranslate.first_run": ("--first-run",),
-        }
-        return [sys.executable, *roles[module], *args]
+        return [sys.executable, *args]
 
     from livetranslate.paths import PYCACHE_DIR
-
-    return [sys.executable, "-X", f"pycache_prefix={PYCACHE_DIR}", "-m", module, *args]
+    return [sys.executable, "-X", f"pycache_prefix={PYCACHE_DIR}", "-m", "livetranslate", *args]
 
 
 def main(entry_ns=None):
@@ -67,7 +60,7 @@ def main(entry_ns=None):
             from livetranslate.app import main as run_app
             return run_app()
         if args.first_run:
-            from livetranslate.first_run import main as run_setup
+            from livetranslate.desktop.setup import main as run_setup
             return run_setup()
         if args.asr_log_tab:
             from livetranslate.terminal_tabs import _run_asr_log_tab

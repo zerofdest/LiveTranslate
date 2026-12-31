@@ -19,22 +19,15 @@ from livetranslate.config.defaults import (
 from livetranslate.translation.prompts import format_translation_prompt
 from livetranslate.translation.plamo.client import request_live_translation
 from livetranslate.translation.local.config import EXTRA_TARGET_SLOTS
-from livetranslate.translation.protocol import text_user_message, usage_counts
+from livetranslate.translation.protocol import RESERVED_CHAT_FIELDS, text_user_message, usage_counts
 from livetranslate.translation.history import normalize_source
 from livetranslate.config.ipc import managed_request
 
 log = logging.getLogger("LiveTranslate.TL")
 
 
-def _api_timeout(timeout):
-    """Apply the same HTTP phase timeouts at construction and hot update."""
-    import httpx
-
-    return httpx.Timeout(timeout, connect=API_CONNECT_TIMEOUT)
-
-
 def make_api_client(
-    api_base: str, api_key: str, proxy: str = API_MODEL_DEFAULTS["proxy"], timeout=API_TIMEOUT
+    api_base: str, api_key: str, proxy: str = API_MODEL_DEFAULTS["proxy"]
 ) -> httpx.Client:
     """One reusable client; HTTPX transport does not retry by default."""
     import httpx
@@ -55,7 +48,6 @@ def make_api_client(
     kwargs = {
         "base_url": api_base,
         "headers": headers,
-        "timeout": _api_timeout(timeout),
         "trust_env": proxy not in ("none", "", None),
         "follow_redirects": proxy == "system",
     }
@@ -95,7 +87,9 @@ def request_chat_completion(client, payload, timeout):
     import httpx
 
     try:
-        response = client.post("chat/completions", json=payload, timeout=_api_timeout(timeout))
+        # The shared client can outlive a timeout edit.
+        limits = httpx.Timeout(timeout, connect=API_CONNECT_TIMEOUT)
+        response = client.post("chat/completions", json=payload, timeout=limits)
         response.raise_for_status()
     except httpx.TimeoutException as exc:
         raise APITranslationTimeout(f"Request timed out: {exc}") from exc
@@ -126,17 +120,17 @@ def request_chat_completion(client, payload, timeout):
 
     try:
         data = response.json()
-    except (ValueError, UnicodeError) as exc:
+    except ValueError as exc:
         raise APITranslationResponseError(f"Invalid API response: {exc}") from exc
     return parse_chat_completion(data)
 
 
 def parse_chat_completion(data):
     """Extract the text and usage shared by local and remote completions."""
-    usage = data.get("usage") if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        raise APITranslationResponseError("Invalid API response: expected a JSON object")
+    usage = data.get("usage")
     try:
-        if not isinstance(data, dict):
-            raise ValueError("expected a JSON object")
         choices = data.get("choices")
         if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
             raise ValueError("missing or empty choices")
@@ -146,15 +140,9 @@ def parse_chat_completion(data):
         content = message.get("content")
         if content is not None and not isinstance(content, str):
             raise ValueError("invalid message.content")
-    except (ValueError, UnicodeError) as exc:
+    except ValueError as exc:
         raise APITranslationResponseError(f"Invalid API response: {exc}", usage=usage) from exc
     return (content or "").strip(), *usage_counts(usage)
-
-
-def translation_extra_body(extra_body):
-    """Reserve messages and complete-response mode for the translator."""
-    return {k: v for k, v in dict(extra_body or {}).items()
-            if k not in ("messages", "stream", "stream_options")}
 
 
 def _per_token(price):
@@ -272,7 +260,7 @@ class Translator:
         self._output_rate = _per_token(output_price)
         self._prompt_profile = prompt_profile
         self._client = (None if self.uses_local_gateway else
-                        make_api_client(api_base, api_key, proxy, timeout=timeout))
+                        make_api_client(api_base, api_key, proxy))
         self._owns_client = True
         self._timeout = timeout
         self._api_base = api_base or ""
@@ -294,7 +282,7 @@ class Translator:
         self._max_tokens = max_tokens
         self._temperature = temperature
         self._overrides = {k: v for k, v in (overrides or {}).items() if v is not None}
-        self._extra_body = translation_extra_body(extra_body)
+        self._extra_body = {k: v for k, v in (extra_body or {}).items() if k not in RESERVED_CHAT_FIELDS}
         if self._overrides:
             log.info(f"Translator overrides: {self._overrides}")
         if self._extra_body:
@@ -419,8 +407,6 @@ class Translator:
             del self._history[:-self._context_turns]
 
     def _build_request_kwargs(self, system_prompt, text):
-        if self.uses_local_gateway:
-            raise RuntimeError("Local translation requests are built by the gateway client")
         kwargs = dict(
             model=self._model,
             max_tokens=self._max_tokens,
@@ -436,8 +422,7 @@ class Translator:
         if is_openai_endpoint(self._api_base):
             kwargs["max_completion_tokens"] = kwargs.pop("max_tokens")
         extra_body = thinking_disable_body(self._thinking_style)
-        if self._extra_body:
-            extra_body.update(self._extra_body)
+        extra_body.update(self._extra_body)
         if self._json_response:
             kwargs["response_format"] = {
                 "type": "json_schema",

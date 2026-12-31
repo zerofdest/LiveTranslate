@@ -66,8 +66,9 @@ const title = computed(() => t('tab_' + tab.value))
 watch(() => props.settings, current => {
   if (!current) return
   for (const field of ['target_language', 'asr_language', 'active_model']) {
+    if (current[field] === baseline[field] || draft[field] !== baseline[field]) continue
     if (field === 'active_model' && JSON.stringify(baseline.models) !== JSON.stringify(draft.models)) continue
-    if (draft[field] === baseline[field]) draft[field] = baseline[field] = current[field]
+    draft[field] = baseline[field] = current[field]
   }
   const times = draft.llama_cpp_local.max_translate_time_by_model
   const saved = baseline.llama_cpp_local.max_translate_time_by_model
@@ -216,13 +217,13 @@ async function openRepair(group) {
 async function chooseDownload(group, confirming = false) {
   if (closed || resolveChoice || (busy.value && !confirming)) return false
   const engine = group.replace(/_cuda$/, '')
-  const [path, key] = assetTarget(draft, engine)
+  const [path, key] = assetTarget(draft, engine, meta)
   const cuda = engine !== group
   const keys = Object.keys(meta.assets[group])
-  const suggested = cuda ? status[engine]?.cuda?.package : status[engine]?.package
-  const preferred = keys.includes(suggested) ? suggested : null
+  const info = cuda ? status[engine]?.cuda : status[engine]
+  const preferred = keys.includes(info?.package) ? info.package : keys[0]
   const directory = path?.trim() || meta.folders[group]
-  choice.value = { group, engine, directory, cuda, info:cuda ? status[engine]?.cuda : status[group], key:key || preferred || keys[0], runtime:!key }
+  choice.value = { group, engine, directory, cuda, info, key:key || preferred, runtime:!key }
   copied.value = false
   await nextTick()
   if (closed) return false

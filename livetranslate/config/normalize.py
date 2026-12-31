@@ -14,9 +14,13 @@ from livetranslate.asr.local_settings import (
 )
 from livetranslate.translation.history import MAX_CONTEXT_TURNS
 from livetranslate.translation.local.config import LOCAL_BACKEND, selected_model, sampling_key, sampling_options
-from livetranslate.assets import ASR_DEFAULT, ASR_MODELS, MODEL_ASSETS, VAD_DEFAULT
+from livetranslate.assets import ASR_DEFAULT, ASR_MODELS, MODEL_ASSETS
 from livetranslate.paths import CRISPASR_DIR, MODEL_DIR, LLAMA_DIR
-from livetranslate.subtitles.defaults import _merge_settings
+
+
+def _merge_settings(defaults, saved):
+    values = saved if isinstance(saved, dict) else {}
+    return {key: deepcopy(values.get(key, default)) for key, default in defaults.items()}
 
 
 def _bounded(value, default, lower, upper, *, integer=True):
@@ -27,7 +31,8 @@ def _bounded(value, default, lower, upper, *, integer=True):
 
 
 def _path(value, default):
-    return str(value).strip() if value and str(value).strip() != str(default) else ""
+    path = str(value or "").strip()
+    return "" if path == str(default) else path
 
 
 def ui_font_family(value):
@@ -39,8 +44,7 @@ def startup_asr(saved):
     raw_asr = saved.get(CRISPASR_SETTINGS)
     raw_asr = raw_asr if isinstance(raw_asr, dict) else {}
     model = raw_asr.get("asr_model")
-    asr = {"asr_model": model if isinstance(model, str) and model in ASR_MODELS else ASR_DEFAULT,
-           "vad_model": VAD_DEFAULT}
+    asr = {"asr_model": model if isinstance(model, str) and model in ASR_MODELS else ASR_DEFAULT}
     for key, default in (("crispasr_path", CRISPASR_DIR), ("model_path", MODEL_DIR)):
         asr[key] = _path(raw_asr.get(key), default)
     asr_ranges = {
@@ -68,20 +72,20 @@ def startup_asr(saved):
 
 def startup_values(saved):
     """Return the effective settings; never write defaults back implicitly."""
-    result = {key: saved.get(key, value) for key, value in USER_DEFAULTS.items()}
-    for key in ("ui_lang", "models", "asr_language", "target_language", "translation_prompts",
+    from livetranslate.i18n import UI_LANGUAGE_CODES, get_lang
+
+    result = _merge_settings(USER_DEFAULTS, saved)
+    for key in ("models", "asr_language", "translation_prompts",
                 ASR_LANGUAGE_MODELS_KEY, HAAS_REMINDER_DISMISSED,
                 "overlay_x", "overlay_y", "overlay_w", "overlay_h", "panel_x", "panel_y", "panel_h"):
         if key in saved:
             result[key] = deepcopy(saved[key])
-    # Seed the target once, before Quick Start and Custom share the first save.
-    # Later UI changes must not replace a user's translation language.
-    if not result.get("target_language"):
-        from livetranslate.i18n import UI_LANGUAGES, get_lang
-        ui = result.get("ui_lang")
-        if not isinstance(ui, str) or ui not in dict(UI_LANGUAGES):
-            ui = get_lang()
-        result["target_language"] = {"zh": "zh-hans", "zh_TW": "zh-hant"}.get(ui, ui)
+    ui = saved.get("ui_lang")
+    if not isinstance(ui, str) or ui not in UI_LANGUAGE_CODES:
+        ui = get_lang()
+    result["ui_lang"] = ui
+    # Only seed the target at startup. Later UI edits preserve a selected target.
+    result["target_language"] = saved.get("target_language") or {"zh": "zh-hans", "zh_TW": "zh-hant"}.get(ui, ui)
     # Optional Settings-window geometry: discard malformed saved values.
     for key in ("panel_x", "panel_y", "panel_h"):
         value = result.get(key)
@@ -98,12 +102,11 @@ def startup_values(saved):
     local = {key: raw_local[key] for key in ("glossary_enabled", "glossary_revision", "glossary_prepared_path")
              if key in raw_local}
     local["model"] = selected_model(raw_local)
-    # The previous scalar had no model identity. Never apply it to another GGUF.
     local["max_translate_time_enabled"] = raw_local.get("max_translate_time_enabled") is True
     times = raw_local.get("max_translate_time_by_model")
     local["max_translate_time_by_model"] = {
         model: ms for model, ms in times.items()
-        if model in MODEL_ASSETS and (ms is None or type(ms) is int and 1 <= ms <= 2**31 - 1)
+        if model in MODEL_ASSETS and (ms is None or (type(ms) is int and 1 <= ms <= 2**31 - 1))
     } if isinstance(times, dict) else {}
     local["context_turns"] = _bounded(raw_local.get("context_turns"),
         LOCAL_TRANSLATION_DEFAULTS["context_turns"], 0, MAX_CONTEXT_TURNS)
@@ -128,19 +131,18 @@ def startup_values(saved):
     local["model_options"] = options
     result[LOCAL_BACKEND] = local
 
-    raw_style = saved.get("style")
-    style = {**DEFAULT_STYLE, **raw_style} if isinstance(raw_style, dict) else DEFAULT_STYLE.copy()
-    for key in ("bg_opacity", "header_opacity"):
-        value = _bounded(style[key], DEFAULT_STYLE[key], 0, 255)
-        style[key] = round(round(value / 255 * 100) / 100 * 255)
-    for key, low, high in (("border_radius", 0, 30), ("original_font_size", 6, 24),
+    style = _merge_settings(DEFAULT_STYLE, saved.get("style"))
+    for key, low, high in (("bg_opacity", 0, 255), ("header_opacity", 0, 255),
+                           ("border_radius", 0, 30), ("original_font_size", 6, 24),
                            ("translation_font_size", 6, 24), ("window_opacity", 30, 100)):
         style[key] = _bounded(style[key], DEFAULT_STYLE[key], low, high)
-    if style["preset"] not in {*STYLE_PRESETS, "custom"}:
+    if not isinstance(style["preset"], str) or style["preset"] not in STYLE_PRESETS:
         style["preset"] = "custom"
     result["style"] = style
-    raw_subtitle = saved.get("subtitle_mode")
-    subtitle = _merge_settings(DEFAULT_SUBTITLE_WIN_SETTINGS, raw_subtitle if isinstance(raw_subtitle, dict) else None)
+    subtitle = _merge_settings(DEFAULT_SUBTITLE_WIN_SETTINGS, saved.get("subtitle_mode"))
+    lines = subtitle["lines"]
+    if not isinstance(lines, list) or not all(isinstance(line, dict) for line in lines):
+        subtitle["lines"] = deepcopy(DEFAULT_SUBTITLE_WIN_SETTINGS["lines"])
     subtitle["obs_enabled"] = subtitle["obs_enabled"] is True
     port = subtitle["obs_port"]
     if type(port) is not int or not OBS_MIN_PORT <= port <= 65535:

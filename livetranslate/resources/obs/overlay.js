@@ -120,12 +120,9 @@ import { captionLines, createCaptionTimeline, rgba } from './caption.mjs';
   function receive(event) {
     const {config: next, rows, age, generation: nextGeneration} = JSON.parse(event.data);
     config = next;
-    if (generation !== nextGeneration) {
-      timeline.clear();
-      generation = nextGeneration;
-    }
-    if (!rows.length) timeline.clear();
-    timeline.configure(config, rows, age);
+    if (generation !== nextGeneration || !rows.length) timeline.clear();
+    generation = nextGeneration;
+    if (rows.length) timeline.configure(config, rows, age);
   }
 
   function connect() {

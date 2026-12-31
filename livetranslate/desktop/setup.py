@@ -1,8 +1,6 @@
 """First-run protocol. No ASR/translation worker is launched before commit."""
 from contextlib import suppress
-from copy import deepcopy
 
-from livetranslate.config.defaults import STARTUP_CONFIG
 from livetranslate.config.first_run import build_plan, detect_hardware
 from livetranslate.config.service import SettingsService
 from livetranslate.i18n import t
@@ -15,7 +13,7 @@ class Setup:
     def __init__(self, saved=None, repair=None, update_error=None):
         self.repair = repair
         self.update_error = update_error
-        self.service = SettingsService(deepcopy(STARTUP_CONFIG), saved or {})
+        self.service = SettingsService(saved_settings=saved or {})
         self.hardware = None
         self.saved = False
 
@@ -48,12 +46,10 @@ class Setup:
             changes, baseline = params["settings"], params["baseline"]
         if not self.repair and SETTINGS_FILE.exists():
             raise ValueError("Settings already exist")
-        extra = None
-        if method == "commit" and params.get("resetPositions"):
-            extra = {"overlay_x": None, "overlay_y": None,
-                     "subtitle_mode": {"window_x": None, "window_y": None}}
-        result = self.service.commit_changes(changes, baseline=baseline, origin="setup", force_write=True,
-                                             force_glossary=method == "commit", extra_changes=extra)
+        result = self.service.commit_changes(
+            changes, baseline=baseline, origin="setup", force_write=True, force_glossary=method == "commit",
+            reset_positions=method == "commit" and params.get("resetPositions"),
+        )
         if result.glossary_error:
             return {"restart": False, "glossaryError": result.glossary_error}
         if not result:
@@ -64,7 +60,7 @@ class Setup:
                 if target.asset.runtime_executable:
                     with suppress(OSError):
                         partial_path(target.asset, target.directory).unlink(missing_ok=True)
-        return {"restart": True, "settings": self.settings()}
+        return {"restart": True}
 
     def close(self):
         return RESTART_EXIT_CODE if self.saved else 0

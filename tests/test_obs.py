@@ -81,6 +81,8 @@ def test_obs_is_an_independent_subtitle_consumer(tmp_path):
                 state = snapshot(stream)
                 assert [row["text"] for row in state["rows"]] == ["二", "三\n<字幕>"]
                 assert state["rows"][-1]["translations"]["zh-hant"] == "第三句"
+                assert [row["seq"] for row in state["rows"]] == [2, 3]
+                assert all("revision" not in row for row in state["rows"])
                 style = state["config"]
                 assert style["enabled"] and "window_x" not in style
                 assert style["min_display_ms_long"] == cfg["subtitle_mode"]["min_display_ms_long"]

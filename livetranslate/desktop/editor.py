@@ -12,7 +12,7 @@ from livetranslate.asr.local_settings import parse_crispasr_version, version_sta
 from livetranslate.config.defaults import SUBTITLE_LINE_DEFAULTS
 from livetranslate.desktop.metadata import ASSETS, BENCHMARK, FLUSHER, FOLDERS, RELEASES
 from livetranslate.i18n import t
-from livetranslate.launch_entry import _python_module_command
+from livetranslate.launch_entry import launch_command
 from livetranslate.paths import APP_DIR, GLOSSARY_DIR, resolve_user_path
 from livetranslate.subtitles.defaults import effective_subtitle_settings
 from livetranslate.assets import (
@@ -20,7 +20,7 @@ from livetranslate.assets import (
 )
 from livetranslate.cuda import resolve_cuda, dll_version, runtime_env
 from livetranslate.translation.local.config import LLAMA_SERVER_EXECUTABLE, LOCAL_BACKEND
-from livetranslate.translation.local.downloads import (DownloadCancelled, download_asset, library_receipt, verify_model,
+from livetranslate.translation.local.downloads import (DownloadCancelled, download_model, library_receipt, verify_model,
     prepare_download, stage_local_files, install_prepared)
 
 
@@ -71,8 +71,8 @@ def _engine(group, directory, env):
     is_asr = group == "crispasr"
     name = CRISPASR_EXECUTABLE if is_asr else LLAMA_EXECUTABLE
     exe = directory / name
-    dll_only = is_asr and not exe.is_file() and (directory / "crispasr.dll").is_file()
-    if not exe.is_file() and not dll_only:
+    has_cli = exe.is_file()
+    if not has_cli and not (is_asr and (directory / "crispasr.dll").is_file()):
         return _validation_result(False, "crispasr_missing" if is_asr else "local_llama_missing")
     if not is_asr and not (directory / LLAMA_SERVER_EXECUTABLE).is_file():
         return _validation_result(False, "local_llama_server_missing")
@@ -85,11 +85,11 @@ def _engine(group, directory, env):
         if receipt:
             version, variant = receipt
             return {**_crisp_version(version), "variant": variant}
-    command = (_python_module_command("livetranslate", "--crisp-version", str(directory))
-               if dll_only else [str(exe), "--version"])
+    command = (launch_command("--crisp-version", str(directory))
+               if not has_cli else [str(exe), "--version"])
     try:
         output = subprocess.run(
-            command, cwd=APP_DIR if dll_only else directory, env=env, check=True, timeout=5,
+            command, cwd=APP_DIR if not has_cli else directory, env=env, check=True, timeout=5,
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, encoding="utf-8", errors="replace",
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -118,6 +118,11 @@ def startup_repair(settings):
     return None
 
 
+def _assets(group, key):
+    item = ASSETS[group][key]
+    return item if isinstance(item, tuple) else (item,)
+
+
 def validate(settings, group="all"):
     asr, local = settings["crispasr_local"], settings[LOCAL_BACKEND]
     targets = {
@@ -136,8 +141,7 @@ def validate(settings, group="all"):
         if model is None:
             results[key] = _probe(key, directory)
         else:
-            asset = ASSETS[key][model]
-            assets = asset if isinstance(asset, tuple) else (asset,)
+            assets = _assets(key, model)
             missing = [item.filename for item in assets if not (directory / item.filename).is_file()]
             invalid = [] if missing else [
                 item.filename for item in assets if not verify_model(item, directory / item.filename)
@@ -219,8 +223,7 @@ RUNTIME_GROUPS = frozenset(("crispasr", "llama", "crispasr_cuda", "llama_cuda"))
 def runtime_catalog(group):
     if group not in RUNTIME_GROUPS:
         raise ValueError("Unknown runtime group")
-    return {asset.filename: asset for item in ASSETS[group].values()
-            for asset in (item if isinstance(item, tuple) else (item,))}
+    return {asset.filename: asset for key in ASSETS[group] for asset in _assets(group, key)}
 
 
 def runtime_plan(group, directory, filenames):
@@ -283,11 +286,15 @@ class Downloads:
         return install(plan, changes, parallel, self._cancel, self.emit, _probe)
 
     @_exclusive_download
-    def install(self, targets):
-        for i, (asset, folder) in enumerate(targets, start=1):
-            progress = self._progress(f"{i}/{len(targets)} · {asset.filename}")
+    def asset(self, group, key, directory=""):
+        if group in RUNTIME_GROUPS:
+            raise ValueError("Use the runtime installer for engine packages")
+        folder = resolve_user_path(directory or FOLDERS[group])
+        assets = _assets(group, key)
+        for i, asset in enumerate(assets, 1):
+            progress = self._progress(f"{i}/{len(assets)} · {asset.filename}")
             progress(-1)
-            download_asset(asset, folder, self._cancel, progress, partial(progress, -1, True))
+            download_model(asset, folder, self._cancel, progress)
         return not self._cancel.is_set()
 
     @_exclusive_download
@@ -301,8 +308,7 @@ class Downloads:
                 lambda title, percent: self.emit("progress", {"title": title, "percent": percent,
                                                              "installing": False, "verifying": True}))
         else:
-            item = ASSETS[group][key]
-            assets = item if isinstance(item, tuple) else (item,)
+            assets = _assets(group, key)
             for i, asset in enumerate(assets, 1):
                 progress = self._progress(f"{i}/{len(assets)} · {asset.filename}")
                 progress(-1)
@@ -327,11 +333,3 @@ class Downloads:
         assets, folder = runtime_plan(**plan)
         self._publish_runtime(assets, folder)
         return True
-
-    def asset(self, group, key, directory=""):
-        if group in RUNTIME_GROUPS:
-            raise ValueError("Use the runtime installer for engine packages")
-        item = ASSETS[group][VAD_DEFAULT if group == "vad" else key]
-        assets = item if isinstance(item, tuple) else (item,)
-        folder = resolve_user_path(directory or FOLDERS[group])
-        return self.install([(asset, folder) for asset in assets])

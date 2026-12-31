@@ -48,7 +48,7 @@ function overlay(options = {}) {
 test('OBS displays complete captions, errors and diagnostics without style changes resetting time', () => {
   const view = overlay({sentences:2})
   const a = {seq:1, text:'一', translations:{'':'[error: timeout]'}}
-  const b = {seq:2, text:'二', translations:{'':'two'}, diagnostics:'[error: fallback]'}
+  const b = {seq:2, text:'二', translations:{'':'two [error: fallback]'}}
   view.send([a, b])
   assert.deepEqual(view.lines(), ['一 | 二', '[error: timeout] | two [error: fallback]'])
   view.tick(900)
@@ -73,8 +73,11 @@ test('OBS keeps the current caption and replaces only the newest waiting row', (
   assert.deepEqual(view.lines(), ['一', 'first'])
   view.tick(101)
   assert.deepEqual(view.lines(), ['三', 'third'])
-  view.send([])
+  view.send([], 0, 1)
+  view.tick(500)
   assert.deepEqual(view.lines(), [])
+  view.send([a], 0, 1)
+  assert.deepEqual(view.lines(), ['一', 'first'])
 })
 
 test('OBS clears held history when clear and the next caption coalesce in SSE', () => {
@@ -86,7 +89,7 @@ test('OBS clears held history when clear and the next caption coalesce in SSE', 
 })
 
 test('OBS shows an original-only row once in source-first or translation-only layouts', () => {
-  const row = {seq:1, revision:1, text:'こんにちは',translations:{},original_only:true}
+  const row = {seq:1, text:'こんにちは',translations:{},original_only:true}
   const both = overlay({lines:[
     {type:'primary_translation',enabled:true},
     {type:'original',enabled:true},

@@ -43,7 +43,6 @@ export function useQuick(meta) {
     const name=result.needsDownload || result.needsConfirm
     if (!name) return apply(result)
     if (result.needsDownload) {
-      await win.show()
       const options=[[false,t('local_cancel')]]
       if (name===meta.haasModel) options.push(['dismiss',t('dismiss_reminder')])
       options.push([true,t('local_download')])
@@ -78,9 +77,8 @@ export function useQuick(meta) {
     const status = await rpc('validate',{settings:next,group:'all'})
     for (const [group,item] of Object.entries(status)) {
       if (item.ready) continue
-      const [path, model] = assetTarget(next, group) || []
+      const [path, model] = assetTarget(next, group, meta) || []
       if (!model) { notify(validationMessage(item.repair ? item.cuda : item)); return show('settings') }
-      await win.show()
       if (!await ask(validationMessage(item),[[false,t('local_cancel')],[true,t('local_download')]])) return
       if (!await download(group,model,path?.trim() || meta.folders[group])) return
     }
@@ -102,8 +100,9 @@ export function useQuick(meta) {
     sendIntent()
   }
   async function select(key,value) {
-    if(key==='ui' && lists.value.ui.some(([v])=>v===value)) return openEditor({language:value})
-    if (busy.value || selected.value[key]===value || !lists.value[key]?.some(([v])=>v===value)) return
+    if (!lists.value[key]?.some(([v])=>v===value)) return
+    if (key==='ui') return openEditor({language:value})
+    if (busy.value || selected.value[key]===value) return
     busy.value=true
     try {
       if (key==='source') await source(value)

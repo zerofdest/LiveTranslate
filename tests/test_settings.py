@@ -11,7 +11,7 @@ from livetranslate.config.defaults import DEFAULT_TARGET_LANGUAGE, STARTUP_CONFI
 from livetranslate.config.service import SettingsService, active_model_for
 from livetranslate.pipeline import controller
 from livetranslate.translation.glossary import GlossaryIndex
-from livetranslate.assets import ASR_DEFAULT, HAAS_ASR_MODEL, PLAMO_8B_MODEL, VAD_DEFAULT
+from livetranslate.assets import ASR_DEFAULT, HAAS_ASR_MODEL, PLAMO_8B_MODEL
 from livetranslate.translation.local.config import LOCAL_BACKEND
 
 
@@ -63,7 +63,7 @@ def test_source_language_is_preserved_in_committed_settings(service):
     effective = startup_values(saved)[CRISPASR_SETTINGS]
     assert effective["asr_model"] == HAAS_ASR_MODEL
     assert effective["model_path"] == "custom-models"
-    assert effective["vad_model"] == VAD_DEFAULT
+    assert "vad_model" not in effective
     restored = SettingsService(deepcopy(STARTUP_CONFIG), saved, path=path)
     assert restored.snapshot()["asr_language"] == "en"
 
@@ -76,8 +76,10 @@ def test_source_language_is_preserved_in_committed_settings(service):
     assert svc.commit_changes({CRISPASR_SETTINGS: {"asr_model": "cohere-transcribe-2"},
                                "asr_language": "en"})
     assert svc.snapshot()["asr_language"] == "en"
-    assert svc.commit_changes({CRISPASR_SETTINGS: {"vad_model": "unknown"}})
-    assert svc.snapshot()[CRISPASR_SETTINGS]["vad_model"] == VAD_DEFAULT
+    before = path.read_bytes()
+    assert not svc.commit_changes({CRISPASR_SETTINGS: {"vad_model": "unknown"}})
+    assert "vad_model" not in svc.snapshot()[CRISPASR_SETTINGS]
+    assert path.read_bytes() == before
 
 
 @pytest.mark.parametrize("model", [ASR_DEFAULT, HAAS_ASR_MODEL])
@@ -136,8 +138,8 @@ def test_nested_patch_and_draft_merge_without_runtime_churn(service):
     draft["subtitle_mode"]["click_through"] = True
     assert svc.commit_changes({"subtitle_mode": {"window_x": 500}})
     assert svc.commit_changes({"subtitle_mode": {"enabled": True}})
-    assert svc.commit_changes(draft, baseline=baseline, origin="panel",
-                              extra_changes={"overlay_x": 123})
+    draft["overlay_x"] = 123
+    assert svc.commit_changes(draft, baseline=baseline, origin="panel")
     saved = json.loads(path.read_text())
     assert saved["subtitle_mode"] == {**baseline["subtitle_mode"], "window_x": 500, "window_y": 20,
                                       "enabled": True, "click_through": True}
@@ -318,7 +320,8 @@ def test_geometry_save_preserves_current_settings_and_drops_unused_keys(service)
                                  glossary_enabled=True, glossary_revision="test", context_turns=7)
     expected = deepcopy(source)
     source["unused"] = True
-    source[CRISPASR_SETTINGS]["vad_model_path"] = "retired"
+    source[CRISPASR_SETTINGS].update(vad_model_path="retired", vad_model="retired")
+    source["style"]["unused"] = "retired"
     source[LOCAL_BACKEND]["host"] = "retired"
     path.write_text(json.dumps(source))
     current = SettingsService(deepcopy(STARTUP_CONFIG), path=path)
@@ -330,6 +333,8 @@ def test_geometry_save_preserves_current_settings_and_drops_unused_keys(service)
     assert saved == SettingsService(deepcopy(STARTUP_CONFIG), path=path).snapshot()
     assert "unused" not in saved
     assert "vad_model_path" not in saved[CRISPASR_SETTINGS]
+    assert "vad_model" not in saved[CRISPASR_SETTINGS]
+    assert "unused" not in saved["style"]
     assert "host" not in saved[LOCAL_BACKEND]
     assert saved["panel_h"] == 640
     assert saved["translation_prompts"][OPENAI_PROFILE] == source["translation_prompts"][OPENAI_PROFILE]
@@ -361,3 +366,15 @@ def test_invalid_subtitle_lines_are_safe_before_and_after_startup():
     raw = {"subtitle_mode": {"enabled": True, "lines": [None, {"type": "translation", "lang": []}]}}
     assert not GatewaySettings.from_settings(raw, PLAMO_PROFILE).extra_target_langs
     assert startup_values(raw)["subtitle_mode"]["lines"] == DEFAULT_SUBTITLE_WIN_SETTINGS["lines"]
+
+
+def test_overlay_byte_opacity_survives_startup_without_percent_rounding():
+    from livetranslate.config.normalize import startup_values
+
+    for value in range(256):
+        style = {"bg_opacity": value, "header_opacity": 255 - value}
+        effective = startup_values({"style": style})["style"]
+        assert effective["bg_opacity"] == value and effective["header_opacity"] == 255 - value
+    style = {"bg_opacity": -1, "header_opacity": 300, "window_opacity": 255}
+    effective = startup_values({"style": style})["style"]
+    assert (effective["bg_opacity"], effective["header_opacity"], effective["window_opacity"]) == (0, 255, 100)

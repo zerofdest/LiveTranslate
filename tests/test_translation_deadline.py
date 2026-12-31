@@ -67,7 +67,7 @@ def pair(request, monkeypatch):
     service_type = plamo.PlamoService if module is plamo else hymt.HymtService
     index = Mock()
     index.match.return_value = [{"source": "east", "target": "glossary-entry"}]
-    monkeypatch.setattr(module, "get_glossary_index", lambda *_: index)
+    monkeypatch.setattr(plamo, "get_glossary_index", lambda *_: index)
     settings = GatewaySettings.from_settings({
         "asr_language": "en", "target_language": "zh-hant", "timeout": 3,
         "translation_prompts": {profile: "custom-instruction"},

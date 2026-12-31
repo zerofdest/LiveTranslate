@@ -39,7 +39,6 @@ def _read(stream):
 
 def request(port, token, action, **fields):
     with socket.create_connection((LOCAL_HOST, int(port)), timeout=_TIMEOUT) as conn:
-        conn.settimeout(_TIMEOUT)
         conn.sendall(_encode({"token": token, "action": action, **fields}))
         with conn.makefile("rb") as stream:
             reply = _read(stream)

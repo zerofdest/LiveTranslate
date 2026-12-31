@@ -4,6 +4,7 @@ import logging
 
 log = logging.getLogger("LiveTranslate.TL")
 
+RESERVED_CHAT_FIELDS = frozenset({"messages", "stream", "stream_options"})
 CHAT_COMPLETIONS_PATH = "/v1/chat/completions"
 MODELS_PATH = "/v1/models"
 LIVE_TRANSLATE_HEADER = "X-LiveTranslate-Client"

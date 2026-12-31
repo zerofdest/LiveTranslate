@@ -73,7 +73,7 @@ class ASRLogFormatter(logging.Formatter):
             return f"{record.asctime} [{record.levelname}] {record.message}"
         return super().formatMessage(record)
 
-    def format_asr_report(self, message, triggered_at, completed_at, level="INFO"):
+    def format_asr_report(self, message, triggered_at, completed_at, level):
         vad_line, _, result_and_decision = message.partition("\n")
         vad_time = self._format_event_time(triggered_at)
         asr_time = self._format_event_time(completed_at)
@@ -97,20 +97,20 @@ class ASRConsole(logging.Handler):
     def __init__(self):
         super().__init__(logging.DEBUG)
         self.port = int(os.environ[PORT_ENV]) if os.environ.get(PORT_ENV) else None
-        self.token = os.environ[TOKEN_ENV] if self.port is not None else None
         self.watch = None
-        self.queue = queue.Queue(maxsize=4096)
         # Keep both original streams alive while their descriptors are redirected.
         self._streams = ((1, "stdout", sys.stdout), (2, "stderr", sys.stderr))
         if self.port is None:
             self._streams = self._streams[1:]
         self.fallback_stream = sys.stdout
-        self.stopping = threading.Event()
         self.saved_fds = {}
         self.readers = []
-        self.dropped = 0
-        self.worker = threading.Thread(target=self._send, name="ASR-Log-Relay", daemon=True)
         if self.port is not None:
+            self.token = os.environ[TOKEN_ENV]
+            self.queue = queue.Queue(maxsize=4096)
+            self.stopping = threading.Event()
+            self.dropped = 0
+            self.worker = threading.Thread(target=self._send, name="ASR-Log-Relay", daemon=True)
             self.worker.start()
 
     def emit(self, record):
@@ -236,7 +236,7 @@ class ASRConsole(logging.Handler):
         self.saved_fds.clear()
         for reader in self.readers:
             reader.join(.5)
-        self.stopping.set()
         if self.port is not None:
+            self.stopping.set()
             self.worker.join(2)
         super().close()

@@ -15,9 +15,9 @@ from livetranslate.asr.local_settings import CRISPASR_SETTINGS
 from livetranslate.assets import ASR_MODELS
 from livetranslate.config.defaults import ASR_LANGUAGE_MODELS_KEY, HAAS_ASR_MODEL, HAAS_REMINDER_DISMISSED
 from livetranslate.config.ipc import managed_request
-from livetranslate.config.languages import SOURCE_LANGUAGES
+from livetranslate.config.languages import SOURCE_NAMES
 from livetranslate.config.service import SettingsService
-from livetranslate.i18n import set_lang, t
+from livetranslate.i18n import get_lang, set_lang, t
 from livetranslate.launch_entry import RESTART_EXIT_CODE
 from livetranslate.paths import MODEL_DIR, resolve_user_path
 from livetranslate.startup import gui_step, mark
@@ -31,18 +31,12 @@ log = logging.getLogger("LiveTranslate.Desktop")
 
 def devices():
     """Enumerate on demand. A missing microphone needn't block output selection."""
-    result = {"outputs": [], "inputs": []}
     try:
-        from livetranslate.audio.capture import list_input_devices, list_output_devices
-    except (ImportError, OSError) as exc:
+        from livetranslate.audio.capture import list_devices
+        return list_devices()
+    except Exception as exc:
         log.warning("Audio device discovery unavailable: %s", exc)
-        return result
-    for key, discover in (("outputs", list_output_devices), ("inputs", list_input_devices)):
-        try:
-            result[key] = discover()
-        except Exception as exc:
-            log.warning("Could not enumerate audio %s: %s", key, exc)
-    return result
+        return {"outputs": [], "inputs": []}
 
 
 class _Logs(logging.Handler):
@@ -137,8 +131,6 @@ class Runtime:
     def __init__(self, config, saved, preloaded, translation_readiness,
                  publish_startup_trace, emit):
         mark("GUI initialization started")
-        if saved.get("ui_lang"):
-            set_lang(saved["ui_lang"])
         self._config = config
         self._preloaded = preloaded
         self._readiness = translation_readiness
@@ -164,6 +156,9 @@ class Runtime:
         self._source_generation = 0
         self._display = _Display(emit)
         self.service = SettingsService(config, saved)
+        language = self.service.get("ui_lang")
+        if language != get_lang():
+            set_lang(language)
         self._display.configure(self.service.snapshot())
         self.service.synchronize = self._synchronize
         self.service.committed.connect(self._on_commit)
@@ -228,8 +223,7 @@ class Runtime:
     def _needs_calibration(self, force=False):
         with self._lock:
             settings = self.service.select("translation_backend", LOCAL_BACKEND)
-            return (not self._startup_failed and not self._stopped.is_set()
-                    and not self._restart and not self._manual_restart and not self._update_pending
+            return (not self._startup_failed and not self._closing()
                     and self._pending is None and settings["translation_backend"] == LOCAL_BACKEND
                     and settings[LOCAL_BACKEND]["max_translate_time_enabled"]
                     and (force or translation_limit_ms(settings) is None))
@@ -323,8 +317,6 @@ class Runtime:
                 translation_limit_ms(settings))
 
     def _on_commit(self, previous, current, origin):
-        if origin == "startup":
-            return
         if any(previous.get(key) != current.get(key) for key in (
                 CRISPASR_SETTINGS, "asr_language", ASR_LANGUAGE_MODELS_KEY)):
             self._source_generation += 1
@@ -391,8 +383,8 @@ class Runtime:
                     log.debug("Process statistics unavailable: %s", exc)
 
     def _reply(self, **fields):
-        return {"settings": self.service.snapshot(), "restart": self._restart,
-                "configStatus": self.config_status(), **fields}
+        # Settings and status are published once, via their ordered events.
+        return {"restart": self._restart, **fields}
 
     def _commit(self, changes, **options):
         if not isinstance(changes, dict):
@@ -415,11 +407,13 @@ class Runtime:
             self._publish_status()
         return self._reply()
 
+    def _closing(self):
+        return self._stopped.is_set() or self._restart or self._manual_restart or self._update_pending
+
     def prepare_runtime_update(self, plan):
         """Remember verified bytes without stopping anything or saving a draft."""
         with self._lock:
-            if (self._stopped.is_set() or self._restart
-                    or self._manual_restart or self._update_pending):
+            if self._closing():
                 raise RuntimeError("The launcher is unavailable for a runtime update")
             self._prepared_update = plan
             return {"prepared": True}
@@ -448,7 +442,7 @@ class Runtime:
                 if params:
                     raise ValueError("Unexpected restart parameters")
                 return self._request_restart()
-            if self._stopped.is_set() or self._restart or self._manual_restart or self._update_pending:
+            if self._closing():
                 raise RuntimeError("Desktop runtime is closing")
             if method == "updateTranslateTime":
                 if (params.get("model") != self.service.get(LOCAL_BACKEND)["model"]
@@ -466,10 +460,6 @@ class Runtime:
                 baseline = params["baseline"]
                 if not isinstance(baseline, dict):
                     raise ValueError("Missing settings baseline")
-                extra = None
-                if params.get("resetPositions"):
-                    extra = {"overlay_x": None, "overlay_y": None,
-                             "subtitle_mode": {"window_x": None, "window_y": None}}
                 before = self.service.select("audio_device", "mic_device")
                 update = method == "confirmRuntimeUpdate"
                 if update and self._prepared_update is None:
@@ -477,7 +467,7 @@ class Runtime:
                 self._update_to_commit = self._prepared_update if update else None
                 try:
                     result = self._commit(params["settings"], baseline=baseline, origin="panel",
-                                          force_glossary=True, extra_changes=extra,
+                                          force_glossary=True, reset_positions=params.get("resetPositions"),
                                           force_restart=update, force_write=update)
                 finally:
                     self._update_to_commit = None
@@ -496,10 +486,10 @@ class Runtime:
     def _source(self, params):
         """Keep Japanese usable on Cohere during the optional Haas download."""
         language = params["language"]
-        if language not in dict(SOURCE_LANGUAGES):
+        if language not in SOURCE_NAMES:
             raise ValueError("Unsupported source language")
         with self._lock:
-            if self._stopped.is_set() or self._restart or self._manual_restart or self._update_pending:
+            if self._closing():
                 raise RuntimeError("Desktop runtime is closing")
             local = self.service.get(CRISPASR_SETTINGS)
             preferences = self.service.get(ASR_LANGUAGE_MODELS_KEY)
@@ -522,8 +512,7 @@ class Runtime:
             asset, path, lambda: generation != self._source_generation or self._stopped.is_set()
         )
         with self._lock:
-            if (generation != self._source_generation or self._stopped.is_set()
-                    or self._restart or self._manual_restart or self._update_pending):
+            if generation != self._source_generation or self._closing():
                 return self._reply()
             if not available:
                 if model == HAAS_ASR_MODEL and self.service.get(HAAS_REMINDER_DISMISSED) is True:

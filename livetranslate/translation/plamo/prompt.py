@@ -1,28 +1,9 @@
 """PFML3 prompt assembly and language codes."""
 
-# Accepted language codes and explicit aliases. Matching is case-insensitive.
-LANGUAGE_ALIASES = {
-    "ja": ("Japanese",),
-    "en": ("English","en-us","en-GB","en-IN","en-CA"),
-    "zh-hans": ("Simplified", "zh", "zh-cn"),
-    "zh-hant": ("Traditional", "zh-tw", "zh-hk", "zh-tr"),
-    "ko": ("Korean",),
-    "ar": ("Arabic",),
-    "de": ("German",),
-    "es": ("Spanish",),
-    "fr": ("French",),
-    "id": ("Indonesian",),
-    "it": ("Italian",),
-    "nl": ("Dutch",),
-    "ru": ("Russian",),
-    "th": ("Thai",),
-    "vi": ("Vietnamese",),
-}
-LANGUAGE_LOOKUP = {
-    alias.casefold(): code
-    for code, aliases in LANGUAGE_ALIASES.items()
-    for alias in (code, *aliases)
-}
+from livetranslate.config.languages import PLAMO_TARGET_CODES
+
+# Greek and Polish are also emitted by ASR. They are source-only for PLaMo.
+_SOURCE_CODES = (*PLAMO_TARGET_CODES, "el", "pl")
 
 TAG = "<|plamo:tag|>"
 MSG = "<|plamo:msg|>"
@@ -34,6 +15,7 @@ BOS = "<|plamo:bos|>"
 STOP_STRINGS = [TAG, BOS]
 CONTROL_TOKENS = (TAG, MSG, KEY, VAL, INDEX, ITEM, BOS)
 
+
 def sanitize(text: str) -> str:
     """Remove PFML3 control tokens outright from text fields."""
     for token in CONTROL_TOKENS:
@@ -41,31 +23,18 @@ def sanitize(text: str) -> str:
     return text
 
 
-def normalize_language_code(value):
-    """Return the canonical PFML3 language code, or None if unsupported."""
-    if not isinstance(value, str):
-        return None
-    return LANGUAGE_LOOKUP.get(value.strip().casefold())
-
-
 def normalize_source_language_code(value):
-    """Allow the script detector's Greek/Polish source codes without adding targets.
-
-    They are not advertised PLaMo target languages; translation quality is not
-    guaranteed. Keep all existing canonical aliases (including zh -> zh-hans).
-    """
-    if isinstance(value, str) and value in ("el", "pl"):
-        return value
-    return normalize_language_code(value)
+    """Map the ASR code to a PFML3 input tag. Omit the tag for auto or unsupported codes."""
+    if value == "zh":
+        return "zh-hans"
+    return value if value in _SOURCE_CODES else None
 
 
 def build_pfml3_prompt(source, target_lang, *, source_lang=None, prompt="",
                        source_history="", glossary_index=None, omit_context=False):
     """Build BOS, dataset, context, optional glossary, input, and output."""
-    target_lang = normalize_language_code(target_lang)
-    if target_lang is None:
+    if target_lang not in PLAMO_TARGET_CODES:
         raise ValueError("Missing or unsupported target language")
-    source_lang = normalize_source_language_code(source_lang)
 
     bits = [BOS, TAG, "dataset", MSG, "translation"]
     # The locally saved description precedes verified source history.
@@ -82,8 +51,8 @@ def build_pfml3_prompt(source, target_lang, *, source_lang=None, prompt="",
             bits.extend((INDEX, sanitize(item["source"]), ITEM, sanitize(item["target"])))
 
     bits.extend((TAG, "input"))
-    if source_lang is not None:
-        bits.extend((KEY, "lang", VAL, source_lang))
+    if (code := normalize_source_language_code(source_lang)) is not None:
+        bits.extend((KEY, "lang", VAL, code))
     bits.extend((MSG, source))
     bits.extend((TAG, "output", KEY, "lang", VAL, target_lang, MSG))
     return "".join(bits)

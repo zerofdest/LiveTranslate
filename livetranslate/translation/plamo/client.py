@@ -79,7 +79,7 @@ def _read_retry(response):
         raise
 
 
-def _request(host, port, path, body, content_type, timeout, *, headers=None, deadline_ns=None):
+def _request(host, port, path, body, timeout, *, headers=None, deadline_ns=None):
     connection = HTTP10Connection(host, port, timeout=timeout)
     timer = None
     try:
@@ -93,7 +93,7 @@ def _request(host, port, path, body, content_type, timeout, *, headers=None, dea
             timer.start()
             _remaining(deadline_ns)
         connection.request("POST", path, body=body, headers={
-            "Content-Type": content_type, "Connection": "close",
+            "Content-Type": "application/json", "Connection": "close",
             **(headers or {}),
         })
         with connection.getresponse() as response:
@@ -144,4 +144,4 @@ def request_live_translation(url, text, timeout, *, extra_slot=None, source_lang
     if extra_slot is not None:
         headers[EXTRA_TARGET_HEADER] = extra_slot
     return _request(parts.hostname, parts.port or 80, parts.path or CHAT_COMPLETIONS_PATH,
-                    body, "application/json", timeout, headers=headers, deadline_ns=deadline_ns)
+                    body, timeout, headers=headers, deadline_ns=deadline_ns)

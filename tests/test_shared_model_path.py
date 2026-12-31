@@ -66,7 +66,7 @@ class SharedModelPathTests(unittest.TestCase):
                 def install(asset, directory, *_):
                     transfers.append((asset.filename, directory))
                     (directory / asset.filename).touch()
-                with patch.object(editor, "download_asset", side_effect=install):
+                with patch.object(editor, "download_model", side_effect=install):
                     downloads = editor.Downloads(lambda *_: None)
                     self.assertTrue(downloads.asset("asr", asr["asr_model"], asr["model_path"]))
                     self.assertTrue(downloads.asset("vad", VAD_DEFAULT, asr["model_path"]))

@@ -515,6 +515,32 @@ def test_cost_uses_request_prices_including_errors_extras_and_inflight_switch(pi
         app._translator.close()
 
 
+def test_device_selection_reuses_model_settings_and_switches_once(pipeline, monkeypatch):
+    app = pipeline
+    app._runtime_settings = {"audio_device": None, "mic_device": None, "asr_language": "ja"}
+    native = Mock(side_effect=AssertionError("Unexpected ASR settings rebuild"))
+    monkeypatch.setattr(controller.ASRSettings, "from_settings", native)
+    app._audio.source_revision = 2
+    app._on_settings_changed({**app._runtime_settings, "audio_device": "USB"})
+    app._audio.set_devices.assert_called_once_with("USB", None)
+    app._asr.start.assert_called_once_with(2)
+    # A capture worker can observe the same revision before the settings callback does.
+    app._start_crispasr_session()
+    app._asr.start.assert_called_once_with(2)
+    native.assert_not_called()
+
+
+def test_device_only_change_still_reports_asr_start_failure(pipeline):
+    app = pipeline
+    app._runtime_settings = {"audio_device": None, "mic_device": None, "asr_language": "ja"}
+    app._warning = Mock()
+    app._audio.source_revision = 2
+    app._asr.start.side_effect = OSError("Session failed")
+    app._on_settings_changed({**app._runtime_settings, "audio_device": "USB"})
+    app._warning.assert_called_once()
+    assert "Session failed" in app._warning.call_args.args[0]
+
+
 def test_capture_accepts_new_first_frame_and_drops_old_in_flight_audio(pipeline):
     app = pipeline
     frames = iter([AudioFrame(np.ones(320), None, 2), AudioFrame(np.zeros(320), None, 2)])

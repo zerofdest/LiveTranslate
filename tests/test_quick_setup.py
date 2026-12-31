@@ -63,7 +63,8 @@ def test_independent_reuse(plan, crisp, llama):
     if llama:
         engine(plan.llama[0].directory, major=12)
     changes = plan.settings_patch()
-    items = quick_setup._select(plan, changes, threading.Event(), editor._probe)
+    items, reused = quick_setup._select(plan, changes, threading.Event(), editor._probe)
+    assert len(reused) == int(crisp) + int(llama)
     expected = ([] if crisp else [plan.crisp]) + ([] if llama else list(plan.llama))
     assert items == expected + list(plan.models)
     assert changes == plan.settings_patch()
@@ -80,7 +81,7 @@ def test_external_fallback_persists_both_paths(plan, tmp_path, monkeypatch):
     monkeypatch.setenv("CRISPASR_PATH", f'"{crisp / "crispasr.exe"}"')
     monkeypatch.setenv("PATH", os.pathsep.join([".", "", str(old), str(llama)]))
     monkeypatch.setattr(quick_setup, "prepare_download", Mock(side_effect=AssertionError("unexpected ZIP")))
-    monkeypatch.setattr(quick_setup, "download_asset", Mock())
+    monkeypatch.setattr(quick_setup, "download_model", Mock())
     wizard = setup.Setup()
     wizard.hardware = first_run.Hardware((13, 5), 16384)
     assert wizard.handle("install", {"mode": "japanese"}, editor.Downloads(Mock()))["restart"]
@@ -88,7 +89,7 @@ def test_external_fallback_persists_both_paths(plan, tmp_path, monkeypatch):
     assert saved["crispasr_local"]["crispasr_path"] == str(crisp)
     assert saved["llama_cpp_local"]["llama_path"] == str(llama)
     assert editor.startup_repair(saved) is None
-    assert quick_setup.download_asset.call_count == 4
+    assert quick_setup.download_model.call_count == 4
 
 
 def test_complete_system_dependencies_only_help_existing_runtime(plan, tmp_path, monkeypatch):
@@ -97,7 +98,7 @@ def test_complete_system_dependencies_only_help_existing_runtime(plan, tmp_path,
     resolve = Mock(wraps=editor.resolve_cuda)
     monkeypatch.setattr(editor, "resolve_cuda", resolve)
     def select():
-        return quick_setup._select(plan, plan.settings_patch(), threading.Event(), editor._probe)
+        return quick_setup._select(plan, plan.settings_patch(), threading.Event(), editor._probe)[0]
     assert select() == list(plan.targets)
     resolve.assert_not_called()
     llama = engine(tmp_path / "llama", complete=False)
@@ -112,7 +113,7 @@ def test_vulkan_and_cuda_major_compatibility(plan):
     engine(plan.llama[0].directory)
     for cuda in (None, (12, 8)):
         selected = first_run.build_plan(first_run.Hardware(cuda, 8192))
-        items = quick_setup._select(selected, selected.settings_patch(), threading.Event(), editor._probe)
+        items, _ = quick_setup._select(selected, selected.settings_patch(), threading.Event(), editor._probe)
         assert items == (list(selected.targets) if cuda else [*selected.llama, *selected.models])
 
 
@@ -188,7 +189,7 @@ def test_failed_worker_stops_peers_and_keeps_settings_uncommitted(plan, monkeypa
             raise OSError("transfer failed")
         assert cancelled.wait(5)
         raise editor.DownloadCancelled
-    for name in ("prepare_download", "download_asset"):
+    for name in ("prepare_download", "download_model"):
         monkeypatch.setattr(quick_setup, name, fetch)
     wizard = setup.Setup()
     wizard.hardware = first_run.Hardware((13, 5), 16384)

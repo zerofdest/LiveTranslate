@@ -30,6 +30,40 @@ def test_downsampling_is_continuous_and_rejects_aliases(rate):
     assert np.std(filtered[160:]) < 1e-5
 
 
+def test_device_selectors_share_one_snapshot_without_a_microphone(monkeypatch):
+    from livetranslate.desktop.runtime import devices
+
+    endpoints = Mock(return_value=((["Headset"], "Headset"), ([], None)))
+    monkeypatch.setattr(capture, "active_endpoints", endpoints)
+    assert devices() == {"outputs": ["Headset"], "inputs": []}
+    endpoints.assert_called_once_with()
+
+
+def test_device_selectors_share_one_wasapi_fallback(monkeypatch):
+    from livetranslate.desktop.runtime import devices
+
+    endpoints = Mock(side_effect=OSError("MMDevice unavailable"))
+    monkeypatch.setattr(capture, "active_endpoints", endpoints)
+    pa = Mock()
+    factory = Mock(return_value=pa)
+    monkeypatch.setattr(capture.pyaudio, "PyAudio", factory)
+    pa.get_host_api_count.return_value = 1
+    pa.get_host_api_info_by_index.return_value = dict(index=1, name="WASAPI")
+    inventory = [
+        dict(hostApi=0, name="Other", maxInputChannels=1),
+        dict(hostApi=1, name="Speaker", maxOutputChannels=2),
+        dict(hostApi=1, name="Speaker [Loopback]", maxInputChannels=2, isLoopbackDevice=True),
+        dict(hostApi=1, name="Mic", maxInputChannels=1),
+    ]
+    pa.get_device_count.return_value = len(inventory)
+    pa.get_device_info_by_index.side_effect = inventory.__getitem__
+    assert devices() == {"outputs": ["Speaker"], "inputs": ["Mic"]}
+    endpoints.assert_called_once_with()
+    factory.assert_called_once_with()
+    assert pa.get_device_info_by_index.call_count == len(inventory)
+    pa.terminate.assert_called_once_with()
+
+
 @pytest.fixture
 def hardware(monkeypatch):
     pa = Mock()
@@ -107,7 +141,7 @@ def test_named_output_never_falls_back_and_can_be_retried(hardware):
     assert failures.get(timeout=1)[:2] == ("audio_device", "Speakers")
     assert opened.empty()  # "Speakers Pro" is a different endpoint.
     outputs.append("Speakers")
-    assert "Speakers" in capture.list_output_devices()
+    assert "Speakers" in capture.list_devices()["outputs"]
     with pytest.raises(Empty):
         opened.get(timeout=.08)  # No automatic substitution or repeated warnings.
     assert failures.empty()

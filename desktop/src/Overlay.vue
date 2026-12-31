@@ -36,8 +36,9 @@ const trayKeys={
 }
 const labels={...trayKeys,clear:'clear_list',through:'click_through',scroll:'auto_scroll',taskbar:'taskbar',subthrough:'subwin_click_through_tray'}
 const checked = key => key==='subthrough'?sub.value.click_through:options[key]
-const trayLabels = computed(()=>JSON.stringify(Object.fromEntries(Object.entries(trayKeys).map(([key,value])=>[key,t(value)]))))
-watch(trayLabels,text=>native('tray_labels',{labels:JSON.parse(text)}).catch(notify),{immediate:true})
+// Switching UI language restarts the shell. Only tray selections change live.
+const trayLabels = Object.fromEntries(Object.entries(trayKeys).map(([key,value])=>[key,t(value)]))
+native('tray_labels',{labels:trayLabels}).catch(notify)
 const actions = [
   ['through',MousePointer2],['scroll',ArrowDownToLine],['taskbar',PanelsTopLeft],['subthrough',Captions],
   ['glossary',BookOpen],['logs',Terminal],['clear',Trash2]
@@ -221,7 +222,7 @@ onMounted(async()=>{
         <p class="err font-system" v-if="r.error">{{ r.error }}</p>
       </article>
     </div>
-    <Monitor v-show="!compact" :vad-model="s.crispasr_local.vad_model">
+    <Monitor v-show="!compact" :vad-model="meta.vadModel">
       <button class="ico" :title="t('clear_list')" @click="action('clear')"><Trash2 :size="14"/></button>
     </Monitor>
   </div>

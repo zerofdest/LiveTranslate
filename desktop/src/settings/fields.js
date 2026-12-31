@@ -5,7 +5,6 @@ export function probeSettings(settings) {
     translation_backend: settings.translation_backend,
     crispasr_local: {
       crispasr_path: a.crispasr_path, asr_model: a.asr_model, model_path: a.model_path,
-      vad_model: a.vad_model,
     },
     llama_cpp_local: { llama_path: l.llama_path, model: l.model, model_path: l.model_path },
   }
@@ -19,11 +18,11 @@ export function targetLanguages(settings, meta) {
 }
 
 // ASR and VAD intentionally share a directory, while their asset keys remain independent.
-export function assetTarget(settings, group) {
+export function assetTarget(settings, group, meta) {
   const a = settings.crispasr_local, l = settings.llama_cpp_local
   return {
     crispasr:[a.crispasr_path], llama:[l.llama_path], asr:[a.model_path,a.asr_model],
-    vad:[a.model_path,a.vad_model], translation:[l.model_path,l.model],
+    vad:[a.model_path,meta.vadModel], translation:[l.model_path,l.model],
   }[group]
 }
 

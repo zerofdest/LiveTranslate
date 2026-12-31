@@ -17,6 +17,7 @@ UI_LANGUAGES = (
     ("zh_TW", "繁體中文"),
     ("ja", "日本語"),
 )
+UI_LANGUAGE_CODES = frozenset(code for code, _ in UI_LANGUAGES)
 
 
 def _detect_system_lang() -> str:
@@ -39,7 +40,7 @@ def _detect_system_lang() -> str:
 
 def set_lang(lang: str):
     global _lang, _strings
-    if lang not in dict(UI_LANGUAGES) or not (LOCALE_DIR / f"{lang}.yaml").is_file():
+    if not isinstance(lang, str) or lang not in UI_LANGUAGE_CODES or not (LOCALE_DIR / f"{lang}.yaml").is_file():
         lang = DEFAULT_UI_LANGUAGE
     f = LOCALE_DIR / f"{lang}.yaml"
     _strings = yaml.safe_load(f.read_text("utf-8")) or {}

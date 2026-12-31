@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from uuid import UUID
 
 NVIDIA_VENDOR = 0x10DE
-_MIB = 1024 * 1024
 _DXGI_ERROR_NOT_FOUND = 0x887A0002
 
 
@@ -14,10 +13,6 @@ class Adapter:
     vendor_id: int
     device_id: int
     dedicated_bytes: int
-
-    @property
-    def vram_mib(self):
-        return self.dedicated_bytes // _MIB
 
 
 class _Luid(C.Structure):

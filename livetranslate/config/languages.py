@@ -59,8 +59,9 @@ PLAMO_TARGET_CODES = (
     "ja", "en", "zh-hans", "zh-hant", "ko", "ar", "de", "es", "fr",
     "id", "it", "nl", "ru", "th", "vi",
 )
-_TARGET_NAMES = dict(TARGET_LANGUAGES)
-PLAMO_TARGET_LANGUAGES = tuple((code, _TARGET_NAMES[code]) for code in PLAMO_TARGET_CODES)
+SOURCE_NAMES = dict(SOURCE_LANGUAGES)
+TARGET_NAMES = dict(TARGET_LANGUAGES)
+PLAMO_TARGET_LANGUAGES = tuple((code, TARGET_NAMES[code]) for code in PLAMO_TARGET_CODES)
 
 
 def same_translation_language(source_lang, target_lang):
@@ -69,13 +70,13 @@ def same_translation_language(source_lang, target_lang):
     )
 
 
-def target_languages_for_model(model=None):
+def target_codes_for_model(model=None):
     model = model or {}
     if model.get("prompt_profile") == "plamo3" or "plamo" in str(model.get("model", "")).lower():
-        return PLAMO_TARGET_LANGUAGES
-    return TARGET_LANGUAGES
+        return PLAMO_TARGET_CODES
+    return TARGET_NAMES.keys()
 
 
 def target_language_selection(code, model=None):
     """Keep a valid target-language selection from the current model catalog."""
-    return code if isinstance(code, str) and code in dict(target_languages_for_model(model)) else DEFAULT_TARGET_LANGUAGE
+    return code if isinstance(code, str) and code in target_codes_for_model(model) else DEFAULT_TARGET_LANGUAGE

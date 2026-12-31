@@ -11,7 +11,7 @@ from livetranslate.config.languages import (
 from livetranslate.i18n import UI_LANGUAGES, get_lang
 from livetranslate.paths import APP_DIR, CHANGELOG_DIR, CRISPASR_DIR, LLAMA_DIR, MODEL_DIR
 from livetranslate.assets import (
-    ASR_MODELS, CRISPASR_PACKAGES, CRISPASR_RELEASE_URL, VAD_MODELS,
+    ASR_MODELS, CRISPASR_PACKAGES, CRISPASR_RELEASE_URL, VAD_DEFAULT, VAD_MODELS,
     CRISPASR_CUDA, LLAMA_CUDA, LLAMA_PACKAGES, LLAMA_RELEASE_URL, MODEL_ASSETS, PLAMO_MODELS,
 )
 from livetranslate.translation.history import MAX_CONTEXT_TURNS
@@ -38,7 +38,7 @@ FLUSHER = "https://github.com/ys-j/YoutubeLiveChatFlusher"
 
 
 def _changelog():
-    for locale in (get_lang(), "en"):
+    for locale in dict.fromkeys((get_lang(), "en")):
         try:
             return (CHANGELOG_DIR / f"{locale}.md").read_text(encoding="utf-8")
         except OSError:
@@ -66,6 +66,7 @@ def metadata(*, editing=True):
         "plamoTargets": list(PLAMO_TARGET_LANGUAGES),
         "uiLanguages": list(UI_LANGUAGES),
         "asrModels": list(ASR_MODELS),
+        "vadModel": VAD_DEFAULT,
         "haasModel": defaults.HAAS_ASR_MODEL,
         "translationModels": list(MODEL_ASSETS),
         "plamoModels": sorted(PLAMO_MODELS),

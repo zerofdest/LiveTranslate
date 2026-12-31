@@ -9,7 +9,7 @@ from livetranslate.assets import CRISPASR_EXECUTABLE, LLAMA_EXECUTABLE
 from livetranslate.i18n import t
 from livetranslate.translation.local.config import LOCAL_BACKEND, LLAMA_SERVER_EXECUTABLE
 from livetranslate.translation.local.downloads import (
-    DownloadCancelled, download_asset, install_prepared, partial_path, prepare_download,
+    DownloadCancelled, download_model, install_prepared, partial_path, prepare_download,
 )
 
 
@@ -64,8 +64,8 @@ def _find(group, default, cuda, cancelled, probe):
     return None
 
 
-def _select(plan, changes, cancelled, probe, reused=None):
-    targets = []
+def _select(plan, changes, cancelled, probe):
+    targets, reused = [], []
     for group, packages, section, field in (
         ("crispasr", (plan.crisp,), CRISPASR_SETTINGS, "crispasr_path"),
         ("llama", plan.llama, LOCAL_BACKEND, "llama_path"),
@@ -75,17 +75,15 @@ def _select(plan, changes, cancelled, probe, reused=None):
         if folder is None:
             targets.extend(packages)
         else:
-            if reused is not None:
-                reused.append({"engine": "CrispASR" if group == "crispasr" else "llama.cpp", "path": str(folder)})
+            reused.append({"engine": "CrispASR" if group == "crispasr" else "llama.cpp", "path": str(folder)})
             if folder != default.resolve():
                 changes[section][field] = str(folder)
-    return [*targets, *plan.models]
+    return [*targets, *plan.models], reused
 
 
 def install(plan, changes, parallel, cancelled, emit, probe):
     emit("progress", {"title": t("setup_check_engines"), "percent": -1, "checking": True})
-    reused = []
-    targets = _select(plan, changes, cancelled, probe, reused)
+    targets, reused = _select(plan, changes, cancelled, probe)
     if cancelled.is_set():
         raise DownloadCancelled
     rows = [dict(title=item.asset.filename, percent=-1, phase="queued") for item in targets]
@@ -98,7 +96,7 @@ def install(plan, changes, parallel, cancelled, emit, probe):
             if row["percent"] == percent and row["phase"] == phase:
                 return
             rows[index] = dict(title=row["title"], percent=percent, phase=phase)
-            emit("progress", {"items": rows.copy(), "verifying": False})
+            emit("progress", {"items": rows.copy()})
 
     def fetch(index):
         if cancelled.is_set():
@@ -115,7 +113,7 @@ def install(plan, changes, parallel, cancelled, emit, probe):
             prepare_download(asset, directory, cancelled, progress)
             update(index, 100, "staged")
             return retry
-        download_asset(asset, directory, cancelled, progress, lambda: None)
+        download_model(asset, directory, cancelled, progress)
         update(index, 100, "done")
 
     # Queue in catalog order. Keep the lock until every worker has stopped.
@@ -144,7 +142,7 @@ def install(plan, changes, parallel, cancelled, emit, probe):
         if item.asset.runtime_executable:
             update(index, -1, "verifying")
             install_prepared((item.asset,), item.directory.resolve(), cancelled,
-                             lambda: update(index, -1, "installing"),
+                             lambda i=index: update(i, -1, "installing"),
                              keep_archive=True, retry=futures[index].result())
             update(index, 100, "done")
     return not cancelled.is_set()

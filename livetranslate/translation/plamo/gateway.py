@@ -1,11 +1,12 @@
 """OpenAI-compatible local translation gateway and PLaMo service."""
 
 from livetranslate.config.defaults import LOCAL_HOST
-from livetranslate.config.languages import SOURCE_LANGUAGES, same_translation_language
+from livetranslate.config.languages import SOURCE_NAMES, same_translation_language
 
 from livetranslate.config.snapshot import GatewaySettings, GatewaySettingsSlot
 
 import json
+import logging
 import threading
 import time
 import traceback
@@ -24,7 +25,6 @@ from livetranslate.translation.plamo.client import (
     CALIBRATION_HEADER, CONTEXT_RETRY_HEADER, DEADLINE_HEADER, RETRY_FORMAT, RETRY_HEADER,
     TranslationDeadlineExceeded, _request,
 )
-from livetranslate.translation.hymt.diagnostics import write_console
 from livetranslate.translation.protocol import (
     CHAT_COMPLETIONS_PATH, EXTRA_TARGET_HEADER, FLUSHER_API_KEY,
     LIVE_TRANSLATE_CLIENT, LIVE_TRANSLATE_HEADER, MODELS_PATH, PLAMO_EMPTY_AFTER_RETRY,
@@ -192,7 +192,7 @@ class Handler(BaseHTTPRequestHandler):
         data = "".join(f"data: {json.dumps(event, ensure_ascii=False)}\n\n" for event in events)
         self.send_body(200, "text/event-stream; charset=utf-8", (data + "data: [DONE]\n\n").encode("utf-8"))
 
-    def handle_translation(self, fields):
+    def handle_translation(self, fields, *, flusher):
         text = extract_message_text(fields.get("messages"))
         if not isinstance(text, str) or not text:
             self.send_api_error(400, "Current source text is required", param="messages")
@@ -213,7 +213,6 @@ class Handler(BaseHTTPRequestHandler):
                                     else "Local model is still loading")
                 return
 
-        flusher = self.is_flusher_request()
         live_request = not flusher and self.headers.get(LIVE_TRANSLATE_HEADER) == LIVE_TRANSLATE_CLIENT
         extra_slot = self.headers.get(EXTRA_TARGET_HEADER) if live_request else None
         options = {}
@@ -230,7 +229,7 @@ class Handler(BaseHTTPRequestHandler):
         # External OpenAI/Flusher requests retain the gateway's configured source.
         source_language = self.headers.get(SOURCE_LANGUAGE_HEADER) if live_request else None
         if source_language is not None:
-            if source_language not in dict(SOURCE_LANGUAGES):
+            if source_language not in SOURCE_NAMES:
                 self.send_api_error(400, "Invalid LiveTranslate source language")
                 return
             options["source_language"] = source_language
@@ -286,29 +285,32 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 1_000_000:
                 raise ValueError("Missing, invalid or oversized request body")
             body = self.rfile.read(size).decode("utf-8")
-            fields = decode_chat_request(body, flusher=self.is_flusher_request())
+            flusher = self.is_flusher_request()
+            fields = decode_chat_request(body, flusher=flusher)
             if not isinstance(fields, dict):
                 raise ValueError("JSON request must be an object")
-        except (ValueError, UnicodeError) as exc:
+        except ValueError as exc:
             self.send_api_error(400, str(exc))
             return
 
         try:
-            self.handle_translation(fields)
+            self.handle_translation(fields, flusher=flusher)
         except ConnectionError:
             # A timed client can disconnect between the last read and response write.
             if DEADLINE_HEADER not in self.headers:
                 raise
 
 
-class PlamoService:
+class LocalService:
+    """Share per-request settings, context and usage tracking across local models."""
+
     def __init__(self, backend_port, model, *, settings: GatewaySettings,
                  history_store=None, glossary_output=GLOSSARY_INDEX_FILE,
                  console_writer=None):
         self.backend_port = backend_port
         self.model = model
         self._settings = GatewaySettingsSlot(settings)
-        self.console_writer = console_writer or (lambda message: print(message, flush=True))
+        self.console_writer = console_writer
         self.history_store = history_store if history_store is not None else SourceHistoryStore()
         self.glossary_output = glossary_output
         self._request_ids = count(1)
@@ -316,8 +318,12 @@ class PlamoService:
 
     def _console(self, message):
         # Keep each diagnostic block together.
-        with self._console_lock:
-            write_console(self.console_writer, message)
+        if self.console_writer is not None:
+            try:
+                with self._console_lock:
+                    self.console_writer(message)
+            except (OSError, ValueError) as error:
+                logging.getLogger("LiveTranslate.Console").debug("Diagnostics unavailable: %s", error)
 
     def _console_token_usage(self, label, counts):
         fields = ("prompt_tokens", "completion_tokens", "total_tokens")
@@ -325,9 +331,29 @@ class PlamoService:
                            for name, value in zip(fields, counts))
         self._console(f"{label} {summary}")
 
+    def _record_usage(self, label, reported, usage):
+        prompt, completion = usage_counts(reported, missing=None)
+        usage["prompt_tokens"] += prompt or 0
+        usage["completion_tokens"] += completion or 0
+        total = reported.get("total_tokens") if isinstance(reported, dict) else None
+        if type(total) is not int or total < 0:
+            total = prompt + completion if prompt is not None and completion is not None else None
+        counts = (prompt, completion, total)
+        self._console_token_usage(label, counts)
+        return counts
+
     def update_settings(self, settings: GatewaySettings):
         self._settings.update(settings)
 
+    def _context(self, settings, include_history, calibration):
+        if calibration:
+            from livetranslate.translation.calibration import CONTEXT, GLOSSARY
+            return CONTEXT, GLOSSARY
+        history = self.history_store.get_context(settings.context_turns) if include_history else ""
+        return history, get_glossary_index(self.glossary_output, settings.glossary_revision)
+
+
+class PlamoService(LocalService):
     def translate(self, text, *, include_history=False, extra_slot=None, on_retry=None,
                   source_language=None, calibration=False, deadline_ns=None, without_context=False):
         # Capture once: retries and prompt construction use one committed revision.
@@ -337,13 +363,7 @@ class PlamoService:
         target_lang = "zh-hant" if calibration else request_target(settings, extra_slot)
         if not include_history and same_translation_language(effective_source, target_lang):
             return text, {"prompt_tokens": 0, "completion_tokens": 0}, [], source_lang, "stop"
-        if calibration:
-            from livetranslate.translation.calibration import CONTEXT, GLOSSARY
-            history, glossary = CONTEXT, GLOSSARY
-        else:
-            history = (self.history_store.get_context(settings.context_turns)
-                       if include_history and not without_context else "")
-            glossary = get_glossary_index(self.glossary_output, settings.glossary_revision)
+        history, glossary = self._context(settings, include_history and not without_context, calibration)
         pfml = build_pfml3_prompt(
             text, target_lang, source_lang=source_lang, prompt=settings.prompt,
             source_history=history,
@@ -365,41 +385,26 @@ class PlamoService:
         request_label = f"[PLaMo #{next(self._request_ids)}]"
         attempt_counts = []
         warnings = []
-        translated = ""
+        body = json.dumps({"model": self.model, "prompt": pfml, "stop": STOP_STRINGS},
+                          ensure_ascii=False).encode("utf-8")
+        # Format PFML3 for console display only; the submitted body retains
+        # the original exact prompt. Each retry gets its own diagnostic.
+        context_header = f"{TAG}context{MSG}"
+        display_pfml = pfml.replace(TAG, "\n" + TAG).replace(
+            context_header, context_header + "\n"
+        )
+        input_start = display_pfml.index(f"{TAG}input")
+        msg_end = display_pfml.index(MSG, input_start) + len(MSG)
+        display_pfml = display_pfml[:msg_end] + "\n" + display_pfml[msg_end:]
         attempts = 1 if without_context else 2
         for attempt in range(attempts):
             attempt_label = f"{request_label} attempt={attempt + 1}/{attempts}"
-            body = json.dumps({"model": self.model, "prompt": pfml, "stop": STOP_STRINGS},
-                              ensure_ascii=False).encode("utf-8")
-            # Format PFML3 for console display only; the submitted body retains
-            # the original exact prompt. Each retry gets its own diagnostic.
-            context_header = f"{TAG}context{MSG}"
-            display_pfml = pfml.replace(TAG, "\n" + TAG).replace(
-                context_header, context_header + "\n"
-            )
-            input_start = display_pfml.find(f"{TAG}input")
-            if input_start != -1:
-                msg_pos = display_pfml.find(MSG, input_start)
-                if msg_pos != -1:
-                    msg_end = msg_pos + len(MSG)
-                    display_pfml = display_pfml[:msg_end] + "\n" + display_pfml[msg_end:]
             self._console(
                 f"{attempt_label} BEGIN PFML3\n{display_pfml}\n{attempt_label} END PFML3"
             )
-            timing = {"deadline_ns": deadline_ns} if deadline_ns is not None else {}
             result = _request(LOCAL_HOST, self.backend_port, "/v1/completions",
-                              body, "application/json", timeout, **timing)
-            reported = result.get("usage")
-            prompt_tokens, completion_tokens = usage_counts(reported, missing=None)
-            usage["prompt_tokens"] += prompt_tokens or 0
-            usage["completion_tokens"] += completion_tokens or 0
-            total_tokens = reported.get("total_tokens") if isinstance(reported, dict) else None
-            if type(total_tokens) is not int or total_tokens < 0:
-                total_tokens = (prompt_tokens + completion_tokens
-                                if prompt_tokens is not None and completion_tokens is not None else None)
-            counts = (prompt_tokens, completion_tokens, total_tokens)
-            attempt_counts.append(counts)
-            self._console_token_usage(attempt_label, counts)
+                              body, timeout, deadline_ns=deadline_ns)
+            attempt_counts.append(self._record_usage(attempt_label, result.get("usage"), usage))
             choice = result["choices"][0]
             finish_reason = choice.get("finish_reason")
             if finish_reason not in ("stop", "length"):
@@ -436,7 +441,6 @@ class GatewayHTTPServer(ThreadingHTTPServer):
 def make_server(port, service, *, handler=Handler):
     # Both the public gateway and internal model server are local-only.
     httpd = GatewayHTTPServer((LOCAL_HOST, port), handler)
-    httpd.daemon_threads = True
     httpd.service = service
     httpd.created = int(time.time())
     return httpd

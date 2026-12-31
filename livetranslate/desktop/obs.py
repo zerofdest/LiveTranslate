@@ -117,10 +117,8 @@ class OBSOutput:
         with self._ready:
             if self._server is None:
                 return
-            snapshot = {**data, "revision": self._revision + 1}
             self._sequence += 1
-            snapshot["seq"] = self._sequence
-            self._rows.append((time.monotonic(), snapshot))
+            self._rows.append((time.monotonic(), {**data, "seq": self._sequence}))
             self._changed()
 
     def clear(self):

@@ -47,7 +47,7 @@ def test_confirmed_recovery_backs_up_exact_bytes_before_setup_even_if_setup_canc
     monkeypatch.setattr(launcher, "_settings_dialog", dialog)
 
     def setup(argv, **kwargs):
-        assert argv[-1] == "livetranslate.first_run"
+        assert argv[-3:] == ["-m", "livetranslate", "--first-run"]
         assert not target.exists()
         backup, = target.parent.glob(target.name + ".*.bak")
         assert backup.read_bytes() == raw and str(backup) in dialog.call_args.args[0]

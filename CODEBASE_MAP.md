@@ -44,12 +44,12 @@ trigger only for the same generation and translator. Silence discards it before 
 | Task | Python entry points |
 | --- | --- |
 | Trace process roles | `__main__.py` → `launch_entry.py`. The supervisor in `launcher.py` starts the GUI in `app.py` and helpers in `terminal_tabs.py`. |
-| Change Quick Setup | `first_run.py` and `desktop/setup.py` handle setup. `config/gpu_probe.py` probes adapters. `config/first_run.py` selects runtimes and models in `build_plan`. `desktop/quick_setup.py` discovers existing engines, downloads files in parallel and installs archives in order. |
+| Change Quick Setup | `python -m livetranslate --first-run` dispatches to `desktop/setup.py`. `config/gpu_probe.py` probes adapters. `config/first_run.py` selects runtimes and models in `build_plan`. `desktop/quick_setup.py` discovers existing engines, downloads files in parallel and installs archives in order. |
 | Debug preload or logs | `app.py` starts preload. See `startup.py` for timing and `asr/diagnostics.py` for native logs. |
 | Locate settings or repair a failed load | `paths.py`, `launcher.py` (`_load_bootstrap`), `config/settings.py`, `storage/atomic.py` |
 | Change a setting | See `config/defaults.py` for defaults, `config/normalize.py` for startup, `desktop/editor.py` for validation and `config/service.py` for `SettingsService.commit_changes`. |
 | Debug restart or stale settings | `desktop/runtime.py` tracks saved, acknowledged and running revisions. Manual restart uses `restart_app` / `request_restart` in the Tauri bridge, waits for pending settings acknowledgement, and closes the native shell on the backend restart event. Follow `config/ipc.py` to `SettingsCoordinator` in `launcher.py`. |
-| Change the shared ASR/VAD model folder | `crispasr_local.model_path` is used for both model types: `asr/crispasr.py` loads them, `desktop/editor.py` validates them, and `desktop/src/settings/AudioPanel.vue` provides separate ASR/VAD download buttons. |
+| Change the shared ASR/VAD model folder | `crispasr_local.model_path` is used for both model types: `asr/crispasr.py` loads them, `desktop/editor.py` validates them, and `desktop/src/settings/AudioPanel.vue` provides separate ASR/VAD download buttons. The fixed VAD label comes from `meta.vadModel`. |
 | Change ASR model or language | `desktop/runtime.py` (`Runtime._source`) handles model selection and the Haas download prompt. Check `config/languages.py` for constraints and `asr/local_settings.py` for `asr_restart_key`. |
 
 ## Translation backends
@@ -58,7 +58,7 @@ Paths in this section start at [livetranslate/translation/](livetranslate/transl
 
 - **API requests and billing.** Start with `configuration.py` for validation and client setup,
   `translator.py` for requests, responses and cost, and `prompts.py` for prompt profiles.
-- **Local installation.** `livetranslate/assets.py` lists all runtime versions, release URLs, package variants, model revisions, sizes and hashes. Update each pin together with its SHA-256. `local/downloads.py` verifies and installs them.
+- **Local installation.** `livetranslate/assets.py` lists all runtime versions, release URLs, package variants, model revisions, sizes and hashes. Update each pin together with its SHA-256. `local/downloads.py` publishes models with `download_model` and installs staged runtime packages with `install_prepared`.
   `local/config.py` builds the llama-server command and resolves gateway addresses.
 - **Chat Completions and Flusher.** Check `protocol.py` for shared headers and paths,
   `plamo/client.py` for managed requests and retry handling, and `plamo/gateway.py` or

@@ -16,6 +16,7 @@ import pytest
 
 from livetranslate.asr import native
 from livetranslate.config import settings as store
+from livetranslate.assets import VAD_DEFAULT
 from livetranslate.config.defaults import ASR_DEFAULT, STARTUP_CONFIG
 from livetranslate.config.first_run import Hardware
 from livetranslate.desktop import editor, host, runtime, setup
@@ -126,6 +127,9 @@ def test_loopback_routes_settings_and_redacts_overlay_events(monkeypatch, tmp_pa
         assert "test-private" not in json.dumps(replies["main-1"])
         assert replies["settings-1"]["settings"]["models"] == [model]
         assert replies["main-1"]["meta"]["haasModel"] == replies["settings-1"]["meta"]["haasModel"]
+        for view in replies.values():
+            assert view["meta"]["vadModel"] == VAD_DEFAULT
+            assert "vad_model" not in view["settings"]["crispasr_local"]
         assert "assets" not in replies["main-1"]["meta"]
         assert replies["settings-1"]["meta"]["assets"]["asr"]
         for key in ("main-2", "main-3"):
@@ -137,7 +141,8 @@ def test_loopback_routes_settings_and_redacts_overlay_events(monkeypatch, tmp_pa
         peer.send("main-4", "patch", changes={"target_language": "zh-hant"})
         reply, events = peer.until_reply("main-4")
         assert len(events) == 1 and events[0]["event"] == "settings"
-        assert reply["result"]["settings"] == events[0]["data"]
+        assert reply["result"] == {"restart": False}
+        assert events[0]["data"]["models"] == [{"name": "Test API", "model": "local"}]
         assert events[0]["data"]["target_language"] == "zh-hant"
         assert "test-private" not in json.dumps([reply, events])
         assert json.loads(path.read_text(encoding="utf-8"))["models"] == [model]
@@ -186,7 +191,7 @@ def test_first_run_can_cancel_failed_download_then_retry_over_tcp(monkeypatch, t
         if installing:
             installing()
 
-    monkeypatch.setattr(quick_setup, "download_asset", transfer)
+    monkeypatch.setattr(quick_setup, "download_model", transfer)
     monkeypatch.setattr(quick_setup, "prepare_download", transfer)
     monkeypatch.setattr(quick_setup, "install_prepared", lambda a, d, c, install, **kw: install())
     desktop = host.Desktop()
@@ -212,7 +217,7 @@ def test_first_run_can_cancel_failed_download_then_retry_over_tcp(monkeypatch, t
         assert not app.saved and not path.exists()
         peer.send("main-5", "install", mode="multilingual", parallel=1)
         result, events = peer.until_reply("main-5")
-        assert result["result"]["restart"] and app.saved
+        assert result["result"] == {"restart": True} and app.saved
         runtime_probe.assert_not_called()
         assert sum(any(row["phase"] == "installing" for row in event["data"].get("items", []))
                    for event in events) == 3
@@ -252,6 +257,19 @@ def test_native_restart_request_exits_managed_host_without_renderer_reply(monkey
     app._pipeline.stop.assert_called_once()
 
 
+def test_runtime_packages_cannot_use_the_model_download_method(tmp_path):
+    desktop = host.Desktop()
+    desktop.setup = False
+    desktop.runtime = Mock(spec=runtime.Runtime)
+    package = next(iter(editor.ASSETS["crispasr"]))
+    with pytest.raises(ValueError, match="runtime installer"):
+        desktop.dispatch("settings", "download", {"group": "crispasr", "key": package, "directory": str(tmp_path)})
+    with pytest.raises(ValueError, match="runtime group"):
+        desktop.dispatch("settings", "runtimeInstall", {"group": "vad", "key": VAD_DEFAULT})
+    desktop.runtime.prepare_runtime_update.assert_not_called()
+    assert not list(tmp_path.iterdir())
+
+
 def test_validation_checks_dll_model_paths_versions_and_api_bypass(monkeypatch, tmp_path):
     settings = setup.Setup().settings()
     folder = tmp_path / "模型 目錄"
@@ -264,7 +282,7 @@ def test_validation_checks_dll_model_paths_versions_and_api_bypass(monkeypatch, 
     for name in (editor.CRISPASR_EXECUTABLE, editor.LLAMA_EXECUTABLE,
                  editor.LLAMA_SERVER_EXECUTABLE, *native.REQUIRED_DLLS):
         (folder / name).touch()
-    for group, key in (("asr", asr["asr_model"]), ("vad", asr["vad_model"]), ("translation", local["model"])):
+    for group, key in (("asr", asr["asr_model"]), ("vad", VAD_DEFAULT), ("translation", local["model"])):
         item = editor.ASSETS[group][key]
         assets = item if isinstance(item, tuple) else (item,)
         verified = tuple(replace(asset, sha256=hashlib.sha256(asset.filename.encode()).hexdigest())
@@ -282,7 +300,7 @@ def test_validation_checks_dll_model_paths_versions_and_api_bypass(monkeypatch, 
     monkeypatch.setattr(editor.subprocess, "run", probe)
     assert all(status["ready"] for status in editor.validate(settings).values())
     assert editor.validate(settings, "crispasr")["crispasr"]["ready"]
-    euphon = folder / editor.ASSETS["vad"][asr["vad_model"]][1].filename
+    euphon = folder / editor.ASSETS["vad"][VAD_DEFAULT][1].filename
     euphon.write_bytes(b"GGUF" + bytes(48))
     status = editor.validate(settings, "vad")["vad"]
     assert not status["ready"] and "message" not in status
@@ -297,9 +315,9 @@ def test_validation_checks_dll_model_paths_versions_and_api_bypass(monkeypatch, 
     def transfer(asset, directory, *callbacks):
         transferred.append(asset.filename)
         (directory / asset.filename).write_bytes(asset.filename.encode())
-    monkeypatch.setattr(editor, "download_asset", transfer)
-    assert downloads.asset("vad", asr["vad_model"], str(folder))
-    assert transferred == [asset.filename for asset in editor.ASSETS["vad"][asr["vad_model"]]]
+    monkeypatch.setattr(editor, "download_model", transfer)
+    assert downloads.asset("vad", VAD_DEFAULT, str(folder))
+    assert transferred == [asset.filename for asset in editor.ASSETS["vad"][VAD_DEFAULT]]
     assert editor.validate(settings, "vad")["vad"]["ready"]
     package = next(iter(editor.ASSETS["crispasr"]))
     def prepare(asset, directory, cancelled, progress):

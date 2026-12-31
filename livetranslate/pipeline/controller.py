@@ -14,8 +14,8 @@ from livetranslate.asr.crispasr import ASRSettings, CrispASREngine
 from livetranslate.asr.language_detection import detect_source_language, language_content
 from livetranslate.asr.local_settings import CRISPASR_SETTINGS
 from livetranslate.audio.capture import AudioCapture
-from livetranslate.config.defaults import ASR_IGNORED_TEXTS, ASR_SAMPLE_RATE, DEFAULT_SOURCE_LANGUAGE, USER_DEFAULTS
-from livetranslate.config.languages import same_translation_language, target_language_selection
+from livetranslate.config.defaults import ASR_IGNORED_TEXTS, ASR_SAMPLE_RATE, USER_DEFAULTS
+from livetranslate.config.languages import same_translation_language
 from livetranslate.translation.history import normalize_source
 from livetranslate.translation.protocol import PLAMO_EMPTY_AFTER_RETRY
 from livetranslate.translation.plamo.client import TranslationDeadlineExceeded
@@ -67,12 +67,11 @@ class LiveTranslateApp:
         # The initial settings publication attaches the preload before feeding PCM.
         self._preloaded = preloaded
         self.translation_readiness = translation_readiness
-        self._asr_config_key = None
         self._asr_lock = threading.RLock()
         self._asr_generation = 0
         self._accept_asr_results = False
         self._crispasr_audio_revision = None
-        self._target_language = target_language_selection(config["translation"]["target_language"])
+        self._target_language = None  # Installed with the committed translator.
         self._hide_same_language_subtitles = USER_DEFAULTS["hide_same_language_subtitles"]
         # The initial SettingsService publication selects the committed model
         # before start(); do not construct an unused default API client.
@@ -115,45 +114,38 @@ class LiveTranslateApp:
     def _on_settings_changed(self, settings):
         gui_step("Runtime settings received")
         previous = self._runtime_settings
-        def changed(key):
-            return key in settings and (key not in previous or previous[key] != settings[key])
+        changed = {key for key in settings if key not in previous or previous[key] != settings[key]}
 
-        audio_changed = changed("audio_device") or changed("mic_device")
+        audio_changed = changed & {"audio_device", "mic_device"}
         if audio_changed:
             self._audio.set_devices(settings.get("audio_device", previous.get("audio_device")),
                                     settings.get("mic_device", previous.get("mic_device")))
         gui_step("Runtime audio settings applied")
-        if not previous or audio_changed or any(changed(key) for key in (
-                "asr_language", CRISPASR_SETTINGS)):
-            self._configure_crispasr(settings)
+        asr_changed = changed & {"asr_language", CRISPASR_SETTINGS}
+        if audio_changed or asr_changed:
+            self._configure_crispasr(settings, device_only=not asr_changed)
         gui_step("Runtime ASR configured")
-        if changed("target_language") or changed("hide_same_language_subtitles"):
+        if changed & {"target_language", "hide_same_language_subtitles"}:
             with self._translation_lock:
-                if changed("target_language"):
+                if "target_language" in changed and settings["target_language"] != self._target_language:
                     self._target_language = settings["target_language"]
                     if self._translator:
                         self._translator.set_target_language(self._target_language)
-                if changed("hide_same_language_subtitles"):
+                if "hide_same_language_subtitles" in changed:
                     self._hide_same_language_subtitles = settings["hide_same_language_subtitles"]
-        if changed("timeout") and self._translator:
+        if previous and "timeout" in changed and self._translator:
             self._translator.set_timeout(settings["timeout"])
         gui_step("Runtime translator settings applied")
         self._runtime_settings = settings
 
-    def _configure_crispasr(self, settings):
-        asr_config = self._config["asr"]
+    def _configure_crispasr(self, settings, *, device_only):
         try:
             if self._config["audio"]["sample_rate"] != ASR_SAMPLE_RATE:
                 raise ValueError("CrispASR requires audio.sample_rate to be 16000")
-            local_settings = settings.get(CRISPASR_SETTINGS) or {}
-            source_language = settings.get("asr_language", asr_config.get("language", DEFAULT_SOURCE_LANGUAGE))
-            config_key = (local_settings, source_language)
-            if self._asr is not None and self._asr_config_key == config_key:
-                native_settings = self._asr.settings
-            else:
-                native_settings = ASRSettings.from_settings(
-                    local_settings, source_language,
-                )
+            if device_only and self._asr is not None:
+                self._start_crispasr_session()
+                return
+            native_settings = ASRSettings.from_settings(settings[CRISPASR_SETTINGS], settings["asr_language"])
             with self._asr_lock:
                 previous = self._asr
                 preloaded = self._preloaded
@@ -166,8 +158,8 @@ class LiveTranslateApp:
                         preloaded.on_result = self._on_crispasr_result
                         preloaded.on_trigger = self._on_crispasr_trigger
                         preloaded.on_connection = self._on_crispasr_connection
-                        preloaded.update_runtime_settings(native_settings)
-                        self._asr_config_key = config_key
+                        if preloaded.settings != native_settings:
+                            preloaded.update_runtime_settings(native_settings)
                         if self._display:
                             label = ("crispasr_disconnected" if preloaded.model_failed else
                                      "crispasr_connected" if preloaded.model_ready.is_set() else
@@ -178,7 +170,6 @@ class LiveTranslateApp:
                 if previous is not None and previous.settings.model_key == native_settings.model_key:
                     if previous.settings != native_settings:
                         previous.update_runtime_settings(native_settings)
-                    self._asr_config_key = config_key
                     if self._crispasr_audio_revision != self._audio.source_revision:
                         self._start_crispasr_session()
                     return
@@ -187,7 +178,6 @@ class LiveTranslateApp:
                     native_settings, self._on_crispasr_result, self._on_crispasr_connection,
                     on_trigger=self._on_crispasr_trigger,
                 )
-                self._asr_config_key = config_key
                 self._asr_generation += 1
                 self._crispasr_audio_revision = None
                 if previous is not None:
@@ -207,8 +197,11 @@ class LiveTranslateApp:
         with self._asr_lock:
             if self._asr is None or not self._running:
                 return
+            revision = self._audio.source_revision
+            if self._crispasr_audio_revision == revision and self._asr.model_ready is not None:
+                return  # The capture worker may already have switched this source.
             self._asr_generation += 1
-            self._crispasr_audio_revision = self._audio.source_revision
+            self._crispasr_audio_revision = revision
             if self._display:
                 self._display.update_asr_device(t("crispasr_connecting"))
                 self._display.update_monitor(0.0, None)
@@ -482,8 +475,6 @@ class LiveTranslateApp:
             return
         if self._translator is None:
             raise RuntimeError("Committed translator settings must be published before starting")
-        self._asr_queue = queue.Queue()
-        self._translation_queue = queue.Queue()
         self._running = True
         self._accept_asr_results = True
         mark("Audio initialization started")
@@ -498,9 +489,7 @@ class LiveTranslateApp:
             else:
                 mark("Audio stream opened")
                 mark("Audio ready")
-        if (self._asr is None or self._asr.model_ready is None or
-                self._crispasr_audio_revision != self._audio.source_revision):
-            self._start_crispasr_session()
+        self._start_crispasr_session()
         self._capture_thread = threading.Thread(
             target=self._capture_loop, daemon=True
         )

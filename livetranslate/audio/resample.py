@@ -35,7 +35,6 @@ class StreamingResampler:
         if min(input_rate, output_rate) <= 0:
             raise ValueError("Sample rates must be positive")
         divisor = gcd(input_rate, output_rate)
-        self.input_rate = input_rate
         self._down = input_rate // divisor
         self._up = output_rate // divisor
         self._next = 0

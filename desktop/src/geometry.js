@@ -10,6 +10,11 @@ const within = (point, m, logical) => {
   return x >= 0 && y >= 0 && x < m.size.width / scale - 32 && y < m.size.height / scale - 24
 }
 
+function logicalPosition(point, monitor, scale) {
+  const {x, y} = monitor.position
+  return {x:Math.round(x + (point.x - x)/scale), y:Math.round(y + (point.y - y)/scale)}
+}
+
 export async function restore(x, y, width, height, anchor) {
   const monitors = await availableMonitors()
   const saved = Number.isInteger(x) && Number.isInteger(y) && monitors.find(m => within({x,y},m,true))
@@ -53,10 +58,7 @@ export async function movedCaption() {
   const [p,monitors]=await Promise.all([win.outerPosition(),availableMonitors()])
   const m=monitors.find(mon=>within(p,mon,false))
   if(!m) return null
-  const savedPosition = {
-    x:Math.round(m.position.x + (p.x - m.position.x)/m.scaleFactor),
-    y:Math.round(m.position.y + (p.y - m.position.y)/m.scaleFactor),
-  }
+  const savedPosition = logicalPosition(p,m,m.scaleFactor)
   return {left:p.x,top:p.y,width:innerWidth,height:innerHeight,area:m.workArea||m,scale:m.scaleFactor,savedPosition}
 }
 
@@ -73,9 +75,7 @@ export async function observe(callback) {
       ])
       const m = monitors.find(mon => within(p,mon,false))
       if (!m) return
-      const x = Math.round(m.position.x + (p.x - m.position.x)/scale)
-      const y = Math.round(m.position.y + (p.y - m.position.y)/scale)
-      await callback({x, y, width:Math.round(size.width/scale), height:Math.round(size.height/scale)})
+      await callback({...logicalPosition(p,m,scale), width:Math.round(size.width/scale), height:Math.round(size.height/scale)})
     }, 450)
   }
   await win.onMoved(schedule)

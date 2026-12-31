@@ -12,9 +12,7 @@ import logging
 import threading
 import os
 from contextlib import ExitStack
-from copy import deepcopy
 from datetime import datetime
-
 
 from livetranslate.config.ipc import managed_request
 from livetranslate.config.normalize import startup_asr
@@ -25,10 +23,11 @@ from livetranslate.paths import SETTINGS_FILE, LOG_DIR, initialize_layout
 from livetranslate.launch_entry import LAUNCHED_ENV
 
 
-def setup_logging(asr_console=None):
-    log_dir = LOG_DIR
-    log_dir.mkdir(parents=True, exist_ok=True)
-    log_file = log_dir / f"livetrans_{datetime.now():%Y%m%d_%H%M%S}.log"
+log = logging.getLogger("LiveTranslate")
+
+
+def setup_logging(asr_console):
+    log_file = LOG_DIR / f"livetrans_{datetime.now():%Y%m%d_%H%M%S}.log"
 
     file_handler = logging.FileHandler(log_file, encoding="utf-8")
     file_handler.setLevel(logging.DEBUG)
@@ -40,7 +39,7 @@ def setup_logging(asr_console=None):
     console_handler.setFormatter(fmt)
 
     handlers = [file_handler, console_handler]
-    if asr_console is not None:
+    if asr_console is not None and asr_console.port is not None:
         asr_console.setFormatter(fmt)
         console_handler.addFilter(ASRLogFilter())
         handlers.append(asr_console)
@@ -55,28 +54,21 @@ def setup_logging(asr_console=None):
     logging.info(f"Log file: {log_file}")
 
     logging.getLogger().setLevel(logging.WARNING)
-    logging.getLogger("LiveTranslate").setLevel(logging.DEBUG)
-
-    _logger = logging.getLogger("LiveTranslate")
+    log.setLevel(logging.DEBUG)
 
     def _excepthook(exc_type, exc_value, exc_tb):
-        _logger.critical("Uncaught exception", exc_info=(exc_type, exc_value, exc_tb))
+        log.critical("Uncaught exception", exc_info=(exc_type, exc_value, exc_tb))
         sys.__excepthook__(exc_type, exc_value, exc_tb)
 
     sys.excepthook = _excepthook
 
     def _thread_excepthook(args):
-        _logger.critical(
+        log.critical(
             f"Uncaught exception in thread {args.thread}",
             exc_info=(args.exc_type, args.exc_value, args.exc_traceback),
         )
 
     threading.excepthook = _thread_excepthook
-
-    return _logger
-
-
-log = logging.getLogger("LiveTranslate")
 
 
 def main():
@@ -118,9 +110,8 @@ def _run_app(resources, publish_startup_trace):
             asr_console.close_capture()
 
         resources.callback(close_asr_console)
-    setup_logging(asr_console if asr_console is not None and asr_console.port is not None else None)
+    setup_logging(asr_console)
     log.info("LiveTranslate starting...")
-    config = deepcopy(STARTUP_CONFIG)
     mark("GUI process entry", ENTRY_NS)
     mark("Minimal bootstrap imports completed", _BOOTSTRAP_IMPORTS_COMPLETED_NS)
     # The supervisor owns the committed snapshot. A failed handshake must stop startup.
@@ -137,7 +128,7 @@ def _run_app(resources, publish_startup_trace):
     # The controller will adopt this session before feeding any PCM.
     preloaded = None
     try:
-        native_cfg = ASRSettings.from_settings(asr, saved.get("asr_language", config["asr"]["language"]))
+        native_cfg = ASRSettings.from_settings(asr, saved.get("asr_language", STARTUP_CONFIG["asr"]["language"]))
         preloaded = CrispASREngine(native_cfg, lambda *_: None, lambda *_: None)
         def close_preload():
             if preloaded.generation is not None:
@@ -157,7 +148,7 @@ def _run_app(resources, publish_startup_trace):
     from livetranslate.desktop.host import run_gui
     gui_step("GUI imports completed")
     sys.exit(run_gui(
-        config, saved, preloaded, translation_readiness, publish_startup_trace,
+        STARTUP_CONFIG, saved, preloaded, translation_readiness, publish_startup_trace,
         glossary_error=bootstrap.get("glossaryError"),
     ))
 

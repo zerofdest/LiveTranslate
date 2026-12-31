@@ -556,9 +556,7 @@ class _CaptureSession:
             started_at = time.perf_counter()
             text = model.transcribe(pcm).strip()
             elapsed = (time.perf_counter() - started_at) * 1000
-            if self.cancelled.is_set():
-                continue
-            if text:
+            if text and not self.cancelled.is_set():
                 self.engine.on_result(self.generation, text, elapsed, language,
                                       len(pcm) * 1000 / SAMPLE_RATE)
 
@@ -594,20 +592,19 @@ class _CaptureSession:
             return
 
         text = text.strip()
+        end_ms = request.end * 1000 / SAMPLE_RATE
         marks = sentence_end_count(text)
         history_text = ""
         speech.previous_start = start_sample
         defer_history = False
-        if request.final:
+        repeated = watch is not None and watch.found
+        if request.final or repeated:
             history_text = text
             decision = "submit entire result to history" if text else "empty result"
-        elif watch is not None and watch.found:
-            # Commit once instead of deferring a prefix from this same window.
-            # Neither a queued preview nor silence may replay committed audio.
-            speech.next_start = speech.previous_start = request.end
-            history_text = text
-            action = "submit entire result to history" if text else "empty result"
-            decision = f"repetitive decode, {action}, next start {request.end * 1000 / SAMPLE_RATE:.0f} ms"
+            if repeated:
+                # Neither a queued preview nor silence may replay committed audio.
+                speech.next_start = speech.previous_start = request.end
+                decision = f"repetitive decode, {decision}, next start {end_ms:.0f} ms"
         elif cut is not None:
             history_text, cut_samples = cut
             next_start = start_sample + cut_samples
@@ -626,7 +623,6 @@ class _CaptureSession:
         # translation worker falls behind. The text can change on a larger input.
         label = f"endpoint ({request.reason})" if request.final else "periodic"
         start_ms = start_sample * 1000 / SAMPLE_RATE
-        end_ms = (start_sample + len(pcm)) * 1000 / SAMPLE_RATE
         origin_ms = speech.origin * 1000 / SAMPLE_RATE
         wait_ms = (started_at - request.triggered_at) * 1000
         message = (

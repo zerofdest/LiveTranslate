@@ -77,37 +77,40 @@ test('subtitle images inside the install folder remain portable', () => {
   }
 })
 
-test('ASR and VAD downloads always use the shared model directory', () => {
+test('ASR and fixed VAD downloads share a directory and ignore stale VAD selections', () => {
+  const meta = {vadModel:'silero+euphon'}
   const settings = {
     crispasr_local: { crispasr_path:'C:/crispasr', model_path:'D:/models', asr_model:'haas-ja-v1.5',
-      vad_model:'silero+euphon' },
+      vad_model:'obsolete' },
     llama_cpp_local: { llama_path:'C:/llama', model_path:'E:/translation', model:'plamo' }
   }
-  assert.deepEqual(assetTarget(settings, 'asr'), ['D:/models','haas-ja-v1.5'])
-  assert.deepEqual(assetTarget(settings, 'vad'), ['D:/models','silero+euphon'])
-  assert.deepEqual(assetTarget(settings, 'translation'), ['E:/translation','plamo'])
-  assert.deepEqual(assetTarget(settings, 'crispasr'), ['C:/crispasr'])
+  assert.deepEqual(assetTarget(settings, 'asr', meta), ['D:/models','haas-ja-v1.5'])
+  assert.deepEqual(assetTarget(settings, 'vad', meta), ['D:/models','silero+euphon'])
+  assert.deepEqual(assetTarget(settings, 'translation', meta), ['E:/translation','plamo'])
+  assert.deepEqual(assetTarget(settings, 'crispasr', meta), ['C:/crispasr'])
   settings.crispasr_local.model_path = ''
-  assert.deepEqual(assetTarget(settings, 'asr'), ['', 'haas-ja-v1.5'])
-  assert.deepEqual(assetTarget(settings, 'vad'), ['', 'silero+euphon'])
+  assert.deepEqual(assetTarget(settings, 'asr', meta), ['', 'haas-ja-v1.5'])
+  assert.deepEqual(assetTarget(settings, 'vad', meta), ['', 'silero+euphon'])
 })
 
 test('asset probes use isolated model selections and omit credentials and user text', () => {
+  const meta = {vadModel:'V'}
   const current = {
     translation_backend:'llama_cpp_local',
-    crispasr_local:{crispasr_path:'asr',model_path:'models',asr_model:'A',vad_model:'V'},
+    crispasr_local:{crispasr_path:'asr',model_path:'models',asr_model:'A'},
     llama_cpp_local:{llama_path:'llama',model_path:'models',model:'B'}
   }
   const probe = probeSettings({
     ...current, models:[{api_key:'secret'}], translation_prompts:{plamo3:'private'},
+    crispasr_local:{...current.crispasr_local,vad_model:'obsolete'},
     llama_cpp_local:{...current.llama_cpp_local,glossary_path:'private.txt'}
   })
   assert.deepEqual(probe, current)
   probe.crispasr_local.asr_model = 'C'
   probe.llama_cpp_local.model = 'D'
-  assert.deepEqual(assetTarget(probe,'asr'), ['models','C'])
-  assert.deepEqual(assetTarget(probe,'vad'), ['models','V'])
-  assert.deepEqual(assetTarget(probe,'translation'), ['models','D'])
+  assert.deepEqual(assetTarget(probe,'asr',meta), ['models','C'])
+  assert.deepEqual(assetTarget(probe,'vad',meta), ['models','V'])
+  assert.deepEqual(assetTarget(probe,'translation',meta), ['models','D'])
   assert.equal(current.crispasr_local.asr_model, 'A')
   assert.equal(current.llama_cpp_local.model, 'B')
 })

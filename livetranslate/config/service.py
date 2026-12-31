@@ -5,13 +5,14 @@ import logging
 
 from livetranslate.config import settings as store
 from livetranslate.config.normalize import startup_values
-from livetranslate.config.defaults import API_MODEL_DEFAULTS, ASR_LANGUAGE_MODELS_KEY, OBS_MIN_PORT, OPENAI_PROFILE, USER_DEFAULTS
+from livetranslate.config.defaults import (
+    API_MODEL_DEFAULTS, ASR_LANGUAGE_MODELS_KEY, OBS_MIN_PORT, OPENAI_PROFILE, STARTUP_CONFIG, USER_DEFAULTS,
+)
 from livetranslate.asr.local_settings import (
     CRISPASR_SETTINGS, asr_restart_key, normalize_asr_language_models,
 )
-from livetranslate.assets import VAD_DEFAULT
 from livetranslate.config.languages import target_language_selection
-from livetranslate.i18n import get_lang, UI_LANGUAGES
+from livetranslate.i18n import UI_LANGUAGE_CODES
 from livetranslate.translation.configuration import (
     close_translator, prepare_translator, validate_api, validate_local,
 )
@@ -64,6 +65,30 @@ class CommitResult:
         return self.success
 
 
+def persist_settings(previous, proposed, path, *, glossary_path=None, force=False):
+    """Save a change atomically. An unchanged glossary refresh returns None."""
+    undo = None
+    if glossary_path is not None:
+        try:
+            undo = publish_glossary(proposed[LOCAL_BACKEND], glossary_path)
+        except (OSError, ValueError, TypeError, RuntimeError) as error:
+            return CommitResult(False, glossary_error=str(error) or type(error).__name__)
+        if not force and proposed == previous:
+            return None
+    try:
+        if not store._save_settings(proposed, path):
+            raise OSError("Settings save failed")
+    except (OSError, ValueError, TypeError) as error:
+        log.warning("Settings transaction failed: %s", error)
+        if undo is not None:
+            try:
+                undo()
+            except OSError:
+                log.exception("Unable to restore glossary after failed settings save")
+        return CommitResult(False, error=str(error) if isinstance(error, store.SettingsReadError) else None)
+    return CommitResult(True)
+
+
 class _Event:
     """Direct callbacks. The desktop host serializes writes."""
 
@@ -83,7 +108,7 @@ class SettingsService:
     Readers receive independent copies.
     """
 
-    def __init__(self, config=None, saved_settings=None, *, path=None, glossary_path=None):
+    def __init__(self, config=STARTUP_CONFIG, saved_settings=None, *, path=None, glossary_path=None):
         self.committed = _Event()
         self.settings_changed = _Event()
         self._config = config
@@ -91,8 +116,8 @@ class SettingsService:
         self._glossary_path = glossary_path or GLOSSARY_INDEX_FILE
         self._persisted = (deepcopy(saved_settings) if saved_settings is not None
                            else store._load_saved_settings(path) or {})
-        self._settings = startup_values(self._persisted) if config is not None else self._persisted
-        self._startup_ui_lang = get_lang()
+        self._settings = startup_values(self._persisted)
+        self._asr_fields = frozenset(self._settings[CRISPASR_SETTINGS])
         self._revision = 0
         self._publishing = False
         self._initial_published = False
@@ -100,9 +125,8 @@ class SettingsService:
         self._active = self._settings
         self._staged = None
         self.synchronize = None
-        if config is not None:
-            self._normalize(self._settings, startup=True)
-            self._startup_key = self._restart_key(self._settings)
+        self._normalize(self._settings, startup=True)
+        self._startup_key = self._restart_key(self._settings)
 
     @property
     def revision(self):
@@ -123,12 +147,7 @@ class SettingsService:
         return deepcopy(self._persisted)
 
     def _normalize(self, proposed, *, startup=False):
-        if self._config is None:
-            return
         proposed[ASR_LANGUAGE_MODELS_KEY] = normalize_asr_language_models(proposed.get(ASR_LANGUAGE_MODELS_KEY))
-        asr = proposed.get(CRISPASR_SETTINGS)
-        if not startup and isinstance(asr, dict):
-            asr["vad_model"] = VAD_DEFAULT
 
         # Repair missing startup selections. Reject invalid live edits before saving.
         models = proposed.get("models")
@@ -149,19 +168,16 @@ class SettingsService:
             if not startup:
                 raise ValueError("Invalid translation backend")
             proposed["translation_backend"] = USER_DEFAULTS["translation_backend"]
-        if proposed.get("ui_lang") not in dict(UI_LANGUAGES):
-            if not startup:
-                raise ValueError("Invalid UI language")
-            proposed["ui_lang"] = self._startup_ui_lang
-        proposed["target_language"] = target_language_selection(
-            proposed.get("target_language", self._config["translation"]["target_language"]), active_model_for(proposed))
+        if not startup and proposed.get("ui_lang") not in UI_LANGUAGE_CODES:
+            raise ValueError("Invalid UI language")
+        model = active_model_for(proposed)
+        proposed["target_language"] = target_language_selection(proposed.get("target_language"), model)
         proposed.setdefault("asr_language", self._config["asr"]["language"])
         proposed["translation_prompts"] = translation_prompts(proposed)
         proposed.setdefault("hide_same_language_subtitles", USER_DEFAULTS["hide_same_language_subtitles"])
+        return model
 
     def _validate(self, proposed, previous, changes):
-        if self._config is None:
-            return
         if "models" in changes or proposed.get("models") != previous.get("models"):
             for model in proposed["models"]:
                 validate_api(model)
@@ -169,10 +185,13 @@ class SettingsService:
             validate_local(proposed[LOCAL_BACKEND])
         if "timeout" in proposed and (type(proposed["timeout"]) is not int or not 1 <= proposed["timeout"] <= 60):
             raise ValueError("Invalid timeout")
-        if proposed.get(CRISPASR_SETTINGS) != previous.get(CRISPASR_SETTINGS):
-            # Reuse the inference configuration validator; no model is loaded.
+        asr = proposed[CRISPASR_SETTINGS]
+        if asr != previous[CRISPASR_SETTINGS]:
+            # Startup already supplies every editable ASR field.
+            if not isinstance(asr, dict) or asr.keys() - self._asr_fields:
+                raise ValueError("Unexpected ASR settings")
             from livetranslate.asr.crispasr import ASRSettings
-            ASRSettings.from_settings(proposed.get(CRISPASR_SETTINGS) or {}, proposed.get("asr_language"))
+            ASRSettings.from_settings(asr, proposed["asr_language"])
         if type(proposed.get("hide_same_language_subtitles")) is not bool:
             raise ValueError("Invalid hide_same_language_subtitles")
         for key in ("overlay_w", "overlay_h", "panel_h"):
@@ -194,36 +213,31 @@ class SettingsService:
                 raise ValueError(f"Invalid {key}")
 
     def _restart_key(self, settings):
-        return (server_command(settings), asr_restart_key(settings), settings.get("ui_lang", self._startup_ui_lang))
+        return (server_command(settings), asr_restart_key(settings), settings["ui_lang"])
 
     def bind_translator(self, factory, install):
         self._factory, self._install = factory, install
 
-    def _model_changed(self, proposed):
-        active = active_model_for(proposed)
-        if not active:
-            return False
-        profile = active.get("prompt_profile", OPENAI_PROFILE)
-        return (active != active_model_for(self._active)
-                or (self._active.get("translation_prompts") or {}).get(profile)
-                != (proposed.get("translation_prompts") or {}).get(profile))
-
-    def _prepare(self, proposed, *, check_active=False):
-        if self._config is None:
-            return None
-        model = active_model_for(proposed)
+    def _prepare(self, proposed, model, *, restart, force_write):
         # Exercise edited inactive transports as well. No network requests.
         for item in proposed["models"]:
-            if item != model and item not in self._settings.get("models", []):
+            if item != model and item not in self._settings["models"]:
                 close_translator(prepare_translator(self._config, proposed, item, self._factory))
-        if check_active or self._model_changed(proposed):
+        profile = model.get("prompt_profile", OPENAI_PROFILE)
+        changed = (model != active_model_for(self._active)
+                   or self._active["translation_prompts"].get(profile) != proposed["translation_prompts"].get(profile))
+        if changed and not restart:
             return prepare_translator(self._config, proposed, model, self._factory)
+        if restart or force_write:
+            # Validate before saving. A restart cannot adopt this client.
+            close_translator(prepare_translator(self._config, proposed, model, self._factory))
         return None
 
     def publish_initial(self):
         """Construct once, after the UI and pipeline have been connected."""
         if not self._initial_published:
-            candidate = self._prepare(self._settings, check_active=True)
+            model = active_model_for(self._settings)
+            candidate = prepare_translator(self._config, self._settings, model, self._factory)
             self._publish({}, self._settings, "startup", False, candidate, initial=True)
             self._initial_published = True
 
@@ -240,11 +254,11 @@ class SettingsService:
             self._publish(self._active, self._settings, origin, restart, candidate)
 
     def commit_changes(self, changes, *, baseline=None, origin="external", force_glossary=False,
-                       extra_changes=None, force_write=False, force_restart=False):
+                       reset_positions=False, force_write=False, force_restart=False):
         """Merge a nested patch or a draft diff, validate, save once, then publish.
 
-        Draft deletions are supported via baseline. Explicit extra_changes are
-        included in the same transaction (e.g. reset window positions).
+        Draft deletions use the baseline. A requested position reset belongs
+        to the same transaction, even if a window moved with the editor open.
         """
         if self._publishing:
             log.warning("Ignoring reentrant settings submission during notification")
@@ -255,48 +269,32 @@ class SettingsService:
             _apply_changes(proposed, changes, baseline)
             if baseline is not None and changes.get("models") != baseline.get("models"):
                 proposed["active_model"] = changes.get("active_model", USER_DEFAULTS["active_model"])
-            if extra_changes:
-                _apply_changes(proposed, extra_changes)
-            if (baseline is None and "active_model" in changes and origin != "setup"
+            if reset_positions:
+                proposed.update(overlay_x=None, overlay_y=None)
+                proposed["subtitle_mode"].update(window_x=None, window_y=None)
+            if (baseline is None and "active_model" in changes
                     and proposed.get("translation_backend") == LOCAL_BACKEND):
                 raise ValueError("Cannot select an API model while the local backend is active")
-            self._normalize(proposed)
+            model = self._normalize(proposed)
             self._validate(proposed, previous, changes)
-            restart = force_restart or (self._config is not None and self._restart_key(proposed) != self._startup_key)
-            local = proposed.get(LOCAL_BACKEND) or {}
-            previous_local = previous.get(LOCAL_BACKEND) or {}
+            restart = force_restart or self._restart_key(proposed) != self._startup_key
+            local = proposed[LOCAL_BACKEND]
+            previous_local = previous[LOCAL_BACKEND]
             source = local.get("glossary_path", "")
             refresh_glossary = (source != previous_local.get("glossary_path", "")
                                 or (force_glossary and (source or previous_local.get("glossary_enabled"))))
             if proposed == previous and not force_write and not refresh_glossary:
                 return CommitResult(True, restart)
-            candidate = self._prepare(proposed, check_active=force_write or restart)
+            candidate = self._prepare(proposed, model, restart=restart, force_write=force_write)
         except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as error:
             log.warning("Invalid settings transaction: %s", error)
             return CommitResult(False, error=str(error) if isinstance(error, ValueError) else None)
 
-        undo_glossary = None
-        if refresh_glossary:
-            try:
-                undo_glossary = publish_glossary(local, self._glossary_path)
-            except (OSError, ValueError, TypeError, RuntimeError) as error:
-                close_translator(candidate)
-                return CommitResult(False, glossary_error=str(error) or type(error).__name__)
-        if proposed == previous and not force_write:
+        result = persist_settings(previous, proposed, self._path, force=force_write,
+                                  glossary_path=self._glossary_path if refresh_glossary else None)
+        if not result:
             close_translator(candidate)
-            return CommitResult(True, restart)
-        try:
-            if not store._save_settings(proposed, self._path):
-                raise OSError("Settings save failed")
-        except (OSError, ValueError, TypeError) as error:
-            close_translator(candidate)
-            log.warning("Settings transaction failed: %s", error)
-            if undo_glossary is not None:
-                try:
-                    undo_glossary()
-                except OSError:
-                    log.exception("Unable to restore glossary after failed settings save")
-            return CommitResult(False, error=str(error) if isinstance(error, store.SettingsReadError) else None)
+            return CommitResult(True, restart) if result is None else result
 
         self.discard_pending()
         self._settings = self._persisted = proposed
@@ -309,13 +307,12 @@ class SettingsService:
     def _publish(self, previous, current, origin, restart, candidate, *, initial=False):
         self._publishing = True
         try:
-            changed = self._config is not None and (initial or self._model_changed(current))
-            if changed and not restart and self._install is not None:
+            if candidate is not None and self._install is not None:
                 self._install(candidate, current["target_language"])
                 candidate = None  # ownership transferred to the pipeline
-            if current != previous or initial:
+            if not initial and current != previous:
                 self.committed.emit(deepcopy(previous), deepcopy(current), origin)
-            if restart or self._config is None:
+            if restart:
                 return
             self._active = current
             # A timing update must not replace the translator or drop deferred ASR history.

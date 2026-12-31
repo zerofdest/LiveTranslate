@@ -10,6 +10,7 @@ from livetranslate.i18n import t
 from livetranslate.assets import MODEL_ASSETS
 from livetranslate.translation.history import MAX_CONTEXT_TURNS
 from livetranslate.translation.prompts import translation_prompts
+from livetranslate.translation.protocol import RESERVED_CHAT_FIELDS
 
 log = logging.getLogger("LiveTranslate.Settings")
 _INT_MAX = 2**31 - 1
@@ -68,7 +69,7 @@ def validate_api(model):
         if model.get(key) is not None and not isinstance(model[key], dict):
             raise ValueError(f"Invalid {key}")
     extra = model.get("extra_body") or {}
-    if {"messages", "stream", "stream_options"}.intersection(extra):
+    if not RESERVED_CHAT_FIELDS.isdisjoint(extra):
         raise ValueError("Reserved field in extra_body")
     json.dumps(extra, allow_nan=False)
     overrides = model.get("overrides") or {}

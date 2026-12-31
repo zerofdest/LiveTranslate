@@ -66,7 +66,7 @@ def test_cuda_resolution(tmp_path, monkeypatch, group):
 def install_bytes(folder, asset, payload):
     asset = replace(asset, sha256=hashlib.sha256(payload).hexdigest())
     downloads.partial_path(asset, folder).write_bytes(payload)
-    downloads.download_asset(asset, folder, Event(), Mock(), Mock())
+    downloads.install_prepared((asset,), folder, Event(), Mock())
 
 
 def test_library_tar_layout_and_version(tmp_path):

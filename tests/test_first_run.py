@@ -96,7 +96,7 @@ def test_no_settings_cancel_bypasses_normal_startup(tmp_path, monkeypatch):
     monkeypatch.setattr(launcher.subprocess, "call", setup)
     monkeypatch.setattr(launcher.subprocess, "Popen", Mock(side_effect=AssertionError("normal GUI/tab process")))
     assert launcher._launch(None) == 0
-    assert setup.call_args.args[0][-1] == "livetranslate.first_run"
+    assert setup.call_args.args[0][-3:] == ["-m", "livetranslate", "--first-run"]
     assert not path.exists()
 
 

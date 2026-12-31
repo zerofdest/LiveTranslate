@@ -117,7 +117,7 @@ class Outbox:
                         continue
                     data = json.dumps({"id": msg["id"], "error": "Desktop response exceeds limit"}).encode()
                 client.sendall(data + b"\n")
-        except (ConnectionError, OSError):
+        except OSError:
             pass
         finally:
             self.stop()
@@ -195,9 +195,9 @@ class Desktop:
                 settings["subtitle_mode"] = editor.subtitle_config(settings["subtitle_mode"])
             else:
                 settings = _public(settings)
-            if self.setup and getattr(self.runtime, "repair", None):
+            if self.setup and self.runtime.repair:
                 meta["repair"] = self.runtime.repair
-                if getattr(self.runtime, "update_error", None):
+                if self.runtime.update_error:
                     meta["updateError"] = self.runtime.update_error
             return dict(settings=settings, meta=meta, firstRun=self.setup, overlay=OVERLAY_DEFAULTS,
                         configStatus=None if self.setup else self.runtime.config_status(),
@@ -237,16 +237,13 @@ class Desktop:
             return editor.open_path(**params)
         if method == "validate":
             return editor.validate(**params)
-        if method in {"download", "runtimeInstall"}:
-            group = params["group"]
-            if group not in editor.RUNTIME_GROUPS:
-                if method != "download":
-                    raise ValueError("Only runtime packages support local installation")
-                return self.downloads.asset(**params)
+        if method == "download":
+            return self.downloads.asset(**params)
+        if method == "runtimeInstall":
             if view != "settings" and not (self.setup and view == "main"):
                 raise ValueError("Only Settings can install engine packages")
             handoff = None if self.setup else self.runtime.prepare_runtime_update
-            return self.downloads.runtime(group, params.get("key"), params.get("directory", ""),
+            return self.downloads.runtime(params["group"], params.get("key"), params.get("directory", ""),
                                           files=params.get("files"), handoff=handoff)
         if method == "cancel":
             self.downloads.cancel()
@@ -263,10 +260,7 @@ class Desktop:
                 raise ValueError("Only running Settings can confirm a runtime update")
         elif method not in {"patch", "source", "commit", "disableGlossary", "restart"}:
             raise ValueError("Unknown desktop request")
-        result = self.runtime.handle(method, params)
-        if isinstance(result, dict) and result.get("settings"):
-            result = {**result, "settings": _public(result["settings"])}
-        return result
+        return self.runtime.handle(method, params)
 
     def _reply(self, request):
         key = request["id"]

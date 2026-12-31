@@ -82,7 +82,7 @@ function withSaved(list, saved, special) {
       <div id="asset-vad" class="model-row wide">
         <label for="vad-model">{{ t('crispasr_vad_model') }}</label>
         <div class="path-row">
-          <input id="vad-model" :value="asr.vad_model" readonly aria-readonly="true" spellcheck="false">
+          <input id="vad-model" :value="meta.vadModel" readonly aria-readonly="true" spellcheck="false">
           <button :aria-label="t('local_download') + ' · ' + t('crispasr_vad_model')" @click="chooseDownload('vad')">
             <Download :size="15"/>{{ t('local_download') }}
           </button>

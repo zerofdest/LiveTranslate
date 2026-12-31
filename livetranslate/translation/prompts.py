@@ -1,13 +1,13 @@
 """Translation profiles and prompt presets."""
 
 from livetranslate.config.defaults import PROMPT_DEFAULTS
-from livetranslate.config.languages import SOURCE_LANGUAGES, TARGET_LANGUAGES
+from livetranslate.config.languages import SOURCE_NAMES, TARGET_NAMES
 
 
 def format_translation_prompt(template, source_lang, target_lang):
     """Format language placeholders using the shared language catalogs."""
-    src = dict(SOURCE_LANGUAGES).get(source_lang, source_lang)
-    tgt = dict(TARGET_LANGUAGES).get(target_lang, target_lang)
+    src = SOURCE_NAMES.get(source_lang, source_lang)
+    tgt = TARGET_NAMES.get(target_lang, target_lang)
     if source_lang == "auto":
         template = template.replace(" {source_lang}", "")
         src = ""

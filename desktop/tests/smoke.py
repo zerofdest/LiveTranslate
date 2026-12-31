@@ -19,6 +19,7 @@ from livetranslate.desktop import host, runtime, setup
 from livetranslate.config import settings as store
 from livetranslate.config.defaults import STARTUP_CONFIG
 from livetranslate import i18n
+from livetranslate.assets import VAD_DEFAULT
 
 
 class Static(http.server.SimpleHTTPRequestHandler):
@@ -166,6 +167,7 @@ def run(url, browser, tmp):
     assert font(main.locator('.stats > span').first) == 'Georgia'
     assert font(main.locator('.stats b').first) == 'Consolas'
     assert font(main.locator('.vad-model')) == 'Segoe UI'
+    assert main.locator('.vad-model').inner_text() == VAD_DEFAULT
     assert font(main.locator('.meta time').first) == 'Consolas'
     assert font(main.locator('.meta > span').first) == 'Georgia'
     assert font(main.locator('.orig').first) == app.settings()['style']['original_font_family']
@@ -270,6 +272,7 @@ def run(url, browser, tmp):
     settings.locator('.font-picker input').first.press('Escape')
     # Both download dialogs use the single editable ASR/VAD folder; cancel
     # without fetching any model files.
+    assert settings.locator('#vad-model').input_value() == VAD_DEFAULT
     shared_path = settings.locator('#dir-asr')
     assert shared_path.count() == 1 and settings.locator('#dir-vad').count() == 0
     assert settings.locator('#asset-model-path .path-row button').count() == 2

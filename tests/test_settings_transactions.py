@@ -137,7 +137,8 @@ def test_launcher_delayed_ack_keeps_live_snapshot_until_confirmed(profile, monke
     try:
         old = app._pipeline._translator
         result = app.handle("patch", {"changes": {"models": [{**API, "model": "updated"}]}})
-        assert result["configStatus"] == {"written": 1, "acknowledged": 0, "running": 0, "failed": False}
+        assert result == {"restart": False}
+        assert app.config_status() == {"written": 1, "acknowledged": 0, "running": 0, "failed": False}
         assert app._pipeline._translator is old and not old._client.is_closed
         assert json.loads(profile[1].read_bytes())["models"][0]["model"] == "updated"
         assert activated.wait(4)
@@ -161,7 +162,7 @@ def test_failed_pipeline_requires_explicit_confirm_to_restart(profile, monkeypat
             app.handle("commit", {"baseline": base, "settings": base})
         reply = app.handle("commit", {"baseline": base, "settings": {**base, "models": [API]}})
         assert reply["restart"] and ack.call_args.kwargs["restart"]
-        assert reply["configStatus"]["running"] is None
+        assert app.config_status()["running"] is None
         assert app.close() == RESTART_EXIT_CODE
     finally:
         app.close()
@@ -190,10 +191,12 @@ def test_glossary_compile_failure_requires_explicit_choice(profile, monkeypatch)
         result = app.handle("commit", {"baseline": old, "settings": draft})
         assert result["glossaryError"] and not result["restart"]
         terms.write_text("term,repaired\n")
-        assert app.handle("commit", {"baseline": old, "settings": draft})["settings"]["timeout"] == 22
+        assert app.handle("commit", {"baseline": old, "settings": draft}) == {"restart": False}
+        assert app.settings()["timeout"] == 22
         assert app.settings()[LOCAL_BACKEND]["glossary_revision"] != old[LOCAL_BACKEND]["glossary_revision"]
         terms.write_text("bad line")
-        cfg = app.handle("disableGlossary", {})["settings"][LOCAL_BACKEND]
+        assert app.handle("disableGlossary", {}) == {"restart": False}
+        cfg = app.settings()[LOCAL_BACKEND]
         assert not cfg["glossary_enabled"] and not cfg["glossary_revision"] and not cfg["glossary_path"]
         assert terms.read_text() == "bad line"
     finally:
@@ -213,3 +216,59 @@ def test_launcher_and_gateways_leave_disabled_glossary_inactive(profile, tmp_pat
     assert profile[1].read_bytes() == before and not launcher.GLOSSARY_INDEX_FILE.exists()
     for backend in (PLAMO_PROFILE, HYMT_PROFILE):
         assert GatewaySettings.from_settings(saved, backend).glossary_revision is None
+
+
+def test_launcher_glossary_repair_preserves_raw_settings_and_rolls_back(profile, monkeypatch):
+    path = profile[1]
+    source = path.parent / "terms.txt"
+    source.write_text("term,new\n")
+    index = launcher.GLOSSARY_INDEX_FILE
+    index.write_bytes(b"previous index")
+    saved = {LOCAL_BACKEND: {"glossary_path": str(source)}, "unrelated": {"keys": [1, 2]}}
+    original = deepcopy(saved)
+    path.write_text(json.dumps(saved))
+    before = path.read_bytes()
+    with monkeypatch.context() as m:
+        m.setattr(store, "_save_settings", Mock(return_value=False))
+        with pytest.raises(OSError, match="persist"):
+            launcher._prepare_committed_local(saved)
+    assert path.read_bytes() == before and index.read_bytes() == b"previous index"
+    assert saved == original
+    recovered = launcher._prepare_committed_local(saved)
+    assert saved == original and recovered == json.loads(path.read_text())
+    assert recovered.keys() == saved.keys() and recovered["unrelated"] == saved["unrelated"]
+    assert recovered[LOCAL_BACKEND]["glossary_revision"] and index.read_bytes() != b"previous index"
+
+
+def test_restart_validation_client_closes_before_ack(profile):
+    svc = _settings(profile)
+    client, install = Mock(), Mock()
+    svc.bind_translator(Mock(return_value=client), install)
+    svc.synchronize = Mock(return_value=False)
+    language = "ja" if svc.get("ui_lang") != "ja" else "en"
+    result = svc.commit_changes({"ui_lang": language})
+    assert result and result.restart_required
+    svc.synchronize.assert_called_once()
+    client.close.assert_called_once()
+    svc.activate_pending()
+    client.close.assert_called_once()
+    install.assert_not_called()
+
+
+@pytest.mark.parametrize("invalid", ["stale-lang", ["broken"]])
+def test_runtime_and_gateway_share_detected_language_for_invalid_ui(profile, invalid, monkeypatch):
+    from livetranslate import i18n
+    from livetranslate.config.defaults import PLAMO_PROFILE
+    from livetranslate.config.normalize import startup_values
+    from livetranslate.config.snapshot import GatewaySettings
+
+    monkeypatch.setattr(i18n, "_lang", "zh_TW")
+    monkeypatch.setattr(i18n, "_strings", {})
+    saved = {**profile[0], "ui_lang": invalid}
+    gateway = GatewaySettings.from_settings(startup_values(saved), PLAMO_PROFILE)
+    app = runtime.Runtime(STARTUP_CONFIG, saved, None, None, Mock(), Mock())
+    try:
+        assert app.settings()["ui_lang"] == i18n.get_lang() == "zh_TW"
+        assert app.settings()["target_language"] == gateway.target_lang == "zh-hant"
+    finally:
+        app.close()

@@ -12,6 +12,7 @@ import pytest
 import httpx
 
 from livetranslate.config.defaults import PLAMO_PROFILE, HYMT_PROFILE
+from livetranslate.config.languages import PLAMO_TARGET_CODES
 from livetranslate.config.service import SettingsService
 from livetranslate.config.snapshot import GatewaySettings
 from livetranslate.translation import glossary
@@ -67,6 +68,8 @@ def test_openai_translation_request_response_and_errors(monkeypatch):
         t.set_context_turns(2)
         assert t.translate("日本語", "ja") == "譯文"
         req = requests[0]
+        assert req.extensions["timeout"]["read"] == tm.API_TIMEOUT
+        assert req.extensions["timeout"]["connect"] == tm.API_CONNECT_TIMEOUT
         assert str(req.url) == "https://api.deepseek.com/gateway/v1/chat/completions"
         assert req.headers["Authorization"] == "Bearer mock-key"
         assert req.headers["OpenAI-Organization"] == "org-test"
@@ -168,9 +171,9 @@ def plamo_session(tmp_path):
     received = []
 
     class Recorder(gateway.Handler):
-        def handle_translation(self, fields):
+        def handle_translation(self, fields, *, flusher):
             received.append((self.headers.get("X-LiveTranslate-Client"), dict(fields)))
-            super().handle_translation(fields)
+            super().handle_translation(fields, flusher=flusher)
 
     with serving(backend), serving(gateway.make_server(0, service, handler=Recorder)) as server:
         url = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
@@ -178,6 +181,17 @@ def plamo_session(tmp_path):
                                    target_language="zh-hant", thinking_style="off")
         yield SimpleNamespace(backend=backend, server=server, translator=translator, configure=configure,
                               source=source, index=index, history=store, url=url, received=received)
+
+
+def test_plamo_targets_use_the_ui_catalog():
+    for code in PLAMO_TARGET_CODES:
+        prompt = plamo.build_pfml3_prompt("text", code)
+        assert prompt.endswith(plamo.TAG + "output" + plamo.KEY + "lang" + plamo.VAL + code + plamo.MSG)
+    prompt = plamo.build_pfml3_prompt("text", "en", source_lang="zh")
+    assert plamo.TAG + "input" + plamo.KEY + "lang" + plamo.VAL + "zh-hans" + plamo.MSG in prompt
+    for unsupported in ("el", "pl", "zh", "English", "zh-TW", "zh-HK"):
+        with pytest.raises(ValueError, match="unsupported target language"):
+            plamo.build_pfml3_prompt("text", unsupported)
 
 
 def test_plamo_http_pfml_context_glossary_and_flusher(plamo_session, local_http):
@@ -296,6 +310,21 @@ def test_plamo_gateway_cache_refreshes_only_on_committed_revision(plamo_session)
     assert s.configure("ぶいすぽ,Recovered\n", force=True) is None
     assert plamo.ITEM + "Recovered" in prompt_for_term()
 
+
+def test_model_console_forwards_without_listening():
+    sender, receiver = socket.socketpair()
+    with sender, receiver, patch.object(socket, "create_server") as listen:
+        relay = ConsoleRelay()
+        try:
+            relay.write("before")
+            relay.start(sender)
+            relay.write("after")
+            sender.shutdown(socket.SHUT_WR)
+            with receiver.makefile("rb") as stream:
+                assert [json.loads(line) for line in stream] == ["before", "after"]
+            listen.assert_not_called()
+        finally:
+            relay.close()
 
 
 def test_local_gateway_console_relay_http_success_and_failure(local_http):
@@ -428,10 +457,10 @@ def test_hymt_gateway_reads_shared_context_glossary_and_extra_targets(monkeypatc
     received = []
 
     class Recorder(hymt_gateway.HymtHandler):
-        def handle_translation(self, fields):
+        def handle_translation(self, fields, *, flusher):
             received.append((self.path, self.headers.get("X-LiveTranslate-Client"),
                              self.headers.get(EXTRA_TARGET_HEADER), dict(fields)))
-            super().handle_translation(fields)
+            super().handle_translation(fields, flusher=flusher)
 
     with serving(backend), serving(gateway.make_server(0, service, handler=Recorder)) as server:
         url = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
@@ -556,7 +585,8 @@ def test_plamo_inflight_retry_keeps_original_settings(monkeypatch, tmp_path):
     service = gateway.PlamoService(1234, "model", settings=initial,
                                   history_store=history.SourceHistoryStore())
     observed = []
-    def raw_request(host, port, route, body, media_type, timeout):
+    def raw_request(host, port, route, body, timeout, *, deadline_ns):
+        assert deadline_ns is None
         observed.append((json.loads(body)["prompt"], timeout))
         if len(observed) == 1:
             service.update_settings(replace(initial, prompt="new context", timeout=20, revision=1))
@@ -648,12 +678,12 @@ def test_asr_native_fd_capture_and_python_console_separation():
     import subprocess
     import sys
     from livetranslate.asr.diagnostics import PORT_ENV, TOKEN_ENV
-    relay = ConsoleRelay(PORT_ENV, TOKEN_ENV)
-    relay.start_receiver()
+    relay = ConsoleRelay()
+    asr_env = relay.start_receiver(PORT_ENV, TOKEN_ENV)
     sender, receiver = socket.socketpair()
     with sender, receiver:
         try:
-            env = {**os.environ, **relay.environment()}
+            env = {**os.environ, **asr_env}
             child = subprocess.run([sys.executable, "-c", """
 import os, sys
 from livetranslate.asr.diagnostics import ASRConsole

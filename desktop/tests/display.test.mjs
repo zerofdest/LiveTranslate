@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { updateRow } from '../src/display.js'
-import { holdTime, lineText, rgba } from '../../livetranslate/resources/obs/caption.mjs'
+import { holdTime, captionLines, rgba } from '../../livetranslate/resources/obs/caption.mjs'
 
 test('delayed results never attach to another row',()=>{
   const rows=[]
@@ -17,11 +17,20 @@ test('delayed results never attach to another row',()=>{
 
 test('primary and explicit languages never substitute each other',()=>{
   const row={text:'おはよう', translations:{'':'早安',en:'Good morning'}}
-  assert.equal(lineText(row,{type:'original'}),row.text)
-  assert.equal(lineText(row,{type:'primary_translation'}),'早安')
-  assert.equal(lineText(row,{type:'translation',lang:'en'}),'Good morning')
-  assert.equal(lineText(row,{type:'translation',lang:'fr'}),'')
-  assert.equal(lineText(row,{type:'translation'}),'')
+  const lines = [
+    {type:'original'}, {type:'primary_translation'}, {type:'translation',lang:'en'},
+    {type:'translation',lang:'fr'}, {type:'translation'},
+  ].map(line => ({...line,enabled:true}))
+  assert.deepEqual(captionLines([row],{lines}).map(item => item.text),
+    [row.text,'早安','Good morning','',''])
+})
+
+test('complete captions keep diagnostics on their own lines exactly once',()=>{
+  const row={text:'hello', translations:{'':'你好 [error: fallback]',fr:'[error: timeout]'},
+    diagnostics:'[error: fallback]'}
+  const lines=[{type:'primary_translation',enabled:true},{type:'translation',lang:'fr',enabled:true}]
+  assert.deepEqual(captionLines([row],{lines}).map(item => item.text),
+    ['你好 [error: fallback]', '[error: timeout]'])
 })
 
 test('timing counts Unicode code points in the longest enabled translation',()=>{
@@ -51,11 +60,12 @@ test('same-language original-only rows appear once, including translation-only l
   const primary={type:'primary_translation',enabled:true}
   const extra={type:'translation',lang:'en',enabled:true}
   const lines=[extra, primary, original]
-  assert.deepEqual(lines.map(line=>lineText(row,line,lines)),['','','こんにちは'])
+  const text=()=>captionLines([row],{lines}).map(item => item.text)
+  assert.deepEqual(text(),['','','こんにちは'])
   original.enabled=false
-  assert.deepEqual(lines.map(line=>lineText(row,line,lines)),['','こんにちは',''])
+  assert.deepEqual(text(),['','こんにちは'])
   primary.enabled=false
-  assert.deepEqual(lines.map(line=>lineText(row,line,lines)),['こんにちは','',''])
+  assert.deepEqual(text(),['こんにちは'])
   extra.enabled=false
-  assert.deepEqual(lines.map(line=>lineText(row,line,lines)),['','',''])
+  assert.deepEqual(text(),[])
 })

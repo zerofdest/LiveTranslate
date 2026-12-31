@@ -17,7 +17,7 @@ from livetranslate.config.settings import SettingsReadError, _load_saved_setting
 from livetranslate.config.ipc import SettingsChannel, request, PORT_ENV, TOKEN_ENV
 from livetranslate.startup import ENTRY_NS, ORIGIN_ENV, StartupTrace
 
-from livetranslate.launch_entry import LAUNCHED_ENV, RESTART_EXIT_CODE, _python_module_command, main
+from livetranslate.launch_entry import LAUNCHED_ENV, RESTART_EXIT_CODE, launch_command, main
 
 _IMPORTS_COMPLETED_NS = time.perf_counter_ns()
 
@@ -150,7 +150,7 @@ class SettingsCoordinator:
 def _terminal_tab(terminal, window, title, *args):
     return [
         terminal, "-w", window, "new-tab", "-d", str(APP_DIR), "--title", title,
-        "--suppressApplicationTitle", *_python_module_command("livetranslate", *args),
+        "--suppressApplicationTitle", *launch_command(*args),
     ]
 
 
@@ -245,7 +245,6 @@ def _prepare_plamo_gateway(command, settings, console_writer=None):
             backend_port = internal.getsockname()[1]
         service.backend_port = backend_port
         command[command.index("--port") + 1] = str(backend_port)
-        command[command.index("--host") + 1] = LOCAL_HOST
         # Give the raw completion API an explicit model identity.
         command.extend(("--alias", service.model))
         # PFML3 already contains its explicit BOS. Disable a second automatic
@@ -274,11 +273,13 @@ def _prepare_committed_local(settings, *, errors=None):
         except (OSError, ValueError):
             pass
 
-    from livetranslate.config.service import SettingsService
+    from livetranslate.config.service import persist_settings
 
-    service = SettingsService(saved_settings=settings, path=SETTINGS_FILE,
-                              glossary_path=GLOSSARY_INDEX_FILE)
-    result = service.commit_changes({}, origin="launcher", force_glossary=True)
+    # Repair only the index metadata, preserving the original saved settings.
+    proposed = {**settings, LOCAL_BACKEND: dict(local)}
+    result = persist_settings(settings, proposed, SETTINGS_FILE, glossary_path=GLOSSARY_INDEX_FILE)
+    if result is None:
+        return settings
     if result.glossary_error:
         if errors is None:
             raise ValueError(result.glossary_error)
@@ -286,16 +287,13 @@ def _prepare_committed_local(settings, *, errors=None):
         return settings
     if not result:
         raise OSError(result.error or "Could not persist recovered glossary settings")
-    return service.persisted_snapshot()
+    return proposed
 
 
 def _prepare_hymt_gateway(command, settings, console_writer=None):
     """Keep llama-server on its configured port; reserve a separate GUI gateway."""
-    from livetranslate.translation.hymt.diagnostics import console
     from livetranslate.translation.hymt.gateway import HymtService, make_hymt_server
 
-    if console_writer is None:
-        console_writer = console
     backend_port = int(command[command.index("--port") + 1])
     temperature = (float(command[command.index("--temp") + 1])
                    if "--temp" in command else HY_MT_OPTIONS["temperature"])
@@ -325,16 +323,13 @@ def _handoff_terminal(terminal, bootstrap, trace):
     name = f"LiveTranslate-{secrets.token_hex(6)}"
     # Windows Terminal creates a new Python process, not a child with
     # shared Python memory. Transfer the already-read snapshot once.
-    coordinator = SettingsCoordinator(bootstrap)
     received = threading.Event()
 
     def handoff(message):
         if message.get("action") != "bootstrap":
             raise ValueError("Expected bootstrap request")
-        reply = coordinator.dispatch(message)
-        reply = {**reply, "startup_origin": trace.origin, "startup_events": trace.events}
         received.set()
-        return reply
+        return {**bootstrap, "startup_origin": trace.origin, "startup_events": trace.events}
 
     trace.mark("Main Terminal tab requested")
     with SettingsChannel(handoff) as channel:
@@ -400,7 +395,7 @@ def _launch(window, bootstrap=None, trace=None):
         # settings, native workers, gateways or diagnostic tabs until it succeeds.
         if not bootstrap["exists"]:
             result = subprocess.call(
-                _python_module_command("livetranslate.first_run"), cwd=APP_DIR)
+                launch_command("--first-run"), cwd=APP_DIR)
             if result != RESTART_EXIT_CODE:
                 return result
             bootstrap = _load_bootstrap()
@@ -418,7 +413,7 @@ def _launch(window, bootstrap=None, trace=None):
             LOCAL_BACKEND, HYMT_GATEWAY_PORT_ENV, gateway_url, server_command,
         )
         from livetranslate.config.normalize import startup_values
-        from livetranslate.translation.hymt.diagnostics import ConsoleRelay, ENV_PORT as LLAMA_LOG_PORT, ENV_TOKEN as LLAMA_LOG_TOKEN
+        from livetranslate.translation.hymt.diagnostics import ConsoleRelay
         from livetranslate.asr.diagnostics import PORT_ENV as ASR_PORT_ENV, TOKEN_ENV as ASR_TOKEN_ENV
         trace.mark("Supervisor runtime imports completed")
 
@@ -438,8 +433,8 @@ def _launch(window, bootstrap=None, trace=None):
         if repair:
             from livetranslate.desktop.host import Desktop
             from livetranslate.desktop.setup import Setup
-            from livetranslate.i18n import get_lang, set_lang
-            set_lang(effective.get("ui_lang", get_lang()))
+            from livetranslate.i18n import set_lang
+            set_lang(effective["ui_lang"])
             wizard = Setup(bootstrap["saved"], repair)
             result = Desktop().run(wizard, setup=True)
             if not wizard.saved:
@@ -456,16 +451,16 @@ def _launch(window, bootstrap=None, trace=None):
         connections = {}
         profile = gateway_settings = None
         env = {**os.environ, LAUNCHED_ENV: "1"}
-        for key in (HYMT_GATEWAY_PORT_ENV, PORT_ENV, TOKEN_ENV, ASR_PORT_ENV, ASR_TOKEN_ENV, ORIGIN_ENV, LLAMA_LOG_PORT, LLAMA_LOG_TOKEN):
+        for key in (HYMT_GATEWAY_PORT_ENV, PORT_ENV, TOKEN_ENV, ASR_PORT_ENV, ASR_TOKEN_ENV, ORIGIN_ENV):
             env.pop(key, None)
         env[ORIGIN_ENV] = str(trace.origin)
         try:
             if window and terminal:
                 try:
-                    asr_relay = ConsoleRelay(ASR_PORT_ENV, ASR_TOKEN_ENV)
-                    asr_relay.start_receiver()
-                    env.update(asr_relay.environment())
+                    asr_relay = ConsoleRelay()
+                    env.update(asr_relay.start_receiver(ASR_PORT_ENV, ASR_TOKEN_ENV))
                 except OSError as error:
+                    asr_relay = None
                     print(f"[LiveTranslate] ASR/VAD console unavailable: {error}", flush=True)
             if command is not None:
                 from livetranslate.config.snapshot import GatewaySettings
@@ -473,15 +468,8 @@ def _launch(window, bootstrap=None, trace=None):
                 # Keep the selected gateway service in the supervisor. The llama tab
                 # owns only the native process and receives console diagnostics.
                 # This avoids an additional cross-process settings update hop.
-                writer = lambda message: print(message, flush=True)
-                if window and terminal:
-                    try:
-                        relay = ConsoleRelay()
-                        relay.start_receiver()
-                        env.update(relay.environment())
-                        writer = relay.write
-                    except OSError as error:
-                        print(f"[LiveTranslate] Console diagnostics unavailable: {error}", flush=True)
+                relay = ConsoleRelay() if window and terminal else None
+                writer = relay.write if relay is not None else lambda message: print(message, flush=True)
                 plamo = _is_plamo_command(command)
                 profile = PLAMO_PROFILE if plamo else HYMT_PROFILE
                 gateway_settings = GatewaySettings.from_settings(effective, profile)
@@ -503,7 +491,7 @@ def _launch(window, bootstrap=None, trace=None):
             coordinator = SettingsCoordinator(bootstrap, gateway, profile, gateway_settings, trace)
             with SettingsChannel(coordinator.dispatch) as channel:
                 env.update(channel.environment())
-                app = subprocess.Popen(_python_module_command("livetranslate.app"), cwd=APP_DIR, env=env)
+                app = subprocess.Popen(launch_command("--app"), cwd=APP_DIR, env=env)
                 trace.mark("GUI process spawned")
 
                 tabs = []
@@ -541,9 +529,9 @@ def _launch(window, bootstrap=None, trace=None):
             from livetranslate.desktop.editor import Downloads, validate
             from livetranslate.desktop.host import Desktop
             from livetranslate.desktop.setup import Setup
-            from livetranslate.i18n import set_lang, get_lang
+            from livetranslate.i18n import set_lang
             current = startup_values(bootstrap["saved"])
-            set_lang(current.get("ui_lang", get_lang()))
+            set_lang(current["ui_lang"])
             group = coordinator.update["group"].removesuffix("_cuda")
             error = None
             try:

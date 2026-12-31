@@ -41,16 +41,26 @@ def test_bundle_data_is_separate_from_resources(frozen):
     assert not (root / "_internal" / "data").exists()
 
 
-def test_frozen_setup_and_gui_dispatch_preserve_exit_codes(frozen, monkeypatch):
-    from livetranslate import app, first_run
+@pytest.mark.parametrize("args", [("--first-run",), ("--app",), ("--crisp-version", "C:/Engine Folder")])
+def test_source_and_frozen_use_the_same_role_flags(monkeypatch, args):
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    command = launch_entry.launch_command(*args)
+    assert command == [sys.executable, "-X", f"pycache_prefix={paths.PYCACHE_DIR}", "-m", "livetranslate", *args]
+    monkeypatch.setattr(sys, "frozen", True)
+    assert launch_entry.launch_command(*args) == [sys.executable, *args]
 
-    monkeypatch.setattr(first_run, "main", lambda: launch_entry.RESTART_EXIT_CODE)
-    monkeypatch.setattr(sys, "argv", launch_entry._python_module_command("livetranslate.first_run"))
+
+def test_frozen_setup_and_gui_dispatch_preserve_exit_codes(frozen, monkeypatch):
+    from livetranslate import app
+    from livetranslate.desktop import setup
+
+    monkeypatch.setattr(setup, "main", lambda: launch_entry.RESTART_EXIT_CODE)
+    monkeypatch.setattr(sys, "argv", launch_entry.launch_command("--first-run"))
     assert sys.argv == [frozen, "--first-run"]
     assert launch_entry.main() == launch_entry.RESTART_EXIT_CODE
 
     monkeypatch.setattr(app, "main", lambda: sys.exit(launch_entry.RESTART_EXIT_CODE))
-    monkeypatch.setattr(sys, "argv", launch_entry._python_module_command("livetranslate.app"))
+    monkeypatch.setattr(sys, "argv", launch_entry.launch_command("--app"))
     assert sys.argv == [frozen, "--app"]
     with pytest.raises(SystemExit) as result:
         launch_entry.main()

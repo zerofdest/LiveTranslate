@@ -7,7 +7,7 @@ from livetranslate.config.defaults import (
     LOCAL_TRANSLATION_DEFAULTS, PROMPT_DEFAULTS,
 )
 from livetranslate.config.languages import (
-    target_language_selection, target_languages_for_model,
+    target_language_selection, target_codes_for_model,
 )
 from livetranslate.subtitles.lines import extra_target_languages
 from livetranslate.translation.local.config import EXTRA_TARGET_SLOTS, LOCAL_BACKEND
@@ -56,7 +56,7 @@ class GatewaySettings:
         lines = subtitle.get("lines", [])
         model = {"prompt_profile": profile}
         enabled = local.get("glossary_enabled", LOCAL_TRANSLATION_DEFAULTS["glossary_enabled"])
-        allowed_targets = dict(target_languages_for_model(model))
+        allowed_targets = target_codes_for_model(model)
         extra_targets = extra_target_languages(lines) if isinstance(lines, list) else set()
         return cls(
             prompt=prompt if isinstance(prompt, str) else PROMPT_DEFAULTS[profile],

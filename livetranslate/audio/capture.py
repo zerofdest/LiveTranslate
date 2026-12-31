@@ -33,26 +33,25 @@ def _devices(pa, host_index):
             yield dev
 
 
-def _list_devices(flow):
+def list_devices():
+    """Use a single device snapshot for the two settings selectors."""
     try:
-        return active_endpoints()[flow][0]
+        (outputs, _), (inputs, _) = active_endpoints()
     except OSError:
         # An MMDevice query failure is not proof that a device is gone.
         pa = pyaudio.PyAudio()
         try:
-            channels = ("maxOutputChannels", "maxInputChannels")[flow]
-            return [dev["name"] for dev in _devices(pa, _wasapi_info(pa)["index"])
-                    if dev[channels] > 0 and not dev.get("isLoopbackDevice", False)]
+            outputs, inputs = [], []
+            for dev in _devices(pa, _wasapi_info(pa)["index"]):
+                if dev.get("isLoopbackDevice"):
+                    continue
+                if (dev.get("maxOutputChannels") or 0) > 0:
+                    outputs.append(dev["name"])
+                if (dev.get("maxInputChannels") or 0) > 0:
+                    inputs.append(dev["name"])
         finally:
             pa.terminate()
-
-
-def list_output_devices():
-    return _list_devices(0)
-
-
-def list_input_devices():
-    return _list_devices(1)
+    return {"outputs": outputs, "inputs": inputs}
 
 
 def _output_name(name):
@@ -101,10 +100,6 @@ class AudioCapture:
         self._pa = None
         self._stream = self._mic_stream = None
         self._current_device_name = self._current_mic_name = None
-        self._native_channels = 2
-        self._native_rate = 44100
-        self._mic_native_channels = 1
-        self._mic_native_rate = 44100
         self._mic_packets = queue.SimpleQueue()
         self._mic_buf = np.empty(0, dtype=np.float32)
         self._resamplers = {}
@@ -309,10 +304,10 @@ class AudioCapture:
         samples = np.frombuffer(data, dtype=np.float32)
         if native_channels > 1:
             samples = samples.reshape(-1, native_channels).mean(axis=1)
-        resampler = self._resamplers.get(microphone)
-        if resampler is None or resampler.input_rate != native_rate:
-            resampler = self._resamplers[microphone] = StreamingResampler(native_rate, self.sample_rate)
-        return resampler.process(samples)
+        # The rate is fixed until _close_sources clears both filters.
+        if microphone not in self._resamplers:
+            self._resamplers[microphone] = StreamingResampler(native_rate, self.sample_rate)
+        return self._resamplers[microphone].process(samples)
 
     def _read_loopback(self, now, deadline):
         count = round(self._native_rate * self.chunk_duration)

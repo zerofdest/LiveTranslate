@@ -23,6 +23,7 @@ def capture(monkeypatch):
     assert capture.chunk_duration == 0.020
     assert capture.sample_rate == 16000
     capture._native_rate = 48000
+    capture._native_channels = 2
     capture._stream = Mock()
     capture._stream.get_read_available.return_value = 960
     capture._stream.read.return_value = np.ones((960, 2), dtype=np.float32).tobytes()
@@ -639,6 +640,10 @@ def test_native_streaming_vad_keeps_context_and_frees_it():
     lib.vad_init.assert_called_once()
     with pytest.raises(ValueError, match="320 samples"):
         vad.probability(np.zeros(512, dtype=np.float32))
+    for invalid in (float("nan"), float("inf"), -0.01, 1.01):
+        lib.vad_probs.return_value = (C.c_float * 1)(invalid)
+        with pytest.raises(RuntimeError, match="Invalid silero"):
+            vad.probability(frame(3))
     vad.close()
     lib.vad_free.assert_called_once_with(99)
 
@@ -685,7 +690,6 @@ def test_hot_settings_keep_model_and_source_change_restarts_session():
     app = LiveTranslateApp({**STARTUP_CONFIG, "asr": {"language": "ja"}})
     initial = {"periodic_asr": False}
     engine = app._asr = CrispASREngine(ASRSettings.from_settings(initial, "ja"), Mock(), Mock())
-    app._asr_config_key = (initial, "ja")
     app._asr_generation = 7
     app._audio = Mock(source_revision=1)
     app._crispasr_audio_revision = 1
@@ -693,7 +697,7 @@ def test_hot_settings_keep_model_and_source_change_restarts_session():
     app._start_crispasr_session = Mock()
     app._process_segment_text = Mock()
     app._on_crispasr_result(7, "old", 12, "ja", 320)
-    app._configure_crispasr({"asr_language": "en", CRISPASR_SETTINGS: {
+    app._on_settings_changed({"asr_language": "en", CRISPASR_SETTINGS: {
         "periodic_asr": False,
         "max_speech": 2.5, "vad_threshold": .7, "neg_threshold": .2,
         "vad_min_silence_duration_ms": 100, "vad_min_speech_duration_ms": 320,
@@ -707,7 +711,7 @@ def test_hot_settings_keep_model_and_source_change_restarts_session():
     assert [c.args for c in app._process_segment_text.call_args_list] == [
         ("old", "ja", 12, 320, None, None), ("new", "en", 13, 640, None, None)]
     app._audio.source_revision = 2
-    app._configure_crispasr({CRISPASR_SETTINGS: {"periodic_asr": False, "max_speech": 2.5}})
+    app._on_settings_changed({"asr_language": "ja", CRISPASR_SETTINGS: {"periodic_asr": False, "max_speech": 2.5}})
     app._start_crispasr_session.assert_called_once_with()
 
 
@@ -719,7 +723,7 @@ def test_preloaded_session_is_adopted_without_reloading(worker):
     app._audio = Mock(source_revision=2)
     app._start_crispasr_session = Mock()
     with patch.object(ASRSettings, "from_settings", return_value=cfg):
-        app._configure_crispasr({"asr_language": "ja"})
+        app._on_settings_changed({"asr_language": "ja", CRISPASR_SETTINGS: {}})
     assert app._asr is engine and engine._session is session
     assert app._crispasr_audio_revision == 2
     assert app._is_current_crispasr_session(session.generation)

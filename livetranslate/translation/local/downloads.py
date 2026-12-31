@@ -336,7 +336,7 @@ def _already_installed(archive_path, directory, executable, cancelled):
 
 
 def prepare_download(asset, directory, cancelled, progress):
-    """Download to the selected engine directory. DLLs are never overwritten before verification."""
+    """Stage verified bytes without replacing installed files."""
     directory.mkdir(parents=True, exist_ok=True)
     staged = partial_path(asset, directory)
     _fetch(asset, staged, cancelled, progress)
@@ -416,22 +416,17 @@ def install_prepared(assets, directory, cancelled, installing, *, keep_archive=F
             partial_path(asset, directory).unlink(missing_ok=True)
 
 
-def download_asset(asset, directory, cancelled, progress, installing, *, keep_archive=False):
-    """Models and Quick Setup keep the existing resumable download contract."""
+def download_model(asset, directory, cancelled, progress):
+    """Publish one verified model. Engine packages require a separate install step."""
+    if asset.runtime_executable or asset.filename.lower().endswith(".dll"):
+        raise ValueError("Use the runtime installer for engine packages")
     _check_cancelled(cancelled)
     directory = Path(directory).resolve()
-    directory.mkdir(parents=True, exist_ok=True)
     target = directory / asset.filename
-    if not asset.runtime_executable and verify_model(asset, target, cancelled.is_set):
+    if verify_model(asset, target, cancelled.is_set):
         progress(100)
         return
-    staged = partial_path(asset, directory)
-    retry = staged.is_file()
-    prepare_download(asset, directory, cancelled, progress)
-    if not asset.runtime_executable:
-        if target.is_symlink():
-            raise ValueError(f"Invalid installation path: {target}")
-        staged.replace(target)
-        return
-    install_prepared((asset,), directory, cancelled, installing,
-                     keep_archive=keep_archive, retry=retry)
+    staged = prepare_download(asset, directory, cancelled, progress)
+    if target.is_symlink():
+        raise ValueError(f"Invalid installation path: {target}")
+    staged.replace(target)

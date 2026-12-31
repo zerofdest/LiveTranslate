@@ -1,7 +1,6 @@
 """Small ctypes binding to the CrispASR C ABI (Windows x64, cdecl)."""
 import ctypes as C
 import logging
-import math
 import os
 import re
 import unicodedata
@@ -70,8 +69,6 @@ def sentence_end_count(text):
 
 def _japanese_comma_skip(text, source_lang):
     """Count commas after the latest length-qualified Japanese comma, or None."""
-    if "、" not in text:
-        return None
     content = language_content(text)
     total = len(content)
     if total < _JA_COMMA_MIN_PREFIX + _JA_COMMA_MIN_SUFFIX:
@@ -242,7 +239,6 @@ class SileroEuphonVAD:
 
     def __init__(self, lib, silero_path, euphon_path):
         self.lib = lib
-        self.ctx = None
         paths = (os.fspath(silero_path), os.fspath(euphon_path))
         if any("+" in path for path in paths):
             raise ValueError("CrispASR's paired VAD requires model paths without '+'")
@@ -280,7 +276,7 @@ class SileroEuphonVAD:
         if not probs:
             raise RuntimeError("silero+euphon VAD did not return probabilities")
         probability = float(probs[0])
-        if not math.isfinite(probability) or not 0 <= probability <= 1:
+        if not 0 <= probability <= 1:
             raise RuntimeError(f"Invalid silero+euphon probability: {probability}")
         return probability
 

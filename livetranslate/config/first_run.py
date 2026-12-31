@@ -49,9 +49,7 @@ def detect_hardware():
     adapters = enumerate_adapters()
     if any(adapter.vendor_id == NVIDIA_VENDOR for adapter in adapters):
         return _detect_nvidia()
-    candidates = [adapter for adapter in adapters
-                  if adapter.vendor_id != NVIDIA_VENDOR
-                  and adapter.dedicated_bytes > 2 * 1024**3]
+    candidates = [adapter for adapter in adapters if adapter.dedicated_bytes > 2 * 1024**3]
     if not candidates:
         raise UnsupportedHardware("No non-NVIDIA GPU with more than 2 GiB of dedicated VRAM")
     # A large reserved UMA allocation is not a discrete GPU. Verify that the
@@ -112,7 +110,6 @@ class QuickSetupPlan:
                 "crispasr_path": "",
                 "model_path": "",
                 "asr_model": self.asr_model,
-                "vad_model": VAD_DEFAULT,
             },
             LOCAL_BACKEND: {
                 "llama_path": "",
