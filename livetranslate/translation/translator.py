@@ -20,7 +20,6 @@ from livetranslate.translation.prompts import format_translation_prompt
 from livetranslate.translation.plamo.client import request_live_translation
 from livetranslate.translation.local.config import EXTRA_TARGET_SLOTS
 from livetranslate.translation.protocol import RESERVED_CHAT_FIELDS, text_user_message, usage_counts
-from livetranslate.translation.history import normalize_source
 from livetranslate.config.ipc import managed_request
 
 log = logging.getLogger("LiveTranslate.TL")
@@ -130,18 +129,15 @@ def parse_chat_completion(data):
     if not isinstance(data, dict):
         raise APITranslationResponseError("Invalid API response: expected a JSON object")
     usage = data.get("usage")
-    try:
-        choices = data.get("choices")
-        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
-            raise ValueError("missing or empty choices")
-        message = choices[0].get("message")
-        if not isinstance(message, dict):
-            raise ValueError("missing or invalid choices[0].message")
-        content = message.get("content")
-        if content is not None and not isinstance(content, str):
-            raise ValueError("invalid message.content")
-    except ValueError as exc:
-        raise APITranslationResponseError(f"Invalid API response: {exc}", usage=usage) from exc
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise APITranslationResponseError("Invalid API response: missing or empty choices", usage=usage)
+    message = choices[0].get("message")
+    if not isinstance(message, dict):
+        raise APITranslationResponseError("Invalid API response: missing or invalid choices[0].message", usage=usage)
+    content = message.get("content")
+    if content is not None and not isinstance(content, str):
+        raise APITranslationResponseError("Invalid API response: invalid message.content", usage=usage)
     return (content or "").strip(), *usage_counts(usage)
 
 
@@ -188,13 +184,6 @@ def _openai_reasoning_style(model_id: str) -> str:
     if version < (5, 0):
         return "off"
     return "minimal" if version == (5, 0) else "openai"
-
-
-def _rejects_temperature(api_base, model, style) -> bool:
-    if not is_openai_endpoint(api_base):
-        return False
-    m = _OPENAI_MODEL_RE.search(str(model or "").lower())
-    return style == "minimal" or bool(m and m.group(1) is None)
 
 
 def resolve_thinking_style(style, api_base, model) -> str:
@@ -255,45 +244,33 @@ class Translator:
         prompt_profile=OPENAI_PROFILE,
         input_price=API_MODEL_DEFAULTS["input_price"],
         output_price=API_MODEL_DEFAULTS["output_price"],
+        context_turns=API_MODEL_DEFAULTS["context_turns"],
     ):
         self._input_rate = _per_token(input_price)
         self._output_rate = _per_token(output_price)
         self._prompt_profile = prompt_profile
-        self._client = (None if self.uses_local_gateway else
-                        make_api_client(api_base, api_key, proxy))
-        self._owns_client = True
+        self._model = model
+        self._target_language = target_language
         self._timeout = timeout
         self._api_base = api_base or ""
         self._extra_target_slot = None
-        self._thinking_style = resolve_thinking_style(
-            thinking_style, api_base, model
-        )
-        self._json_response = json_response and not self.uses_local_gateway
-        if self._thinking_style != "off":
-            log.info(
-                f"Translator: thinking disabled for {model} via "
-                f"{self._thinking_style} style "
-                f"({thinking_disable_body(self._thinking_style)})"
-            )
-        if self._json_response:
-            log.info(f"Translator: json_response enabled for {model}")
-        self._model = model
-        self._target_language = target_language
-        self._max_tokens = max_tokens
-        self._temperature = temperature
-        self._overrides = {k: v for k, v in (overrides or {}).items() if v is not None}
-        self._extra_body = {k: v for k, v in (extra_body or {}).items() if k not in RESERVED_CHAT_FIELDS}
-        if self._overrides:
-            log.info(f"Translator overrides: {self._overrides}")
-        if self._extra_body:
-            log.info(f"Translator extra_body keys: {sorted(self._extra_body)}")
+        self._last_usage = (0, 0)
+        self._last_plamo_warnings = ()
+        if self.uses_local_gateway:
+            # The supervisor owns local prompting, sampling and source history.
+            self._thinking_style = DIRECT_TRANSLATOR_THINKING_STYLE
+            self._client = None
+            return
+        self._thinking_style = resolve_thinking_style(thinking_style, api_base, model)
+        self._json_response = json_response
         self._system_prompt_template = (
             PROMPT_DEFAULTS[prompt_profile] if system_prompt is None else system_prompt
         )
-        self._context_turns = API_MODEL_DEFAULTS["context_turns"]
-        self._history = []  # API models only; local gateways own shared in-memory history
-        self._last_usage = (0, 0)
-        self._last_plamo_warnings = ()
+        self._options = self._api_options(max_tokens, temperature, overrides, extra_body)
+        self._client = make_api_client(api_base, api_key, proxy)
+        self._owns_client = True
+        self._context_turns = context_turns
+        self._history = []
 
     @property
     def last_plamo_warnings(self):
@@ -318,15 +295,8 @@ class Translator:
 
     def close(self):
         """Close the owning client after all primary/extra requests finish."""
-        if self._owns_client and self._client is not None:
+        if self._client is not None and self._owns_client:
             self._client.close()
-
-    def set_context_turns(self, n: int):
-        self._context_turns = n
-        if n <= 0:
-            self._history.clear()
-        else:
-            del self._history[:-n]
 
     @property
     def uses_plamo_gateway(self):
@@ -334,17 +304,15 @@ class Translator:
 
     def record_source(self, text, segment_id):
         """Retry a lost acknowledgement using the same segment ID."""
-        text = normalize_source(text)
         for attempt in range(2):
             try:
                 reply = managed_request("history_record", segment_id=segment_id, text=text)
                 if reply.get("segment_id") != segment_id:
                     raise OSError("Invalid source history acknowledgement")
-                return text
+                return
             except (OSError, ValueError):
                 if attempt:
                     raise
-        raise AssertionError("unreachable")
 
     def clear_shared_history(self):
         """Clear the managed store after draining the translation worker."""
@@ -357,38 +325,30 @@ class Translator:
     def with_target_language(self, target_language: str) -> "Translator":
         """Create a new Translator with a different target language, sharing the same client."""
         t = copy(self)
-        t._owns_client = False
         t._target_language = target_language
         if self.uses_local_gateway:
             t._extra_target_slot = EXTRA_TARGET_SLOTS.get(target_language)
             if t._extra_target_slot is None:
                 raise ValueError(f"Invalid subtitle target language: {target_language}")
         else:
+            t._owns_client = False
             t._context_turns = 0
-        t._history = []
+            t._history = []
         t._last_usage = (0, 0)
         t._last_plamo_warnings = ()
         return t
 
-    def _build_system_prompt(self, source_lang):
-        try:
-            prompt = format_translation_prompt(
-                self._system_prompt_template, source_lang, self._target_language
-            )
-        except (KeyError, IndexError, ValueError) as e:
-            log.warning(f"Bad prompt template, falling back to profile default: {e}")
-            prompt = format_translation_prompt(
-                PROMPT_DEFAULTS[self._prompt_profile], source_lang, self._target_language
-            )
-        if self._json_response:
-            prompt += '\nRespond in JSON format: {"t": "translated text"}'
-        return prompt
-
     def source_history_snapshot(self):
         """Return the recent in-memory sources for an API model."""
-        return tuple(self._history)
+        return () if self.uses_local_gateway else tuple(self._history)
 
-    def _build_messages(self, system_prompt, text):
+    def _build_messages(self, source_lang, text):
+        system_prompt = format_translation_prompt(
+            self._system_prompt_template, source_lang, self._target_language,
+            profile=self._prompt_profile, warn=log.warning,
+        )
+        if self._json_response:
+            system_prompt += '\nRespond in JSON format: {"t": "translated text"}'
         history = [{"role": "user", "content": source}
                    for source in self.source_history_snapshot()]
         if history:
@@ -406,24 +366,27 @@ class Translator:
             self._history.append(text)
             del self._history[:-self._context_turns]
 
-    def _build_request_kwargs(self, system_prompt, text):
-        kwargs = dict(
-            model=self._model,
-            max_tokens=self._max_tokens,
-            temperature=self._temperature,
-            stream=False,
-        )
-        kwargs["messages"] = self._build_messages(system_prompt, text)
-        if _rejects_temperature(self._api_base, self._model, self._thinking_style):
-            del kwargs["temperature"]
-        for k in API_OVERRIDE_DEFAULTS:
-            if k in self._overrides:
-                kwargs[k] = self._overrides[k]
-        if is_openai_endpoint(self._api_base):
+    def _api_options(self, max_tokens, temperature, overrides, extra_body):
+        """Resolve fixed provider options once. Each request gets its own messages."""
+        kwargs = dict(model=self._model, max_tokens=max_tokens, temperature=temperature, stream=False)
+        openai = is_openai_endpoint(self._api_base)
+        if openai:
+            match = _OPENAI_MODEL_RE.search(self._model.lower())
+            if self._thinking_style == "minimal" or (match and match.group(1) is None):
+                del kwargs["temperature"]
+        if overrides:
+            active = {k: overrides[k] for k in API_OVERRIDE_DEFAULTS if overrides.get(k) is not None}
+            if active:
+                log.info("Translator overrides: %s", active)
+                kwargs.update(active)
+        if openai:
             kwargs["max_completion_tokens"] = kwargs.pop("max_tokens")
-        extra_body = thinking_disable_body(self._thinking_style)
-        extra_body.update(self._extra_body)
+        thinking = thinking_disable_body(self._thinking_style)
+        if thinking:
+            log.info("Translator: thinking disabled for %s via %s style (%s)",
+                     self._model, self._thinking_style, thinking)
         if self._json_response:
+            log.info("Translator: json_response enabled for %s", self._model)
             kwargs["response_format"] = {
                 "type": "json_schema",
                 "json_schema": {
@@ -437,7 +400,11 @@ class Translator:
                     },
                 },
             }
-        kwargs.update(extra_body)
+        kwargs.update(thinking)
+        if extra_body:
+            extra = {k: v for k, v in extra_body.items() if k not in RESERVED_CHAT_FIELDS}
+            log.info("Translator extra_body keys: %s", sorted(extra))
+            kwargs.update(extra)
         return kwargs
 
     def translate(self, text: str, source_language: str | None = None, *, remember=True,
@@ -463,8 +430,7 @@ class Translator:
                     self._last_plamo_warnings = tuple(w for w in warnings if isinstance(w, str) and w)
             else:
                 source_language = "en" if source_language is None else source_language
-                system_prompt = self._build_system_prompt(source_language)
-                kwargs = self._build_request_kwargs(system_prompt, text)
+                kwargs = {**self._options, "messages": self._build_messages(source_language, text)}
                 result, prompt, completion = request_chat_completion(self._client, kwargs, self._timeout)
         except Exception as exc:
             # A failed gateway retry can still report usage from earlier attempts.
@@ -473,7 +439,7 @@ class Translator:
         # Save usage before validating the generated text. Malformed structured
         # output and empty reasoning completions may still be billable.
         self._last_usage = (prompt, completion)
-        if self._json_response:
+        if not self.uses_local_gateway and self._json_response:
             result = self._extract_json_translation(result)
         if not self.uses_plamo_gateway:
             self._warn_if_thinking_burned(result)
@@ -489,7 +455,7 @@ class Translator:
                 if not isinstance(data["t"], str):
                     raise APITranslationResponseError("Invalid JSON translation: t must be a string")
                 return data["t"]
-        except (json.JSONDecodeError, TypeError):
+        except json.JSONDecodeError:
             pass
         return raw
 

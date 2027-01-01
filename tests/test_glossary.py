@@ -66,8 +66,7 @@ def test_serialized_trie_loads_without_normalizing_or_compiling_entries(tmp_path
             patch.object(g, "normalize_japanese", wraps=g.normalize_japanese) as normalize:
         assert g.get_glossary_index(output, revision) is index
         assert index.match("abc") == entries(("abc", "target"))
-        assert index.match("abc") == entries(("abc", "target"))
-        assert normalize.call_count < 20
+        assert normalize.call_count < 10
 
 
 def test_invalid_index_never_serves_wrong_revision(tmp_path):

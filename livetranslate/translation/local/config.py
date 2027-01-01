@@ -4,7 +4,7 @@ import os
 
 from livetranslate.assets import MODEL_ASSETS, PLAMO_MODELS, HYMT_18B_MODELS, HYMT_7B_MODELS
 from livetranslate.config.defaults import (
-    API_MODEL_DEFAULTS, DIRECT_TRANSLATOR_THINKING_STYLE, HY_MT_OPTIONS, HYMT_PROFILE,
+    HY_MT_OPTIONS, HYMT_PROFILE,
     LOCAL_HOST, LOCAL_TRANSLATION_DEFAULTS, PLAMO_OPTIONS, PLAMO_PROFILE, SERVER_DEFAULTS, USER_DEFAULTS,
 )
 from livetranslate.config.languages import TARGET_LANGUAGES
@@ -47,26 +47,14 @@ def gateway_url(port):
 
 
 def local_model_config(settings):
-    """Build the client configuration for the committed local server settings."""
+    """Only the gateway address and model identity belong to the GUI client."""
     local = settings.get(LOCAL_BACKEND) or {}
     model = selected_model(local)
-    options = sampling_options(model, local.get("model_options") or {})
-    port = local.get("port", SERVER_DEFAULTS["port"])
-    # Hy-MT3 retains its configured raw llama-server port. The managed launcher
-    # supplies the separate translation-only gateway port to the GUI process.
-    gateway_port = port if model in PLAMO_MODELS else os.environ.get(HYMT_GATEWAY_PORT_ENV)
-    # llama-server's n_predict may be negative (unlimited or context-bound).
-    n_predict = local.get("n_predict", SERVER_DEFAULTS["n_predict"])
-    return {
-        "name": model, "model": model,
-        "api_base": gateway_url(gateway_port),
-        "api_key": "", "proxy": API_MODEL_DEFAULTS["proxy"],
-        "prompt_profile": PLAMO_PROFILE if model in PLAMO_MODELS else HYMT_PROFILE,
-        "thinking_style": DIRECT_TRANSLATOR_THINKING_STYLE,
-        "context_turns": local.get("context_turns", LOCAL_TRANSLATION_DEFAULTS["context_turns"]),
-        "overrides": {"temperature": options["temperature"],
-                      "max_tokens": n_predict},
-    }
+    plamo = model in PLAMO_MODELS
+    # Hy-MT3 keeps the configured port for raw llama-server requests.
+    port = local.get("port", SERVER_DEFAULTS["port"]) if plamo else os.environ.get(HYMT_GATEWAY_PORT_ENV)
+    return {"model": model, "api_base": gateway_url(port),
+            "prompt_profile": PLAMO_PROFILE if plamo else HYMT_PROFILE}
 
 
 def translation_limit_ms(settings):
@@ -90,12 +78,9 @@ def server_command(settings):
             "--host", LOCAL_HOST]
     for key, default in SERVER_DEFAULTS.items():
         value = local.get(key, default)
-        # Keep the saved preference so disabling the feature restores the original launch.
-        if key == "parallel" and value == 1 and local.get("max_translate_time_enabled") is True:
-            value = 2
         argv.extend((f"--{key.replace('_', '-')}", str(value)))
 
-    options = sampling_options(model, local.get("model_options") or {})
+    options = sampling_options(model, local.get("model_options"))
     for key, flag in (
         ("temperature", "--temp"), ("top_p", "--top-p"), ("top_k", "--top-k"),
         ("min_p", "--min-p"), ("repeat_penalty", "--repeat-penalty"),

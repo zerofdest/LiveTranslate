@@ -65,17 +65,10 @@ def _load_saved_settings(path=None) -> dict | None:
     return data
 
 
-def _save_settings(settings: dict, path=None) -> bool:
+def _save_settings(settings: dict, path=None):
     path = SETTINGS_FILE if path is None else Path(path)
-    try:
-        text = json.dumps(settings, indent=2, ensure_ascii=False, allow_nan=False)
-        # A window move may save settings long after the initial read. Check
-        # the live file again immediately before publishing the staged copy.
-        atomic_text(path, text, before_replace=_read_settings)
-        log.info(f"Settings saved to {path}")
-        return True
-    except SettingsReadError:
-        raise
-    except Exception as e:
-        log.warning(f"Failed to save settings: {e}")
-        return False
+    text = json.dumps(settings, indent=2, ensure_ascii=False, allow_nan=False)
+    # A window move may save settings long after the initial read. Check
+    # the live file again immediately before publishing the staged copy.
+    atomic_text(path, text, before_replace=_read_settings)
+    log.info("Settings saved to %s", path)

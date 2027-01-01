@@ -81,6 +81,7 @@ def run(url, browser, tmp):
     app = runtime.Runtime(deepcopy(STARTUP_CONFIG), {
         'ui_lang': 'zh_TW', 'ui_font_family': 'Georgia', 'asr_language': 'ja', 'target_language': 'zh-hant',
         'crispasr_local': {'periodic_asr': True},
+        'llama_cpp_local': {'parallel': 1, 'ctx_size': 768},
         'subtitle_mode': {'enabled': True, 'sentences': 4, 'auto_hide_timeout': 0, 'window_width': 900},
     }, None, None, Mock(), engine.emit)
     app.start = Mock()
@@ -307,14 +308,28 @@ def run(url, browser, tmp):
     limit = settings.locator('#max-translate-time')
     update = settings.locator('#update-translate-time')
     slots = settings.locator('#llama-parallel')
-    assert not enabled.is_checked() and limit.is_disabled() and update.is_disabled()
-    assert slots.input_value() == '1'
+    ctx = settings.locator('#llama-ctx-size')
+    assert enabled.is_checked() and limit.is_enabled() and update.is_disabled()
+    assert slots.input_value() == '1' and ctx.input_value() == '768'
+    enabled.uncheck()
+    assert limit.is_disabled() and ctx.input_value() == '768'
+    enabled.click()
+    popup = settings.locator('.mask [role=dialog]')
+    popup.wait_for()
+    popup.locator('button').first.click()
+    popup.wait_for(state='hidden')
+    assert not enabled.is_checked()
+    assert slots.input_value() == '1' and ctx.input_value() == '768'
+    # Edit the server parameters independently in the draft.
+    slots.fill('2')
+    slots.press('Tab')
+    ctx.fill('1536')
+    ctx.press('Tab')
     enabled.check()
-    assert slots.input_value() == '2' and limit.is_enabled()
-    assert update.is_disabled()  # The running model still uses the original configuration.
+    assert slots.input_value() == '2' and ctx.input_value() == '1536'
     slots.fill('1')
     slots.press('Tab')
-    assert slots.input_value() == '2'
+    assert slots.input_value() == '1' and ctx.input_value() == '1536'
     limit.fill('450')
     limit.press('Tab')
     model = settings.locator('select.font-system').first
@@ -326,9 +341,10 @@ def run(url, browser, tmp):
     model.select_option(old_model)
     assert limit.input_value() == '450'
     shot(settings, 'translation-limit')
-    enabled.uncheck()
-    assert slots.input_value() == '1'
-    assert not app.settings()['llama_cpp_local']['max_translate_time_enabled']
+    assert slots.input_value() == '1' and ctx.input_value() == '1536'
+    assert app.settings()['llama_cpp_local']['ctx_size'] == 768  # draft only
+    ctx.fill('768')
+    ctx.press('Tab')
     assert font(settings.locator('textarea')) == 'Consolas'
     assert font(settings.locator('h2')) == 'Georgia'
     assert settings.locator('#hide-same-language-subtitles').is_checked()
@@ -405,6 +421,8 @@ def run(url, browser, tmp):
     assert source.read_text(encoding='utf-8') == 'invalid'
     settings.close()
     check_update_time(open_view, engine)
+    check_update_time(open_view, engine, enabled=False)
+    check_enable_requires_restart(open_view, engine)
     engine.setup=True
     engine.runtime=setup.Setup()
     first=open_view('main',1040,740)
@@ -464,11 +482,11 @@ def run(url, browser, tmp):
     print('PASS · bootstrap, overlay, 203 rows, hot edit, logs, subtitle drag, settings, font pickers, proxy validation, glossary recovery, setup')
 
 
-def check_update_time(open_view, engine):
+def check_update_time(open_view, engine, enabled=True):
     # Simulate a running model with an existing limit and a fresh 333 ms result.
     from livetranslate.assets import PLAMO_MODEL
     timer = Mock(timed_translation=Mock(return_value=("ok", 333.0)))
-    saved = {'llama_cpp_local': {'max_translate_time_enabled': True,
+    saved = {'llama_cpp_local': {'max_translate_time_enabled': enabled, 'parallel': 2,
                                  'max_translate_time_by_model': {PLAMO_MODEL: 200}}}
     finished = threading.Event()
 
@@ -483,13 +501,19 @@ def check_update_time(open_view, engine):
     page = open_view('settings', 700, 740)
     page.locator('nav button').nth(1).click()
     update = page.locator('#update-translate-time')
-    assert update.is_enabled() and page.locator('#max-translate-time').input_value() == '200'
+    assert update.is_enabled() == enabled
+    assert page.locator('#max-translate-time').input_value() == '200'
     page.locator('#glossary').fill('unsaved')
-    with patch.dict(sys.modules, {'livetranslate.pipeline.controller': timer}), patch.object(
+    with patch.dict(sys.modules, {'livetranslate.pipeline.controller': timer}), patch(
+            'livetranslate.translation.translator.Translator.translate', return_value='first'), patch.object(
             runtime, 'managed_request', side_effect=lambda action, **params: (
                 dict(pipeline_ready=True, pipeline_failed=False, translation_ready=True, translation_failed=False)
                 if action == 'startup_status' else acknowledge(action, **params))):
-        update.click()
+        if enabled:
+            update.click()
+        else:
+            page.locator('#max-translate-enabled').check()
+        page.wait_for_function("calls.some(c=>c.p?.method==='updateTranslateTime')")
         assert finished.wait(3)
         # The smoke bridge normally drains only on RPC. Drain background events too.
         page.evaluate("messages=>messages.forEach(msg=>signal('backend-settings', msg))", list(engine.out.queue))
@@ -497,7 +521,46 @@ def check_update_time(open_view, engine):
         page.wait_for_function("document.querySelector('#max-translate-time').value === '350'")
     assert page.locator('#glossary').input_value() == 'unsaved'
     assert app.settings()['llama_cpp_local']['glossary_path'] == ''
+    assert app.settings()['llama_cpp_local']['max_translate_time_enabled'] == enabled
     assert update.is_enabled()
+    assert timer.timed_translation.call_count == 1
+    page.close()
+    app.close()
+
+
+def check_enable_requires_restart(open_view, engine):
+    from livetranslate.assets import PLAMO_MODEL
+    saved = {'llama_cpp_local': {'max_translate_time_enabled': False, 'parallel': 1,
+                                 'ctx_size': 768,
+                                 'max_translate_time_by_model': {PLAMO_MODEL: 200}}}
+    app = runtime.Runtime(STARTUP_CONFIG, saved, None, None, Mock(), engine.emit)
+    app._running_revision = 0
+    engine.runtime = app
+    page = open_view('settings', 700, 740)
+    page.locator('nav button').nth(1).click()
+    enabled = page.locator('#max-translate-enabled')
+    page.locator('#hide-same-language-subtitles').uncheck()
+    enabled.click()
+    popup = page.locator('.mask [role=dialog]')
+    popup.wait_for()
+    popup.locator('button').first.click()
+    popup.wait_for(state='hidden')
+    assert not enabled.is_checked()
+    assert page.locator('#llama-parallel').input_value() == '1'
+    assert page.locator('#llama-ctx-size').input_value() == '768'
+    assert app.settings()['hide_same_language_subtitles'] is True
+    assert not page.evaluate("calls.some(c=>c.p?.method==='commit')")
+    enabled.click()
+    popup.wait_for()
+    with patch.object(host.editor, 'validate', return_value={}):
+        popup.locator('.primary').click()
+        page.wait_for_function("calls.some(c=>c.cmd==='exit_app')")
+    local = app.settings()['llama_cpp_local']
+    assert local['max_translate_time_enabled']
+    assert (local['parallel'], local['ctx_size']) == (2, 1536)
+    assert local['max_translate_time_by_model'].get(PLAMO_MODEL) is None
+    assert app.settings()['hide_same_language_subtitles'] is False
+    assert not page.evaluate("calls.some(c=>c.p?.method==='updateTranslateTime')")
     page.close()
     app.close()
 

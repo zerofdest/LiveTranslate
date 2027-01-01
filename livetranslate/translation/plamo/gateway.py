@@ -154,11 +154,6 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_json(200, {})
 
-    def is_flusher_request(self):
-        credentials = self.headers.get("Authorization", "").split()
-        return (len(credentials) == 2 and credentials[0].lower() == "bearer"
-                and credentials[1] == FLUSHER_API_KEY)
-
     def send_completion(self, content, usage, finish_reason, warnings, *, stream, include_usage):
         metadata = {
             "id": f"chatcmpl-{uuid4().hex}",
@@ -205,9 +200,8 @@ class Handler(BaseHTTPRequestHandler):
         # Managed gateways may listen while the native backend is loading.
         # External callers receive an explicit 503 rather than contacting a
         # partially initialized backend; standalone test/services are unchanged.
-        status = getattr(self.server, "startup_status", None)
-        if status is not None:
-            state = status()
+        if self.server.startup_status is not None:
+            state = self.server.startup_status()
             if state["translation_failed"] or not state["translation_ready"]:
                 self.send_api_error(503, "Local model startup failed" if state["translation_failed"]
                                     else "Local model is still loading")
@@ -233,8 +227,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_api_error(400, "Invalid LiveTranslate source language")
                 return
             options["source_language"] = source_language
-        if (live_request and self.headers.get(RETRY_HEADER) == RETRY_FORMAT
-                and fields.get("stream") is not True and isinstance(self.server.service, PlamoService)):
+        stream = not flusher and fields.get("stream") is True
+        if (live_request and not stream and self.headers.get(RETRY_HEADER) == RETRY_FORMAT
+                and isinstance(self.server.service, PlamoService)):
             options["on_retry"] = self._retry_started
         try:
             translated, usage, warnings, source_lang, finish_reason = self.server.service.translate(
@@ -257,7 +252,7 @@ class Handler(BaseHTTPRequestHandler):
         stream_options = fields.get("stream_options")
         self.send_completion(
             translated, usage, finish_reason, warnings if live_request else (),
-            stream=not flusher and fields.get("stream") is True,
+            stream=stream,
             include_usage=isinstance(stream_options, dict) and stream_options.get("include_usage") is True,
         )
 
@@ -285,7 +280,9 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 1_000_000:
                 raise ValueError("Missing, invalid or oversized request body")
             body = self.rfile.read(size).decode("utf-8")
-            flusher = self.is_flusher_request()
+            credentials = self.headers.get("Authorization", "").split()
+            flusher = (len(credentials) == 2 and credentials[0].lower() == "bearer"
+                       and credentials[1] == FLUSHER_API_KEY)
             fields = decode_chat_request(body, flusher=flusher)
             if not isinstance(fields, dict):
                 raise ValueError("JSON request must be an object")
@@ -372,7 +369,7 @@ class PlamoService(LocalService):
         usage = {"prompt_tokens": 0, "completion_tokens": 0}
         try:
             return self._complete(pfml, settings.timeout, text, source_lang, usage, on_retry,
-                                  deadline_ns, without_context)
+                                  deadline_ns, without_context, calibration)
         except Exception as exc:
             # Preserve completed attempts and any usage in a backend error.
             prompt, completion = usage_counts(getattr(exc, "usage", None))
@@ -381,7 +378,7 @@ class PlamoService(LocalService):
             exc.usage = usage
             raise
 
-    def _complete(self, pfml, timeout, text, source_lang, usage, on_retry, deadline_ns, without_context):
+    def _complete(self, pfml, timeout, text, source_lang, usage, on_retry, deadline_ns, without_context, calibration):
         request_label = f"[PLaMo #{next(self._request_ids)}]"
         attempt_counts = []
         warnings = []
@@ -396,7 +393,7 @@ class PlamoService(LocalService):
         input_start = display_pfml.index(f"{TAG}input")
         msg_end = display_pfml.index(MSG, input_start) + len(MSG)
         display_pfml = display_pfml[:msg_end] + "\n" + display_pfml[msg_end:]
-        attempts = 1 if without_context else 2
+        attempts = 1 if calibration or without_context else 2
         for attempt in range(attempts):
             attempt_label = f"{request_label} attempt={attempt + 1}/{attempts}"
             self._console(
@@ -418,6 +415,8 @@ class PlamoService(LocalService):
             translated = sanitize(output).strip() if output is not None else ""
             if translated:
                 break
+            if calibration:
+                raise ValueError("Empty PLaMo calibration translation")
             if attempt + 1 < attempts and on_retry is not None:
                 on_retry(dict(usage))
             self._console(f"{attempt_label} WARNING: Empty PLaMo translation")
@@ -426,13 +425,14 @@ class PlamoService(LocalService):
                            for values in zip(*attempt_counts))
             self._console_token_usage(f"{request_label} request totals", totals)
         if not translated:
-            warning = PLAMO_EMPTY_AFTER_RETRY
-            warnings.append(warning)
-            self._console(f"{request_label} WARNING: {warning}")
+            warnings.append(PLAMO_EMPTY_AFTER_RETRY)
+            self._console(f"{request_label} WARNING: {PLAMO_EMPTY_AFTER_RETRY}")
         return translated or text, usage, warnings, source_lang, finish_reason
 
 
 class GatewayHTTPServer(ThreadingHTTPServer):
+    startup_status = None
+
     def handle_error(self, request, client_address):
         # Unexpected handler failures must also bypass the supervisor stderr.
         self.service._console(f"Gateway HTTP error from {client_address}:\n{traceback.format_exc()}")

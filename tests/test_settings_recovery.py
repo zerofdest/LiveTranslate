@@ -116,21 +116,6 @@ def test_corruption_after_startup_prevents_position_autosaves_and_notifications(
     assert store._load_saved_settings(target)["overlay_x"] == 5
 
 
-def test_direct_gui_launch_stops_before_model_initialization(target, monkeypatch):
-    from livetranslate import app
-
-    target.write_bytes(b"not JSON")
-    monkeypatch.delenv(app.LAUNCHED_ENV, raising=False)
-    monkeypatch.setattr(app, "SETTINGS_FILE", target)
-    monkeypatch.setattr(app, "_run_app", Mock(side_effect=AssertionError("Unexpected runtime")))
-    dialog = Mock(return_value=False)
-    monkeypatch.setattr(launcher, "_settings_dialog", dialog)
-    with pytest.raises(SystemExit) as exc:
-        app.main()
-    assert exc.value.code == 1 and dialog.call_count == 1
-    assert target.read_bytes() == b"not JSON"
-
-
 def test_corrupt_settings_after_first_run_do_not_start_normal_gui(target, monkeypatch):
     def setup(*args, **kwargs):
         target.write_bytes(b'{"timeout":')

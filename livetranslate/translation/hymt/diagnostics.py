@@ -11,10 +11,6 @@ from collections import deque
 _MAX_MESSAGE = 16 * 1024 * 1024
 
 
-def _encode(value):
-    return (json.dumps(value, ensure_ascii=False) + "\n").encode("utf-8")
-
-
 class ConsoleRelay:
     """Buffer diagnostics until the tab connects. Only the ASR process needs IPC."""
 
@@ -48,7 +44,7 @@ class ConsoleRelay:
     def _write_locked(self, message):
         if self._control is not None:
             try:
-                self._control.sendall(_encode(message))
+                self._control.sendall((json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8"))
                 return
             except OSError:
                 self._control = None

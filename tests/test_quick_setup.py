@@ -112,7 +112,7 @@ def test_vulkan_and_cuda_major_compatibility(plan):
     engine(plan.crisp.directory, crisp=True, major=None)
     engine(plan.llama[0].directory)
     for cuda in (None, (12, 8)):
-        selected = first_run.build_plan(first_run.Hardware(cuda, 8192))
+        selected = first_run.build_plan(first_run.Hardware(cuda, 8192), "multilingual")
         items, _ = quick_setup._select(selected, selected.settings_patch(), threading.Event(), editor._probe)
         assert items == (list(selected.targets) if cuda else [*selected.llama, *selected.models])
 
@@ -198,18 +198,39 @@ def test_failed_worker_stops_peers_and_keeps_settings_uncommitted(plan, monkeypa
     assert not wizard.saved and not setup.SETTINGS_FILE.exists()
 
 
-@pytest.mark.parametrize("mode", ["custom", "japanese", "multilingual"])
-@pytest.mark.parametrize("system,ui,target", [
-    ("zh_TW", "zh_TW", "zh-hant"), ("zh-Hant-HK", "zh_TW", "zh-hant"),
-    ("zh_CN", "zh", "zh-hans"), ("ja_JP", "ja", "ja"),
-    ("en_US", "en", "en"), ("fr_FR", "en", "en"),
+def test_missing_mode_cannot_start_downloads(plan):
+    wizard = setup.Setup()
+    wizard.hardware = first_run.Hardware((13, 2), 4096)
+    downloads = Mock()
+    with pytest.raises(ValueError):
+        wizard.handle("install", {}, downloads)
+    downloads.quick_install.assert_not_called()
+
+
+def test_locale_fallback_is_limited_to_lookup_errors(monkeypatch):
+    from livetranslate import i18n
+    lookup = Mock(side_effect=[ValueError("Unknown locale"), RuntimeError("Unexpected error")])
+    monkeypatch.setattr(i18n.locale, "getdefaultlocale", lookup, raising=False)
+    assert i18n._detect_system_lang() == "en"
+    with pytest.raises(RuntimeError, match="Unexpected error"):
+        i18n._detect_system_lang()
+
+
+# Locale detection precedes setup. Cover each spelling once across all save paths.
+@pytest.mark.parametrize("system,ui,target,mode,memory,model", [
+    ("zh_TW", "zh_TW", "zh-hant", "japanese", 4096, "haas-ja-v1.5"),
+    ("zh-Hant-HK", "zh_TW", "zh-hant", "multilingual", 4096, "cohere-transcribe-2-nano"),
+    ("zh_CN", "zh", "zh-hans", "custom", None, None),
+    ("ja_JP", "ja", "ja", "multilingual", 16384, "cohere-transcribe-2"),
+    ("en_US", "en", "en", "japanese", 16384, "haas-ja-v1.5"),
+    ("fr_FR", "en", "en", "custom", None, None),
 ])
-def test_detected_ui_seeds_saved_target(plan, monkeypatch, mode, system, ui, target):
+def test_detected_ui_seeds_saved_target(plan, monkeypatch, system, ui, target, mode, memory, model):
     from livetranslate import i18n
     from livetranslate.config.snapshot import GatewaySettings
     from livetranslate.config.defaults import PLAMO_PROFILE
 
-    monkeypatch.setattr(i18n.locale, "getdefaultlocale", lambda: (system, None))
+    monkeypatch.setattr(i18n.locale, "getdefaultlocale", lambda: (system, None), raising=False)
     monkeypatch.setattr(i18n, "_lang", i18n._detect_system_lang())
     wizard = setup.Setup()
     initial = wizard.settings()
@@ -217,11 +238,18 @@ def test_detected_ui_seeds_saved_target(plan, monkeypatch, mode, system, ui, tar
     if mode == "custom":
         wizard.handle("commit", {"settings": initial, "baseline": initial}, Mock())
     else:
-        wizard.hardware = first_run.Hardware((13, 5), 16384)
-        wizard.handle("install", {"mode": mode}, Mock(quick_install=Mock(return_value=True)))
+        wizard.hardware = first_run.Hardware((13, 2), memory)
+        downloads = Mock()
+        assert wizard.handle("install", {"mode": mode}, downloads)["restart"]
+        assert downloads.quick_install.call_args.args[-1] == 4
     saved = json.loads(settings.SETTINGS_FILE.read_text(encoding="utf8"))
     assert saved["ui_lang"] == ui and saved["target_language"] == target
     assert GatewaySettings.from_settings(saved, PLAMO_PROFILE).target_lang == target
+    if model:
+        assert saved["crispasr_local"]["asr_model"] == model
+        assert saved["asr_language"] == ("ja" if mode == "japanese" else "auto")
+        if mode == "multilingual":
+            assert saved["asr_language_models"]["other"] == model
 
 
 def test_existing_target_survives_ui_change(plan, monkeypatch):

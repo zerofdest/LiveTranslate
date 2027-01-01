@@ -2,7 +2,7 @@
 import json
 import threading
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -43,6 +43,15 @@ def setup_runtime(monkeypatch, tmp_path):
     return create, state, path, ipc
 
 
+def run_calibration(app):
+    """Exercise the scheduler and wait for its worker, without starting capture."""
+    class InlineThread(threading.Thread):
+        start = threading.Thread.run
+
+    with patch.object(app, "_running_revision", 0), patch.object(runtime, "threading", SimpleNamespace(Thread=InlineThread)):
+        app._schedule_calibration()
+
+
 @pytest.mark.parametrize("profile,model,service_class,server", [
     (PLAMO_PROFILE, PLAMO_MODEL, PlamoService, make_server),
     (HYMT_PROFILE, next(iter(HYMT_18B_MODELS)), HymtService, make_hymt_server),
@@ -60,13 +69,14 @@ def test_calibration_http(setup_runtime, monkeypatch, profile, model, service_cl
             assert translation_limit_ms(app.settings()) is None
             monkeypatch.setattr(controller, "time", SimpleNamespace(
                 perf_counter_ns=Mock(side_effect=[100, 333_000_100])))
-            app._calibrate_translation()
+            run_calibration(app)
             assert translation_limit_ms(app.settings()) == 350
             assert json.loads(path.read_text(encoding="utf8")) == app.settings()
             assert app.settings()["target_language"] == "ja"
-            app._calibrate_translation()
-            assert len(backend.requests) == 1
+            run_calibration(app)
+            assert len(backend.requests) == 2
             prompt = backend.requests[0][1]["prompt"]
+            assert backend.requests[1][1]["prompt"] == prompt
             assert CONTEXT in prompt and SOURCE in prompt and "private history" not in prompt
             if profile == PLAMO_PROFILE:
                 assert "<|plamo:index|>ca<|plamo:item|>ca" in prompt
@@ -77,7 +87,7 @@ def test_calibration_http(setup_runtime, monkeypatch, profile, model, service_cl
             assert not app._needs_calibration()
             app.handle("patch", {"changes": {LOCAL_BACKEND: {"max_translate_time_by_model": {model: None}}}})
             assert app._needs_calibration()
-            assert len(backend.requests) == 1
+            assert len(backend.requests) == 2
 
 
 def test_calibration_gates(setup_runtime):
@@ -85,10 +95,10 @@ def test_calibration_gates(setup_runtime):
     failed = create()
     failed._startup_failed = True
     for app in (failed, create(enabled=False), create(backend="openai_compatible"), create(value=375)):
-        app._calibrate_translation()
+        run_calibration(app)
     ipc.assert_not_called()
     state.update(pipeline_failed=True, pipeline_ready=False)
-    create()._calibrate_translation()
+    run_calibration(create())
     assert ipc.call_count == 1 and not path.exists()
 
 
@@ -96,9 +106,11 @@ def test_calibration_gates(setup_runtime):
 def test_round_up(setup_runtime, monkeypatch, ns, expected):
     create, _, _, _ = setup_runtime
     monkeypatch.setattr(controller, "time", SimpleNamespace(perf_counter_ns=Mock(side_effect=[0, ns])))
-    monkeypatch.setattr("livetranslate.translation.translator.Translator.translate", lambda *a, **kw: "ok")
+    translate = Mock(side_effect=["first", "second"])
+    monkeypatch.setattr("livetranslate.translation.translator.Translator.translate", translate)
     app = create()
-    app._calibrate_translation()
+    run_calibration(app)
+    assert translate.call_count == 2
     assert translation_limit_ms(app.settings()) == expected
 
 
@@ -109,12 +121,14 @@ def test_manual_edit_wins(setup_runtime, monkeypatch):
         app.handle("patch", {"changes": {LOCAL_BACKEND: {"max_translate_time_by_model": {PLAMO_MODEL: 725}}}})
         return "ok"
     monkeypatch.setattr("livetranslate.translation.translator.Translator.translate", edit)
-    app._calibrate_translation()
+    run_calibration(app)
     assert translation_limit_ms(app.settings()) == 725
 
 
-@pytest.mark.parametrize("responses", [[completion(""), completion("")], [completion("partial", "length")],
-                                       [{"status": 500, "error": "failed"}]])
+@pytest.mark.parametrize("responses", [[completion("")], [completion("partial", "length")],
+                                       [{"status": 500, "error": "failed"}],
+                                       [completion(), completion("")],
+                                       [completion(), completion("partial", "length")]])
 def test_failed_sample_stays_blank(setup_runtime, responses):
     create, _, path, _ = setup_runtime
     with serving(llama_server()) as backend:
@@ -124,7 +138,7 @@ def test_failed_sample_stays_blank(setup_runtime, responses):
                                console_writer=lambda _: None)
         with serving(make_server(0, service)) as gateway:
             app = create(port=gateway.server_port)
-            app._calibrate_translation()
+            run_calibration(app)
             assert app._needs_calibration() and not path.exists()
             assert len(backend.requests) == len(responses)
 
@@ -132,8 +146,11 @@ def test_failed_sample_stays_blank(setup_runtime, responses):
 def test_start_waits_for_full_pipeline(setup_runtime, monkeypatch):
     from livetranslate.startup import StartupTrace
 
-    create, _, path, ipc = setup_runtime
-    app = create()
+    _, _, path, ipc = setup_runtime
+    app = runtime.Runtime(STARTUP_CONFIG, {LOCAL_BACKEND: {"parallel": 1, "ctx_size": 768}},
+                          None, None, Mock(), Mock())
+    check = Mock(wraps=app._needs_calibration)
+    monkeypatch.setattr(app, "_needs_calibration", check)
     trace = StartupTrace(local_model=True)
     for event in trace.required:
         if event != "Active ASR/VAD session ready":
@@ -156,44 +173,68 @@ def test_start_waits_for_full_pipeline(setup_runtime, monkeypatch):
         translate.assert_not_called()
         trace.mark("Active ASR/VAD session ready")
         assert saved.wait(3)
-        translate.assert_called_once_with(SOURCE, "en", remember=False, calibration=True)
-        assert translation_limit_ms(json.loads(path.read_text(encoding="utf8"))) > 0
+        assert translate.call_count == 2
+        for call in translate.call_args_list:
+            assert call.args == (SOURCE, "en")
+            assert call.kwargs == {"remember": False, "calibration": True}
+        check.assert_called_once()
+        stored = json.loads(path.read_text(encoding="utf8"))
+        assert translation_limit_ms(stored) > 0
+        assert stored[LOCAL_BACKEND]["parallel"] == 1 and stored[LOCAL_BACKEND]["ctx_size"] == 768
     finally:
         app.close()
 
 
-def test_default_off_legacy_value_is_not_applied(setup_runtime, monkeypatch):
-    _, _, path, ipc = setup_runtime
-    saved = {LOCAL_BACKEND: {"max_translate_time": 250}}
-    app = runtime.Runtime(STARTUP_CONFIG, saved, None, None, Mock(), Mock())
+@pytest.mark.parametrize("enabled,limit", [(True, 375), (False, None)])
+def test_start_skips_calibration_when_saved_or_disabled(setup_runtime, monkeypatch, enabled, limit):
+    create, _, path, ipc = setup_runtime
+    app = create(enabled=enabled, value=limit)
     monkeypatch.setattr(controller, "LiveTranslateApp", Mock(return_value=Mock()))
     try:
-        app.start()
-        assert not app.settings()[LOCAL_BACKEND]["max_translate_time_enabled"]
-        assert not app.settings()[LOCAL_BACKEND]["max_translate_time_by_model"]
-        assert translation_limit_ms(app.settings()) is None
-        with pytest.raises(ValueError):
-            app.handle("updateTranslateTime", {"model": PLAMO_MODEL})
+        with patch.object(app, "_needs_calibration", wraps=app._needs_calibration) as check:
+            app.start()
+            check.assert_called_once()
+        assert translation_limit_ms(app.settings()) == limit
+        assert app._calibration is None
         ipc.assert_not_called()
         assert not path.exists()
     finally:
         app.close()
 
 
-@pytest.mark.parametrize("parallel", [-1, 0, 1, 2, 4])
-def test_parallel_override_is_reversible_and_restart_aware(setup_runtime, parallel):
+@pytest.mark.parametrize("parallel,ctx", [(-1, 768), (0, 768), (1, 0), (1, 4096), (2, 768), (4, 768)])
+def test_only_enabling_with_one_slot_doubles_context(setup_runtime, parallel, ctx):
     from livetranslate.config.service import SettingsService
     _, _, path, _ = setup_runtime
-    saved = {LOCAL_BACKEND: {"parallel": parallel}}
+    saved = {LOCAL_BACKEND: {"parallel": parallel, "ctx_size": ctx, "max_translate_time_enabled": False}}
     service = SettingsService(STARTUP_CONFIG, saved, path=path)
-    before = server_command(service.snapshot())
-    assert before[before.index("--parallel") + 1] == str(parallel)
-    result = service.commit_changes({LOCAL_BACKEND: {"max_translate_time_enabled": True}})
+    enable = {LOCAL_BACKEND: {"max_translate_time_enabled": True}}
+    result = service.commit_changes(enable)
     assert result and result.restart_required == (parallel == 1)
-    after = server_command(service.snapshot())
-    assert after[after.index("--parallel") + 1] == str(2 if parallel == 1 else parallel)
+    expected = (2, ctx * 2) if parallel == 1 else (parallel, ctx)
+    stored = json.loads(path.read_text())[LOCAL_BACKEND]
+    assert (stored["parallel"], stored["ctx_size"]) == expected
+    service = SettingsService(STARTUP_CONFIG, path=path)
+    command = server_command(service.snapshot())
+    assert command[command.index("--parallel") + 1] == str(expected[0])
+    assert command[command.index("--ctx-size") + 1] == str(expected[1])
+    assert service.commit_changes(enable)
     assert service.commit_changes({LOCAL_BACKEND: {"max_translate_time_enabled": False}})
-    assert server_command(service.snapshot()) == before
+    assert server_command(service.snapshot()) == command
+
+
+def test_enabled_manual_one_slot_survives_edits_and_restart(setup_runtime):
+    from livetranslate.config.service import SettingsService
+    _, _, path, _ = setup_runtime
+    service = SettingsService(STARTUP_CONFIG, {LOCAL_BACKEND: {"max_translate_time_enabled": False,
+                                                             "parallel": 1, "ctx_size": 768}}, path=path)
+    assert service.commit_changes({LOCAL_BACKEND: {"max_translate_time_enabled": True}})
+    assert service.commit_changes({LOCAL_BACKEND: {"parallel": 1}})
+    assert service.commit_changes({LOCAL_BACKEND: {"max_translate_time_by_model": {PLAMO_MODEL: 250}}})
+    service = SettingsService(STARTUP_CONFIG, path=path)
+    command = server_command(service.snapshot())
+    assert command[command.index("--parallel") + 1] == "1"
+    assert command[command.index("--ctx-size") + 1] == "1536"
 
 
 def test_separate_quantizations_and_hot_limit(setup_runtime):
@@ -234,7 +275,7 @@ def test_hot_enable_update_and_error_retains_previous(setup_runtime, monkeypatch
     monkeypatch.setattr(controller, "LiveTranslateApp", Mock(return_value=Mock()))
     monkeypatch.setattr(controller, "time", SimpleNamespace(perf_counter_ns=Mock(
         side_effect=[0, 101_000_000, 0, 321_000_000, 0, 234_000_000])))
-    translate = Mock(side_effect=["first", "updated", ""])
+    translate = Mock(side_effect=["first", "second", "first", "updated", "first", ""])
     monkeypatch.setattr("livetranslate.translation.translator.Translator.translate", translate)
     try:
         app.start()
@@ -250,7 +291,7 @@ def test_hot_enable_update_and_error_retains_previous(setup_runtime, monkeypatch
             assert completed.wait(3)
             assert translation_limit_ms(app.settings()) == 350
             assert bool(app.config_status().get("calibrationFailed")) == failed
-        assert translate.call_count == 3
+        assert translate.call_count == 6
         app.handle("patch", {"changes": {LOCAL_BACKEND: {"max_translate_time_enabled": False}}})
         assert translation_limit_ms(app.settings()) is None
         assert app.settings()[LOCAL_BACKEND]["max_translate_time_by_model"][PLAMO_MODEL] == 350
@@ -279,6 +320,43 @@ def test_manual_update_ignores_old_limit_and_blocks_duplicate(setup_runtime, mon
         release.set()
         assert saved.wait(2)
         assert translation_limit_ms(app.settings()) >= 50
+    finally:
+        release.set()
+        app.close()
+
+
+def test_measure_enabled_draft_before_save(setup_runtime, monkeypatch):
+    create, _, _, _ = setup_runtime
+    app = create(enabled=False, parallel=2, value=200)
+    entered, release, completed = threading.Event(), threading.Event(), threading.Event()
+
+    def translate(*args, **kwargs):
+        assert kwargs == {"remember": False, "calibration": True}
+        entered.set()
+        assert release.wait(2)
+        return "ok"
+
+    request = Mock(side_effect=translate)
+    monkeypatch.setattr(controller, "LiveTranslateApp", Mock(return_value=Mock()))
+    monkeypatch.setattr(controller, "time", SimpleNamespace(
+        perf_counter_ns=Mock(side_effect=[0, 333_000_000])))
+    monkeypatch.setattr("livetranslate.translation.translator.Translator.translate", request)
+    app._emit = lambda event, data: (
+        completed.set() if event == "configStatus" and entered.is_set()
+        and not data.get("calibrating") else None)
+    try:
+        app.start()
+        assert app.handle("updateTranslateTime", {"model": PLAMO_MODEL})
+        assert entered.wait(2)
+        assert not app.settings()[LOCAL_BACKEND]["max_translate_time_enabled"]
+        assert app.settings()[LOCAL_BACKEND]["max_translate_time_by_model"][PLAMO_MODEL] == 200
+        # Confirming the draft while the first request is running must reuse the worker.
+        result = app.handle("patch", {"changes": {LOCAL_BACKEND: {"max_translate_time_enabled": True}}})
+        assert not result["restart"]
+        release.set()
+        assert completed.wait(3)
+        assert translation_limit_ms(app.settings()) == 350
+        assert request.call_count == 2
     finally:
         release.set()
         app.close()

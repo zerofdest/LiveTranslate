@@ -10,7 +10,6 @@ import sys
 import time
 import logging
 import threading
-import os
 from contextlib import ExitStack
 from datetime import datetime
 
@@ -19,8 +18,7 @@ from livetranslate.config.normalize import startup_asr
 from livetranslate.asr.crispasr import ASRSettings, CrispASREngine
 from livetranslate.asr.diagnostics import ASRConsole, ASRLogFilter, ASRLogFormatter
 from livetranslate.translation.local.config import LOCAL_BACKEND
-from livetranslate.paths import SETTINGS_FILE, LOG_DIR, initialize_layout
-from livetranslate.launch_entry import LAUNCHED_ENV
+from livetranslate.paths import LOG_DIR, initialize_layout
 
 
 log = logging.getLogger("LiveTranslate")
@@ -72,17 +70,6 @@ def setup_logging(asr_console):
 
 
 def main():
-    if not os.environ.get(LAUNCHED_ENV):
-        # Direct module launches share the launcher's recovery and first-run gate.
-        from livetranslate.launcher import _launch, _load_bootstrap
-
-        bootstrap = _load_bootstrap(SETTINGS_FILE)
-        if bootstrap is None:
-            sys.exit(1)
-        # Even direct launches need a supervisor to release native DLLs before
-        # installing engine updates, and to reopen Settings without inference.
-        initialize_layout()
-        sys.exit(_launch(None, bootstrap))
     with collect_gui_startup() as publish_startup_trace:
         try:
             with ExitStack() as resources:
@@ -145,15 +132,13 @@ def _run_app(resources, publish_startup_trace):
     resources.callback(translation_readiness.close)
 
     gui_step("GUI imports started")
-    from livetranslate.desktop.host import run_gui
+    from livetranslate.desktop.host import Desktop
+    from livetranslate.desktop.runtime import Runtime
     gui_step("GUI imports completed")
-    sys.exit(run_gui(
-        STARTUP_CONFIG, saved, preloaded, translation_readiness, publish_startup_trace,
-        glossary_error=bootstrap.get("glossaryError"),
-    ))
+    host = Desktop()
+    runtime = Runtime(STARTUP_CONFIG, saved, preloaded, translation_readiness, publish_startup_trace,
+                      host.emit, glossary_error=bootstrap.get("glossaryError"))
+    sys.exit(host.run(runtime))
 
 
 _BOOTSTRAP_IMPORTS_COMPLETED_NS = time.perf_counter_ns()
-
-if __name__ == "__main__":
-    main()

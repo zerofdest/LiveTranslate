@@ -37,7 +37,6 @@ STARTUP_CONFIG = {
         "api_base": "http://127.0.0.1:1234/v1",
         "api_key": "none",
         "model": "hunyuan-mt-chimera-7b",
-        "target_language": DEFAULT_TARGET_LANGUAGE,
         "context_turns": 0,
         "max_tokens": 256,
         "temperature": 0.3,
@@ -87,6 +86,7 @@ LOCAL_TRANSLATION_DEFAULTS = {
     "llama_path": "llama.cpp",
     "model_path": "models",
     "context_turns": 3,
+    "max_translate_time_enabled": True,
     "glossary_path": "",
     "glossary_enabled": False,
 }
@@ -149,9 +149,9 @@ PLAMO_OPTIONS = {
 }
 
 SERVER_DEFAULTS = {
-    "ctx_size": 768,
+    "ctx_size": 1536,
     "n_predict": 384,
-    "parallel": 1,
+    "parallel": 2,
     "port": 9999,
     "cache_ram": 0,
 }

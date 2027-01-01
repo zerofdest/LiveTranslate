@@ -102,7 +102,8 @@ def startup_values(saved):
     local = {key: raw_local[key] for key in ("glossary_enabled", "glossary_revision", "glossary_prepared_path")
              if key in raw_local}
     local["model"] = selected_model(raw_local)
-    local["max_translate_time_enabled"] = raw_local.get("max_translate_time_enabled") is True
+    local["max_translate_time_enabled"] = raw_local.get(
+        "max_translate_time_enabled", LOCAL_TRANSLATION_DEFAULTS["max_translate_time_enabled"]) is True
     times = raw_local.get("max_translate_time_by_model")
     local["max_translate_time_by_model"] = {
         model: ms for model, ms in times.items()

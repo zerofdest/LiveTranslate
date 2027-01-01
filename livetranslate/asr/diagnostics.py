@@ -67,18 +67,14 @@ class ASRLogFormatter(logging.Formatter):
 
     def formatMessage(self, record):
         if hasattr(record, "vad_triggered_wall_time"):
-            return self.format_asr_report(record.message, record.vad_triggered_wall_time,
-                                          record.asr_completed_wall_time, record.levelname)
+            vad_line, _, result_and_decision = record.message.partition("\n")
+            vad_time = self._format_event_time(record.vad_triggered_wall_time)
+            asr_time = self._format_event_time(record.asr_completed_wall_time)
+            return (f"{vad_time} [{record.levelname}] {vad_line}\n"
+                    f"{asr_time} [{record.levelname}] {result_and_decision}")
         if getattr(record, "asr_result", False):
             return f"{record.asctime} [{record.levelname}] {record.message}"
         return super().formatMessage(record)
-
-    def format_asr_report(self, message, triggered_at, completed_at, level):
-        vad_line, _, result_and_decision = message.partition("\n")
-        vad_time = self._format_event_time(triggered_at)
-        asr_time = self._format_event_time(completed_at)
-        return (f"{vad_time} [{level}] {vad_line}\n"
-                f"{asr_time} [{level}] {result_and_decision}")
 
     def _format_event_time(self, timestamp):
         seconds, milliseconds = divmod(int(timestamp * 1000), 1000)

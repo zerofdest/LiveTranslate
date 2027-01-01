@@ -22,20 +22,17 @@ UI_LANGUAGE_CODES = frozenset(code for code, _ in UI_LANGUAGES)
 
 def _detect_system_lang() -> str:
     """Return the supported system UI language, or English."""
+    lookup = getattr(locale, "getdefaultlocale", locale.getlocale)
     try:
-        lang_code = (locale.getdefaultlocale()[0] or "").lower()
-        language, *variants = lang_code.replace("-", "_").split("_")
-        if language == "zh":
-            if "hant" in variants or (
-                "hans" not in variants and {"tw", "hk", "mo"}.intersection(variants)
-            ):
-                return "zh_TW"
-            return "zh"
-        if language == "ja":
-            return "ja"
-    except Exception:
-        pass
-    return DEFAULT_UI_LANGUAGE
+        code, _ = lookup()
+    except (locale.Error, OSError, ValueError):
+        return DEFAULT_UI_LANGUAGE
+    language, *variants = (code or "").lower().replace("-", "_").split("_")
+    if language == "zh" and ("hant" in variants or (
+        "hans" not in variants and {"tw", "hk", "mo"}.intersection(variants)
+    )):
+        return "zh_TW"
+    return language if language in UI_LANGUAGE_CODES else DEFAULT_UI_LANGUAGE
 
 
 def set_lang(lang: str):

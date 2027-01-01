@@ -102,14 +102,13 @@ def _request(host, port, path, body, timeout, *, headers=None, deadline_ns=None)
                 return _read_retry(response)
             raw = response.read()
             if response.status != 200:
-                detail = raw.decode("utf-8", "replace")
                 try:
                     payload = json.loads(raw)
                 except ValueError:
                     payload = None
                 # Keep gateway errors concise without altering backend HTTP errors.
-                if path == CHAT_COMPLETIONS_PATH and isinstance(payload, dict):
-                    detail = ""
+                gateway_error = path == CHAT_COMPLETIONS_PATH and isinstance(payload, dict)
+                detail = "" if gateway_error else raw.decode("utf-8", "replace")
                 _raise_http_error(response.status, payload, detail)
             return json.loads(raw)
     except Exception as exc:

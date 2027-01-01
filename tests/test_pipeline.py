@@ -42,7 +42,6 @@ def stub_translator(**fields):
 def test_fifo_includes_extra_languages_same_language_and_errors(pipeline):
     app = pipeline
     calls = []
-    completed = []
     first_started = threading.Event()
     release_first = threading.Event()
     history = []
@@ -70,7 +69,6 @@ def test_fifo_includes_extra_languages_same_language_and_errors(pipeline):
             return SimpleNamespace(translate=translate, last_usage=(1, 4), last_cost=Decimal(0))
 
     app._translator = Translator()
-    app._display.update_translation.side_effect = lambda msg, text, elapsed: completed.append(msg)
     worker = threading.Thread(target=app._translation_loop, daemon=True)
     worker.start()
     try:
@@ -85,7 +83,6 @@ def test_fifo_includes_extra_languages_same_language_and_errors(pipeline):
         app._display.update_text.assert_not_called()
         assert app._translation_queue.qsize() == 27
         assert calls == [("first", "zh-hant")]
-        assert completed == []
         app._display.update_translation.assert_not_called()
     finally:
         release_first.set()
@@ -96,7 +93,7 @@ def test_fifo_includes_extra_languages_same_language_and_errors(pipeline):
     expected += [("error", "zh-hant")]
     expected += [(f"next{i}", lang) for i in range(25) for lang in ("zh-hant", "en", "ko")]
     assert calls == expected
-    assert completed == list(range(1, 29))
+    assert [c.args[0] for c in app._display.update_translation.call_args_list] == list(range(1, 29))
     rows = app._display.update_text.call_args_list
     assert [row.kwargs["msg_id"] for row in rows] == [1, *range(3, 29)]
     assert all(set(row.kwargs) == {"msg_id"} for row in rows)
@@ -104,13 +101,11 @@ def test_fifo_includes_extra_languages_same_language_and_errors(pipeline):
                                 "en": "first en", "ko": "first ko"}
     assert rows[1].args[1] == {"ja": "error", **dict.fromkeys(("", "zh-hant", "en", "ko"),
                                                             "[error: test failure]")}
-    assert app._display.update_translation.call_count == 28
     assert history == ["first"] + [f"next{i}" for i in range(25)]
     assert app._translate_count == 26
     # The hidden same-language result does not generate any extra requests.
     assert app._total_prompt_tokens == 26 * 2 + 52
     assert app._total_completion_tokens == 26 * 3 + 52 * 4
-
 
 
 def test_asr_filler_filter_precedes_history_translation_and_subtitles(pipeline):
@@ -236,7 +231,6 @@ def test_periodic_prefix_is_decided_before_next_translation(pipeline, shared):
     translator.translate.side_effect = translate
     extra = translator.with_target_language.return_value
     extra.translate.side_effect = translate
-    extra.last_plamo_warnings = ()
     for reason, text, history_text, defer in (
         ("max speech", "前の文。", "前の文。", False),
         ("periodic", "途中です", "", False),
@@ -346,6 +340,7 @@ def test_empty_next_inference_resolves_prefix_even_if_translation_failed(pipelin
 def test_caption_waits_for_all_languages_including_failures(pipeline):
     app = pipeline
     app._translator = stub_translator()
+    app.translation_readiness = Mock()
     app._translator.translate.return_value = "主譯文"
     pending, release = threading.Event(), threading.Event()
 
@@ -370,6 +365,7 @@ def test_caption_waits_for_all_languages_including_failures(pipeline):
         release.set()
         worker.join(5)
     assert not worker.is_alive()
+    app.translation_readiness.wait.assert_called_once_with()
     app._display.update_text.assert_called_once_with("原文です", {
         "ja": "原文です", "zh-hant": "主譯文", "": "主譯文", "en": "[error: timeout]", "ko": "ko",
     }, msg_id=1)
@@ -426,8 +422,6 @@ def bind_api_models(app, tmp_path, models, target=None):
 def test_model_switch_keeps_active_client_until_extra_languages_finish(pipeline, tmp_path, monkeypatch):
     app = pipeline
     old = stub_translator()
-    old.translate.return_value = "primary"
-    old.with_target_language.return_value.translate.return_value = "extra"
     base = {"api_base": "http://localhost/v1", "api_key": "none"}
     models = [{**base, "name": "Old", "model": "old"}, {**base, "name": "New", "model": "new"}]
     real_factory = controller.Translator
@@ -621,9 +615,11 @@ def test_readiness_error_is_also_a_caption(pipeline):
     app._process_segment_text("unavailable", "ja")
     drain_results(app)
     app._translator.translate.assert_not_called()
+    app._translator.with_target_language.assert_not_called()
     event = app._display.update_text.call_args
     assert event.kwargs["msg_id"] == 1 and not event.kwargs.get("update")
-    assert event.args[1][""] == "[error: Local translation model did not become ready]"
+    for lang in ("", "zh-hant", "en", "ko"):
+        assert event.args[1][lang] == "[error: Local translation model did not become ready]"
     app._translator.record_source.assert_called_once_with("unavailable", 1)
 
 

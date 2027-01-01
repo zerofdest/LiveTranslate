@@ -15,9 +15,9 @@ from livetranslate.config.defaults import LOCAL_HOST, USER_DEFAULTS, HY_MT_OPTIO
 from livetranslate.paths import APP_DIR, SETTINGS_FILE, GLOSSARY_INDEX_FILE, initialize_layout
 from livetranslate.config.settings import SettingsReadError, _load_saved_settings, settings_file_present
 from livetranslate.config.ipc import SettingsChannel, request, PORT_ENV, TOKEN_ENV
-from livetranslate.startup import ENTRY_NS, ORIGIN_ENV, StartupTrace
+from livetranslate.startup import ORIGIN_ENV, StartupTrace
 
-from livetranslate.launch_entry import LAUNCHED_ENV, RESTART_EXIT_CODE, launch_command, main
+from livetranslate.launch_entry import RESTART_EXIT_CODE, launch_command
 
 _IMPORTS_COMPLETED_NS = time.perf_counter_ns()
 
@@ -65,9 +65,9 @@ def _backup_damaged_settings(error):
     return True
 
 
-def _load_bootstrap(path=None):
+def _load_bootstrap():
     """A failed read can never produce an existing file with default settings."""
-    path = SETTINGS_FILE if path is None else path
+    path = SETTINGS_FILE
     started = time.perf_counter()
     try:
         saved = _load_saved_settings(path) if settings_file_present(path) else None
@@ -225,12 +225,6 @@ def _stop_server_tab(connection):
     return True
 
 
-def _is_plamo_command(command):
-    from livetranslate.assets import PLAMO_MODELS
-
-    return command is not None and Path(command[2]).name in PLAMO_MODELS
-
-
 def _prepare_plamo_gateway(command, settings, console_writer=None):
     """Keep the UI port for the Chat Completions gateway."""
     from livetranslate.translation.plamo.gateway import PlamoService, make_server
@@ -378,12 +372,11 @@ def _wait_for_gui(app, terminal, window, trace, tabs, connections):
 
 
 def _launch(window, bootstrap=None, trace=None):
-    if trace is None:
-        trace = StartupTrace()
-        trace.mark("Launcher entry", ENTRY_NS)
-        trace.mark("Launcher imports completed", _IMPORTS_COMPLETED_NS)
+    trace = trace or StartupTrace()
     terminal = shutil.which("wt.exe")
     if bootstrap is None:
+        trace.mark("Launcher entry", trace.origin)
+        trace.mark("Launcher imports completed", max(trace.origin, _IMPORTS_COMPLETED_NS))
         bootstrap = _load_bootstrap()
         if bootstrap is None:
             return 1
@@ -450,7 +443,7 @@ def _launch(window, bootstrap=None, trace=None):
         relay = asr_relay = gateway = gateway_worker = None
         connections = {}
         profile = gateway_settings = None
-        env = {**os.environ, LAUNCHED_ENV: "1"}
+        env = os.environ.copy()
         for key in (HYMT_GATEWAY_PORT_ENV, PORT_ENV, TOKEN_ENV, ASR_PORT_ENV, ASR_TOKEN_ENV, ORIGIN_ENV):
             env.pop(key, None)
         env[ORIGIN_ENV] = str(trace.origin)
@@ -463,6 +456,7 @@ def _launch(window, bootstrap=None, trace=None):
                     asr_relay = None
                     print(f"[LiveTranslate] ASR/VAD console unavailable: {error}", flush=True)
             if command is not None:
+                from livetranslate.assets import PLAMO_MODELS
                 from livetranslate.config.snapshot import GatewaySettings
 
                 # Keep the selected gateway service in the supervisor. The llama tab
@@ -470,7 +464,7 @@ def _launch(window, bootstrap=None, trace=None):
                 # This avoids an additional cross-process settings update hop.
                 relay = ConsoleRelay() if window and terminal else None
                 writer = relay.write if relay is not None else lambda message: print(message, flush=True)
-                plamo = _is_plamo_command(command)
+                plamo = effective[LOCAL_BACKEND]["model"] in PLAMO_MODELS
                 profile = PLAMO_PROFILE if plamo else HYMT_PROFILE
                 gateway_settings = GatewaySettings.from_settings(effective, profile)
                 if plamo:
@@ -575,10 +569,4 @@ def _run_launcher(args, entry_ns):
         bootstrap = {"saved": bootstrap["saved"], "exists": bootstrap["exists"]}
     else:
         trace = StartupTrace(entry_ns)
-        trace.mark("Launcher entry", entry_ns)
-        trace.mark("Launcher imports completed", max(entry_ns, _IMPORTS_COMPLETED_NS))
     return _launch(args.window, bootstrap, trace)
-
-
-if __name__ == "__main__":
-    sys.exit(main())

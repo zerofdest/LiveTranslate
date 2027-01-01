@@ -4,14 +4,21 @@ from livetranslate.config.defaults import PROMPT_DEFAULTS
 from livetranslate.config.languages import SOURCE_NAMES, TARGET_NAMES
 
 
-def format_translation_prompt(template, source_lang, target_lang):
-    """Format language placeholders using the shared language catalogs."""
-    src = SOURCE_NAMES.get(source_lang, source_lang)
+def format_translation_prompt(template, source_lang, target_lang, *, profile, warn):
+    """Format the user's template, falling back once if its placeholders are invalid."""
+    src = "" if source_lang == "auto" else SOURCE_NAMES.get(source_lang, source_lang)
     tgt = TARGET_NAMES.get(target_lang, target_lang)
-    if source_lang == "auto":
-        template = template.replace(" {source_lang}", "")
-        src = ""
-    return template.format(source_lang=src, target_lang=tgt)
+
+    def render(value):
+        if source_lang == "auto":
+            value = value.replace(" {source_lang}", "")
+        return value.format(source_lang=src, target_lang=tgt)
+
+    try:
+        return render(template)
+    except (KeyError, IndexError, ValueError) as error:
+        warn(f"Bad prompt template, falling back to profile default: {error}")
+        return render(PROMPT_DEFAULTS[profile])
 
 
 def translation_prompts(settings):

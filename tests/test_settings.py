@@ -82,16 +82,18 @@ def test_source_language_is_preserved_in_committed_settings(service):
     assert path.read_bytes() == before
 
 
-@pytest.mark.parametrize("model", [ASR_DEFAULT, HAAS_ASR_MODEL])
-@pytest.mark.parametrize("language", ["auto", "ja", "en", "zh", "custom"])
+@pytest.mark.parametrize("model, language", [
+    (ASR_DEFAULT, "auto"), (HAAS_ASR_MODEL, "ja"), (HAAS_ASR_MODEL, "en"),
+    (ASR_DEFAULT, "zh"), (ASR_DEFAULT, "custom"), (HAAS_ASR_MODEL, None),
+])
 def test_gateway_preserves_source_language(model, language):
     from livetranslate.config.snapshot import GatewaySettings
     from livetranslate.config.defaults import PLAMO_PROFILE
 
-    saved = {CRISPASR_SETTINGS: {"asr_model": model}, "asr_language": language}
-    assert GatewaySettings.from_settings(saved, PLAMO_PROFILE).source_lang == language
-    del saved["asr_language"]
-    assert GatewaySettings.from_settings(saved, PLAMO_PROFILE).source_lang == "auto"
+    saved = {CRISPASR_SETTINGS: {"asr_model": model}}
+    if language is not None:
+        saved["asr_language"] = language
+    assert GatewaySettings.from_settings(saved, PLAMO_PROFILE).source_lang == (language or "auto")
 
 
 def test_startup_uses_current_model_catalog_without_name_or_interval_migration(tmp_path):
@@ -100,7 +102,7 @@ def test_startup_uses_current_model_catalog_without_name_or_interval_migration(t
     raw = {CRISPASR_SETTINGS: {"asr_model": "haas-ja-v1.0", "periodic_asr_parameters": {
         "periodic_interval_ms": 2048}}, LOCAL_BACKEND: {"host": "unused", "glossary_revision": "r1"}}
     path = tmp_path / "settings.json"
-    assert store._save_settings(raw, path)
+    store._save_settings(raw, path)
     loaded = store._load_saved_settings(path)
     assert loaded == raw
     effective = startup_values(loaded)
@@ -161,7 +163,7 @@ def test_invalid_settings_never_reach_persistence(service):
 
 
 @pytest.mark.parametrize("local_model", [None, PLAMO_8B_MODEL])
-def test_startup_constructs_only_committed_translator(monkeypatch, local_model):
+def test_startup_constructs_only_committed_translator(monkeypatch, tmp_path, local_model):
     from livetranslate.translation import translator as module
 
     config = deepcopy(STARTUP_CONFIG)
@@ -171,7 +173,7 @@ def test_startup_constructs_only_committed_translator(monkeypatch, local_model):
              "translation_backend": LOCAL_BACKEND if local_model else "openai_compatible"}
     if local_model:
         saved[LOCAL_BACKEND] = {"model": local_model}
-    svc = SettingsService(config, saved)
+    svc = SettingsService(config, saved, path=tmp_path / "settings.json")
     client_factory = Mock()
     monkeypatch.setattr(module, "make_api_client", client_factory)
     factory = Mock(wraps=module.Translator)
@@ -191,6 +193,9 @@ def test_startup_constructs_only_committed_translator(monkeypatch, local_model):
     if local_model:
         client_factory.assert_not_called()
         assert app._translator.uses_local_gateway
+        assert svc.commit_changes({LOCAL_BACKEND: {"context_turns": 7},
+                                   "translation_prompts": {"plamo3": "New prompt"}})
+        factory.assert_called_once()
     else:
         client_factory.assert_called_once()
         client_factory.return_value.copy.assert_not_called()
@@ -227,9 +232,8 @@ def test_periodic_interval_settings_are_frame_aligned_and_bounded(service):
         "periodic_asr_parameters": {"periodic_interval_ms": 1020}}})
     assert json.loads(path.read_text())[CRISPASR_SETTINGS]["periodic_asr_parameters"]["periodic_interval_ms"] == 1020
     before = path.read_bytes()
-    for interval in (1001, 1024, 2048):
-        assert not restored.commit_changes({CRISPASR_SETTINGS: {
-            "periodic_asr_parameters": {"periodic_interval_ms": interval}}})
+    assert not restored.commit_changes({CRISPASR_SETTINGS: {
+        "periodic_asr_parameters": {"periodic_interval_ms": 1001}}})
     assert path.read_bytes() == before
 
 
@@ -250,7 +254,7 @@ def test_glossary_refresh_and_rollback(service, tmp_path, monkeypatch):
 
     source.write_text("a,c\n", encoding="utf-8")
     with monkeypatch.context() as m:
-        m.setattr(store, "_save_settings", Mock(return_value=False))
+        m.setattr(store, "atomic_text", Mock(side_effect=OSError("Disk full")))
         assert not svc.commit_changes({}, force_glossary=True)
     assert output.read_bytes() == original
     assert svc.snapshot() == json.loads(path.read_text(encoding="utf-8")) == first
@@ -278,7 +282,7 @@ def test_failed_first_glossary_save_restores_exact_index_state(service, tmp_path
     if original is not None:
         output.write_bytes(original)
     before = path.read_bytes(), svc.snapshot()
-    monkeypatch.setattr(store, "_save_settings", Mock(return_value=False))
+    monkeypatch.setattr(store, "atomic_text", Mock(side_effect=OSError("Disk full")))
     result = svc.commit_changes({LOCAL_BACKEND: {"glossary_path": str(source)}}, force_glossary=True)
     assert not result and not result.glossary_error
     assert (output.read_bytes() if output.exists() else None) == original

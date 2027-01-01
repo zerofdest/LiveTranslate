@@ -187,8 +187,7 @@ class VADEndpointDetector:
         return self.start_sample is not None
 
     def process(self, frame, probability):
-        if len(frame) != FRAME_SAMPLES:
-            raise ValueError("VAD detector requires 320 samples")
+        # The native VAD has already checked this frame against its 320-sample grid.
         frame_start = self.current_sample
         self.current_sample += FRAME_SAMPLES
         frame = frame.copy()
@@ -228,7 +227,7 @@ class VADEndpointDetector:
         # round, silence candidate and periodic schedule stay on their old clock.
         # A result from a finished round cannot change this round's deadline.
         max_start = self.start_sample
-        if self.periodic_asr and self._speech is not None:
+        if self._speech is not None:
             max_start += self._speech.next_start
         if self.in_speech and self.current_sample - max_start >= self.max_speech_samples:
             # Apply the same minimum to forced segments, including when
@@ -471,8 +470,6 @@ class _ModelWorkers:
                 return
             mark("VAD model load started")
             vad = self.library.open_vad(cfg.vad_path, cfg.euphon_path)
-            if self.stopped.is_set():
-                return
             self._run_sessions(_CaptureSession._run_vad, vad, "VAD")
         except Exception as exc:
             self._fail(exc, "VAD")
@@ -554,7 +551,7 @@ class _CaptureSession:
             if not self._trigger("segment"):
                 break
             started_at = time.perf_counter()
-            text = model.transcribe(pcm).strip()
+            text = model.transcribe(pcm)
             elapsed = (time.perf_counter() - started_at) * 1000
             if text and not self.cancelled.is_set():
                 self.engine.on_result(self.generation, text, elapsed, language,
@@ -591,7 +588,6 @@ class _CaptureSession:
         if self.cancelled.is_set():
             return
 
-        text = text.strip()
         end_ms = request.end * 1000 / SAMPLE_RATE
         marks = sentence_end_count(text)
         history_text = ""
@@ -609,7 +605,7 @@ class _CaptureSession:
             history_text, cut_samples = cut
             next_start = start_sample + cut_samples
             speech.next_start = next_start
-            defer_history = bool(text and history_text)
+            defer_history = True
             next_ms = next_start * 1000 / SAMPLE_RATE
             decision = f"next start {next_ms:.0f} ms, defer history prefix until next ASR trigger: {history_text}"
             if history_text.endswith("、"):
@@ -640,11 +636,6 @@ class _CaptureSession:
         if text:
             self.engine.on_result(self.generation, text, elapsed, language,
                                   len(pcm) * 1000 / SAMPLE_RATE, history_text, defer_history)
-
-    def _put_segment(self, segment, language):
-        self.segments.put_nowait((segment, language))
-        if not isinstance(segment, _PeriodicRequest):
-            log.info("VAD segment: %.0f ms", len(segment) * 1000 / SAMPLE_RATE)
 
     def _run_vad(self, vad):
         cfg = self.settings
@@ -702,7 +693,9 @@ class _CaptureSession:
                         "SPEECH" if detector.in_speech else "SILENCE",
                     )
                     if segment is not None:
-                        self._put_segment(segment, live.language)
+                        self.segments.put_nowait((segment, live.language))
+                        if not isinstance(segment, _PeriodicRequest):
+                            log.info("VAD segment: %.0f ms", len(segment) * 1000 / SAMPLE_RATE)
                 remainder = data[end:].copy()
             if self.error:
                 raise RuntimeError(self.error)

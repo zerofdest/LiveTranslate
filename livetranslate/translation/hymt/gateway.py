@@ -3,7 +3,7 @@ import json
 
 from livetranslate.config.defaults import (
     API_CONNECT_TIMEOUT, HYMT_PROFILE, HY_MT_OPTIONS,
-    LOCAL_HOST, PROMPT_DEFAULTS, SERVER_DEFAULTS,
+    LOCAL_HOST, SERVER_DEFAULTS,
 )
 from livetranslate.config.languages import same_translation_language
 from livetranslate.translation.hymt.prompt import build_prompt
@@ -31,12 +31,10 @@ class HymtService(LocalService):
         target_lang = "zh-hant" if calibration else request_target(settings, extra_slot)
         if not include_history and same_translation_language(source_lang, target_lang):
             return text, {"prompt_tokens": 0, "completion_tokens": 0}, [], source_lang, "stop"
-        template = settings.prompt
-        try:
-            instruction = format_translation_prompt(template, source_lang, target_lang)
-        except (KeyError, IndexError, ValueError) as error:
-            self._console(f"[Hy-MT3] WARNING: Bad prompt template, falling back to default: {error}")
-            instruction = format_translation_prompt(PROMPT_DEFAULTS[HYMT_PROFILE], source_lang, target_lang)
+        instruction = format_translation_prompt(
+            settings.prompt, source_lang, target_lang, profile=HYMT_PROFILE,
+            warn=lambda message: self._console(f"[Hy-MT3] WARNING: {message}"),
+        )
 
         history, glossary = self._context(settings, include_history and not without_context, calibration)
         prompt = build_prompt(

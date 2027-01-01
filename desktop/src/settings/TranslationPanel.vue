@@ -1,12 +1,12 @@
 <script setup>
 import { computed, inject, ref, watch } from 'vue'
 import { ClipboardCopy, FolderOpen, FolderSearch, ExternalLink, RotateCcw } from '@lucide/vue'
-import { pick, rpc, session } from '../bridge.js'
+import { ask, pick, rpc, session } from '../bridge.js'
 import AssetPath from './AssetPath.vue'
 import ApiModels from './ApiModels.vue'
 import NumberInput from './NumberInput.vue'
 
-const { draft, meta, t, openPath, report, committed } = inject('editor')
+const { draft, meta, t, openPath, report, committed, confirm } = inject('editor')
 const local = draft.llama_cpp_local
 const useLocal = computed(() => draft.translation_backend === 'llama_cpp_local')
 const plamo = computed(() => meta.plamoModels.includes(local.model))
@@ -39,8 +39,9 @@ const canUpdate = computed(() => {
   return local.max_translate_time_enabled && !session.firstRun && !state?.failed
     && state?.running != null && state.running === state.written
     && committed.value.translation_backend === 'llama_cpp_local'
-    && saved.max_translate_time_enabled && saved.model === local.model
+    && saved.model === local.model
     && saved.model_path === local.model_path && saved.llama_path === local.llama_path
+    && ['parallel', 'ctx_size', 'port', 'n_predict', 'cache_ram'].every(key => saved[key] === local[key])
 })
 async function updateTime() {
   if (!canUpdate.value || updatePending.value || measuring.value) return
@@ -53,10 +54,35 @@ async function updateTime() {
   } catch (error) { report(error) }
   finally { updatePending.value = false }
 }
-const parallel = computed(() => local.max_translate_time_enabled && local.parallel === 1 ? 2 : local.parallel)
-function setParallel(value) {
-  // A focus/blur of the effective value must not overwrite the user's original 1.
-  if (value !== parallel.value) local.parallel = value
+async function setTimeLimitEnabled(event) {
+  if (!event.target.checked) {
+    local.max_translate_time_enabled = false
+    return
+  }
+  if (local.max_translate_time_enabled) return
+  if (local.parallel === 1) {
+    if (!session.firstRun) {
+      event.target.checked = false
+      const accepted = await ask(t('max_translate_time_restart'),
+        [[false,t('local_cancel')],[true,t('settings_confirm')]])
+      if (!accepted) return
+    }
+    local.parallel = 2
+    local.ctx_size *= 2
+    local.max_translate_time_enabled = true
+    // Measure against the new server configuration after restart.
+    local.max_translate_time_by_model[local.model] = null
+    if (!session.firstRun) await confirm()
+    return
+  }
+  local.max_translate_time_enabled = true
+  if (canUpdate.value) {
+    await updateTime()
+  } else {
+    // No matching running server yet; measure after the settings are saved.
+    local.max_translate_time_by_model[local.model] = null
+    if (!session.firstRun) report(Error(t('max_translate_time_unavailable')))
+  }
 }
 
 const serverParams = [
@@ -133,7 +159,8 @@ async function browseGlossary() {
       <AssetPath group="translation" :label="t('local_model_path')" />
       <div class="wide timing">
         <label class="check" :title="t('max_translate_time_hint')">
-          <input id="max-translate-enabled" type="checkbox" v-model="local.max_translate_time_enabled">
+          <input id="max-translate-enabled" type="checkbox" :checked="local.max_translate_time_enabled"
+                 @change="setTimeLimitEnabled">
           {{ t('max_translate_time') }}
         </label>
         <NumberInput id="max-translate-time" :key="local.model" :aria-label="t('max_translate_time')"
@@ -148,9 +175,7 @@ async function browseGlossary() {
       </div>
       <label v-for="[key,min,max] in serverParams" :key="key">
         --{{ key.replaceAll('_', '-') }} {{ key === 'port' ? (plamo ? '· Chat Completions' : '· llama-server') : '' }}
-        <NumberInput v-if="key === 'parallel'" id="llama-parallel" :model-value="parallel" :min="min" :max="max"
-                     @update:model-value="setParallel" />
-        <NumberInput v-else v-model="local[key]" :min="min" :max="max" />
+        <NumberInput :id="'llama-' + key.replaceAll('_', '-')" v-model="local[key]" :min="min" :max="max" />
       </label>
       <details class="wide">
         <summary>{{ t('label_advanced_params') }}</summary>

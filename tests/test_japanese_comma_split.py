@@ -71,12 +71,12 @@ def test_periodic_virtual_sentence_end_selects_latest_internal_timestamp(segment
     check_cut(segments, expected)
 
 
-@pytest.mark.parametrize("word", [
-    "Why", "What", "Who", "Whom", "Whose", "Which", "When", "Where", "How", "Whether", "If",
-])
-def test_question_word_fallback_all_words_without_length_or_language_requirement(word):
-    for lang in ("auto", "en", "ja", "zh"):
-        check_cut([(f"A {word}", ("A", word))], ("A", 0, 0), lang)
+def test_question_word_fallback_all_words_without_length_or_language_requirement():
+    # Word selection is independent of the ASR language.
+    for word in ("Why", "What", "Who", "Whom", "Whose", "Which", "When", "Where", "How", "Whether", "If"):
+        check_cut([(f"A {word}", ("A", word))], ("A", 0, 0), "auto")
+    for lang in ("en", "ja", "zh"):
+        check_cut([("A Why", ("A", "Why"))], ("A", 0, 0), lang)
 
 
 @pytest.mark.parametrize("segments,expected", [
@@ -112,13 +112,22 @@ def test_question_word_fallback_boundaries(segments, expected):
     check_cut(segments, expected, "auto")
 
 
-@pytest.mark.parametrize("invalid", (0, -1, 200, 201))
-def test_question_word_fallback_rejects_invalid_timestamp(invalid):
-    model, lib = native_model([("A Who", ("A", "Who"))])
+QUESTION = ("A Who", ("A", "Who"))
+COMMA = (PREFIX + "、" + SUFFIX, (PREFIX + "、", SUFFIX))
+
+
+@pytest.mark.parametrize("segment,invalid_times", [
+    (QUESTION, (0, -1, 200, 201)),
+    (COMMA, (0, -1, 200, 201)),
+    ((PREFIX + "。" + SUFFIX, (PREFIX + "。", SUFFIX)), (200,)),
+])
+def test_cut_rejects_invalid_timestamp(segment, invalid_times):
+    model, lib = native_model([segment])
     with closing(model):
         lib.asr_word_t1.side_effect = None
-        lib.asr_word_t1.return_value = invalid
-        assert model.transcribe(AUDIO, find_sentence_cut=True) == ("A Who", None)
+        for invalid in invalid_times:
+            lib.asr_word_t1.return_value = invalid
+            assert model.transcribe(AUDIO, find_sentence_cut=True) == (segment[0], None)
 
 
 def test_question_word_fallback_after_unusable_sentence_timestamp():
@@ -128,16 +137,21 @@ def test_question_word_fallback_after_unusable_sentence_timestamp():
         assert model.transcribe(AUDIO, find_sentence_cut=True) == ("First. A Who", ("First. A", 55 * 160))
 
 
-def test_question_word_fallback_never_applies_to_final_transcription():
-    model, lib = native_model([("A Who", ("A", "Who"))])
+@pytest.mark.parametrize("segment", [QUESTION, COMMA])
+def test_final_transcription_never_applies_fallback(segment):
+    model, lib = native_model([segment])
     with closing(model):
-        assert model.transcribe(AUDIO) == "A Who"
+        assert model.transcribe(AUDIO) == segment[0]
         lib.asr_n_words.assert_not_called()
         lib.asr_word_t1.assert_not_called()
 
 
-def test_question_word_fallback_uses_existing_periodic_history_and_audio_cut():
-    model, _ = native_model([("A Who", ("A", "Who"))], "auto")
+@pytest.mark.parametrize("segment,next_reason", [
+    (QUESTION, "silence"), (COMMA, "silence"), (COMMA, "periodic"), (COMMA, "max speech"),
+])
+def test_periodic_worker_defers_prefix_and_replays_pcm_only_on_silence(segment, next_reason):
+    text, (prefix, _) = segment
+    model, _ = native_model([segment], "auto")
     with closing(model):
         engine = Mock()
         session = _CaptureSession(engine, 7)
@@ -146,19 +160,18 @@ def test_question_word_fallback_uses_existing_periodic_history_and_audio_cut():
         session._run_periodic_asr(model, _PeriodicRequest(speech, 100 * FRAME_SAMPLES, "periodic"), "auto")
         assert speech.next_start == SAMPLE_RATE // 2
         result = engine.on_result.call_args.args
-        assert result[1] == "A Who"
-        assert result[5:] == ("A", True)
-        session._run_periodic_asr(model, _PeriodicRequest(speech, 150 * FRAME_SAMPLES, "silence"), "auto")
-        assert speech.previous_start == 0
-        assert engine.on_result.call_args.args[5:] == ("A Who", False)
+        assert result[1] == text
+        assert result[5:] == (prefix, True)
+        engine.on_trigger.assert_called_once_with(7, "periodic")
+
+        session._run_periodic_asr(model, _PeriodicRequest(speech, 150 * FRAME_SAMPLES, next_reason), "auto")
+        assert speech.previous_start == (0 if next_reason == "silence" else SAMPLE_RATE // 2)
+        expected = (prefix, True) if next_reason == "periodic" else (text, False)
+        assert engine.on_result.call_args.args[5:] == expected
+        engine.on_trigger.assert_called_with(7, next_reason)
 
 
 class JapaneseCommaSplitTests(unittest.TestCase):
-    def model(self, segments, language="ja"):
-        model, lib = native_model(segments, language)
-        self.addCleanup(model.close)
-        return model, lib
-
     def test_exact_threshold_and_unicode_language_override(self):
         for lang in ("ja", "auto", "en", "zh"):
             with self.subTest(lang=lang):
@@ -230,50 +243,10 @@ class JapaneseCommaSplitTests(unittest.TestCase):
                     ("序文。" + PREFIX + "、", SUFFIX))],
                   ("序文。" + PREFIX + "、", 0, 0))
 
-    def test_unsafe_timestamp_is_not_used(self):
+    def test_unmatched_comma_has_no_cut(self):
         text = PREFIX + "、" + SUFFIX
         check_cut([(text, (text,))], None)  # Native word spans following speech.
         check_cut([(text, (PREFIX, SUFFIX))], None)  # No matching native comma.
-        for mark, invalid in (("、", 0), ("、", -1), ("、", 200), ("、", 201), ("。", 200)):
-            text = PREFIX + mark + SUFFIX
-            model, lib = self.model([(text, (PREFIX + mark, SUFFIX))])
-            lib.asr_word_t1.side_effect = None
-            lib.asr_word_t1.return_value = invalid
-            self.assertEqual(model.transcribe(AUDIO, find_sentence_cut=True), (text, None))
-
-    def test_final_transcription_never_applies_fallback(self):
-        text = PREFIX + "、" + SUFFIX
-        model, lib = self.model([(text, (PREFIX + "、", SUFFIX))])
-        self.assertEqual(model.transcribe(AUDIO), text)
-        lib.asr_word_t1.assert_not_called()
-        lib.asr_n_words.assert_not_called()
-
-    def test_periodic_worker_uses_existing_deferred_history_and_pcm_replay(self):
-        text = PREFIX + "、" + SUFFIX
-        for next_reason in ("periodic", "silence", "max speech"):
-            with self.subTest(reason=next_reason):
-                model, _ = self.model([(text, (PREFIX + "、", SUFFIX))], "auto")
-                engine = Mock()
-                session = _CaptureSession(engine, 7)
-                speech = _SpeechRound([np.ones(FRAME_SAMPLES, dtype=np.float32)
-                                       for _ in range(150)], origin=0)
-                session._run_periodic_asr(model, _PeriodicRequest(speech, 100 * FRAME_SAMPLES, "periodic"), "auto")
-                self.assertEqual(speech.next_start, SAMPLE_RATE // 2)
-                first = engine.on_result.call_args.args
-                self.assertEqual(first[1], text)  # Translate the full hypothesis.
-                self.assertEqual(first[5:], (PREFIX + "、", True))  # Existing deferred prefix.
-                engine.on_trigger.assert_called_once_with(7, "periodic")
-
-                # The unchanged worker replays the previous ASR window for silence,
-                # and advances to the cut for other triggers.
-                session._run_periodic_asr(model, _PeriodicRequest(speech, 150 * FRAME_SAMPLES, next_reason), "auto")
-                self.assertEqual(speech.previous_start, 0 if next_reason == "silence" else SAMPLE_RATE // 2)
-                second = engine.on_result.call_args.args
-                if next_reason != "periodic":
-                    self.assertEqual(second[5:], (text, False))
-                else:
-                    self.assertEqual(second[5:], (PREFIX + "、", True))
-                engine.on_trigger.assert_called_with(7, next_reason)
 
 
 if __name__ == "__main__":

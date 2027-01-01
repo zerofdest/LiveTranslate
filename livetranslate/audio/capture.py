@@ -130,43 +130,37 @@ class AudioCapture:
                    and d["name"] == self._mic_device_name]
         return _unique_device(matches, self._mic_device_name)
 
-    def _open_stream(self):
-        dev = self._find_loopback_device()
-        self._native_channels = dev["maxInputChannels"]
-        self._native_rate = int(dev["defaultSampleRate"])
-        self._current_device_name = _output_name(dev["name"])
-        log.info("Loopback: %s (%d Hz, %d ch)", dev["name"], self._native_rate, self._native_channels)
-        self._stream = self._pa.open(
+    def _open_stream(self, key):
+        microphone = key == "mic_device"
+        dev = self._find_mic_device() if microphone else self._find_loopback_device()
+        channels = dev["maxInputChannels"]
+        rate = int(dev["defaultSampleRate"])
+        log.info("%s: %s (%d Hz, %d ch)", "Mic" if microphone else "Loopback", dev["name"], rate, channels)
+        if microphone:
+            # A late callback can only write to its own session's queue.
+            packets = self._mic_packets
+
+            def on_samples(data, _frame_count, _time_info, _status):
+                packets.put(data)
+                return None, pyaudio.paContinue
+
+        stream = self._pa.open(
             format=pyaudio.paFloat32,
-            channels=self._native_channels,
-            rate=self._native_rate,
+            channels=channels,
+            rate=rate,
             input=True,
             input_device_index=dev["index"],
-            frames_per_buffer=round(self._native_rate * self.chunk_duration),
+            frames_per_buffer=round(rate * self.chunk_duration),
+            stream_callback=on_samples if microphone else None,
         )
-
-    def _open_mic_stream(self):
-        dev = self._find_mic_device()
-        self._current_mic_name = dev["name"]
-        self._mic_native_channels = dev["maxInputChannels"]
-        self._mic_native_rate = int(dev["defaultSampleRate"])
-        log.info("Mic: %s (%d Hz, %d ch)", dev["name"], self._mic_native_rate, self._mic_native_channels)
-        # A late callback can only write to its own session's queue.
-        packets = self._mic_packets
-
-        def on_samples(data, _frame_count, _time_info, _status):
-            packets.put(data)
-            return None, pyaudio.paContinue
-
-        self._mic_stream = self._pa.open(
-            format=pyaudio.paFloat32,
-            channels=self._mic_native_channels,
-            rate=self._mic_native_rate,
-            input=True,
-            input_device_index=dev["index"],
-            frames_per_buffer=round(self._mic_native_rate * self.chunk_duration),
-            stream_callback=on_samples,
-        )
+        if microphone:
+            self._mic_stream = stream
+            self._current_mic_name = dev["name"]
+            self._mic_native_channels, self._mic_native_rate = channels, rate
+        else:
+            self._stream = stream
+            self._current_device_name = _output_name(dev["name"])
+            self._native_channels, self._native_rate = channels, rate
 
     def _close_sources(self):
         for stream in (self._stream, self._mic_stream):
@@ -250,19 +244,19 @@ class AudioCapture:
             self._restart_event.clear()
             sources = []
             if self._device_name != "__disabled__":
-                sources.append(("audio_device", self._open_stream))
+                sources.append("audio_device")
             if self._mic_device_name:
-                sources.append(("mic_device", self._open_mic_stream))
+                sources.append("mic_device")
             if not sources or not self._running:
                 return
             # A missing default output must not hide a named mic failure.
             if self._device_name is None and self._mic_device_name not in (None, "__default__"):
                 sources.reverse()
-            key = sources[0][0]
+            key = sources[0]
             try:
                 self._pa = pyaudio.PyAudio()
-                for key, open_source in sources:
-                    open_source()
+                for key in sources:
+                    self._open_stream(key)
                 return
             except Exception as exc:
                 error = exc

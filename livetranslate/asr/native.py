@@ -99,7 +99,8 @@ class OpenParams(C.Structure):
 
 
 def missing_runtime_files(directory):
-    return [name for name in REQUIRED_DLLS if not (Path(directory) / name).is_file()]
+    directory = Path(directory)
+    return [name for name in REQUIRED_DLLS if not (directory / name).is_file()]
 
 
 def _missing_dll_dependency(exc):
@@ -225,11 +226,10 @@ _library_lock = threading.Lock()
 def get_library(directory):
     """One native module per process. Changing its folder needs an app restart."""
     global _library
-    directory = Path(directory).resolve()
     with _library_lock:
         if _library is None:
             _library = CrispASRLibrary(directory)
-        elif _library.directory != directory:
+        elif _library.directory != Path(directory).resolve():
             raise RuntimeError("CrispASR DLL directory changed; restart LiveTranslate to load the new runtime")
         return _library
 

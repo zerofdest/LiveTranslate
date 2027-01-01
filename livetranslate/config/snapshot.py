@@ -86,9 +86,9 @@ class GatewaySettingsSlot:
 
     def update(self, settings):
         with self._lock:
-            if settings.revision < self._value.revision:
-                raise ValueError("Stale gateway settings revision")
-            if settings.revision == self._value.revision and settings != self._value:
-                raise ValueError("Conflicting gateway settings revision")
-            if settings != self._value or settings.revision != self._value.revision:
+            if settings.revision > self._value.revision:
                 self._value = settings
+            elif settings.revision < self._value.revision:
+                raise ValueError("Stale gateway settings revision")
+            elif settings != self._value:
+                raise ValueError("Conflicting gateway settings revision")

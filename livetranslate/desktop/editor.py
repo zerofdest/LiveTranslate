@@ -37,7 +37,7 @@ def _probe(group, directory, *, details=True):
             vulkan = (directory / "ggml-vulkan.dll").is_file()
             suffix = ("vulkan.tar.gz" if vulkan else "x86_64.tar.gz") if group == "crispasr" else (
                 "vulkan-x64.zip" if vulkan else "cpu-x64.zip")
-            result["package"] = next((name for name in ASSETS[group] if name.endswith(suffix)), None)
+            result["package"] = next(name for name in ASSETS[group] if name.endswith(suffix))
         return result
     missing = [stem for stem in ("cublas", "cublasLt", "cudart") if stem not in paths]
     cuda = {"ready": not missing, "major": major,
@@ -226,6 +226,12 @@ def runtime_catalog(group):
     return {asset.filename: asset for key in ASSETS[group] for asset in _assets(group, key)}
 
 
+def _check_runtime_batch(group, assets):
+    if len(assets) > 1 and (group != "crispasr_cuda" or
+                            not all(a.filename.endswith("64_13.dll") for a in assets)):
+        raise ValueError("Select one archive or CUDA 13 DLLs")
+
+
 def runtime_plan(group, directory, filenames):
     """IPC may specify catalog names only, never URLs, digests or arbitrary executables."""
     catalog = runtime_catalog(group)
@@ -234,9 +240,7 @@ def runtime_plan(group, directory, filenames):
             len(set(filenames)) != len(filenames)):
         raise ValueError("Invalid runtime package selection")
     assets = tuple(catalog[name] for name in filenames)
-    if len(assets) > 1 and (group != "crispasr_cuda" or
-                            not all(a.filename.endswith("64_13.dll") for a in assets)):
-        raise ValueError("Select one archive or CUDA 13 DLLs")
+    _check_runtime_batch(group, assets)
     if not isinstance(directory, str):
         raise ValueError("Invalid runtime directory")
     return assets, resolve_user_path(directory or FOLDERS[group]).resolve()
@@ -285,16 +289,18 @@ class Downloads:
         from livetranslate.desktop.quick_setup import install
         return install(plan, changes, parallel, self._cancel, self.emit, _probe)
 
+    def _transfer(self, assets, folder, operation):
+        for i, asset in enumerate(assets, 1):
+            progress = self._progress(f"{i}/{len(assets)} · {asset.filename}")
+            progress(-1)
+            operation(asset, folder, self._cancel, progress)
+
     @_exclusive_download
     def asset(self, group, key, directory=""):
         if group in RUNTIME_GROUPS:
             raise ValueError("Use the runtime installer for engine packages")
         folder = resolve_user_path(directory or FOLDERS[group])
-        assets = _assets(group, key)
-        for i, asset in enumerate(assets, 1):
-            progress = self._progress(f"{i}/{len(assets)} · {asset.filename}")
-            progress(-1)
-            download_model(asset, folder, self._cancel, progress)
+        self._transfer(_assets(group, key), folder, download_model)
         return not self._cancel.is_set()
 
     @_exclusive_download
@@ -307,19 +313,15 @@ class Downloads:
             assets = stage_local_files(files, tuple(catalog.values()), folder, self._cancel,
                 lambda title, percent: self.emit("progress", {"title": title, "percent": percent,
                                                              "installing": False, "verifying": True}))
+            _check_runtime_batch(group, assets)
         else:
             assets = _assets(group, key)
-            for i, asset in enumerate(assets, 1):
-                progress = self._progress(f"{i}/{len(assets)} · {asset.filename}")
-                progress(-1)
-                prepare_download(asset, folder, self._cancel, progress)
-        names = [a.filename for a in assets]
-        runtime_plan(group, str(folder), names)
+            self._transfer(assets, folder, prepare_download)
         if self._cancel.is_set():
             return False
         if handoff is not None:
             # No file is replaced in the process which loaded the native engine.
-            return handoff({"group": group, "directory": str(folder), "filenames": names})
+            return handoff({"group": group, "directory": str(folder), "filenames": [a.filename for a in assets]})
         self._publish_runtime(assets, folder)
         return True
 

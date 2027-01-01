@@ -119,7 +119,7 @@ class QuickSetupPlan:
         }
 
 
-def build_plan(hardware, mode="multilingual"):
+def build_plan(hardware, mode):
     if mode not in ("japanese", "multilingual"):
         raise ValueError("Choose Japanese or multilingual speech recognition")
     if hardware.cuda is None:

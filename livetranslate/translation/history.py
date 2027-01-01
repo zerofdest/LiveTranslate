@@ -37,9 +37,7 @@ class SourceHistoryStore:
             return tuple(self._records)
 
     def get_context(self, turns):
-        """Use the latest committed sources without comparing the request text."""
-        if type(turns) is not int or not 0 <= turns <= MAX_CONTEXT_TURNS:
-            raise ValueError(f"Context count must be between 0 and {MAX_CONTEXT_TURNS}")
+        """Use the context count validated by GatewaySettings."""
         if not turns:
             return ""
         return "\n".join(self.snapshot()[-turns:])

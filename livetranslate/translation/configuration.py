@@ -4,12 +4,10 @@ import logging
 import math
 from urllib.parse import urlsplit
 
-from livetranslate.config.defaults import API_MODEL_DEFAULTS, API_TIMEOUT, OPENAI_PROFILE, THINKING_STYLES
-from livetranslate.config.languages import target_language_selection
+from livetranslate.config.defaults import API_MODEL_DEFAULTS, OPENAI_PROFILE, THINKING_STYLES
 from livetranslate.i18n import t
 from livetranslate.assets import MODEL_ASSETS
 from livetranslate.translation.history import MAX_CONTEXT_TURNS
-from livetranslate.translation.prompts import translation_prompts
 from livetranslate.translation.protocol import RESERVED_CHAT_FIELDS
 
 log = logging.getLogger("LiveTranslate.Settings")
@@ -117,30 +115,26 @@ def close_translator(client):
 
 
 def prepare_translator(config, settings, model, factory=None):
-    """Construct exactly the object to install. No HTTP requests are made."""
+    """Construct from normalized settings and a validated API or a local model."""
     profile = model.get("prompt_profile", OPENAI_PROFILE)
-    if profile == OPENAI_PROFILE or settings.get("translation_backend") == OPENAI_PROFILE:
-        validate_api(model)
     defaults = config["translation"]
-    target = target_language_selection(settings.get("target_language", defaults["target_language"]), model)
-    client = None
+    target = settings["target_language"]
     try:
         if factory is None:
             from livetranslate.translation.translator import Translator
             factory = Translator
+        if profile != OPENAI_PROFILE:
+            return factory(**model, api_key="", target_language=target, timeout=settings["timeout"])
         options = {key: model.get(key, API_MODEL_DEFAULTS[key]) for key in (
-            "proxy", "thinking_style", "json_response", "input_price", "output_price")}
-        client = factory(
+            "proxy", "thinking_style", "json_response", "input_price", "output_price", "context_turns")}
+        return factory(
             api_base=model["api_base"], api_key=model["api_key"], model=model["model"],
             target_language=target, max_tokens=defaults["max_tokens"], temperature=defaults["temperature"],
-            system_prompt=translation_prompts(settings)[profile], prompt_profile=profile,
-            timeout=settings.get("timeout", API_TIMEOUT), overrides=model.get("overrides"),
+            system_prompt=settings["translation_prompts"][profile], prompt_profile=profile,
+            timeout=settings["timeout"], overrides=model.get("overrides"),
             extra_body=model.get("extra_body"),
             **options,
         )
-        client.set_context_turns(model.get("context_turns", API_MODEL_DEFAULTS["context_turns"]))
-        return client
     except Exception as exc:
-        close_translator(client)
         # HTTPX exception messages can include the full proxy or API key.
         raise ValueError(f"{t('client_prepare_failed')} ({type(exc).__name__})") from None

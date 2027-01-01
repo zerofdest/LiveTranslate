@@ -9,18 +9,22 @@ from livetranslate.cuda import runtime_env
 from livetranslate.config.defaults import LOCAL_HOST
 
 
+def _print_diagnostic(line):
+    try:
+        message = json.loads(line)
+        if isinstance(message, str):
+            print(message, flush=True)
+    except ValueError:
+        pass
+
+
 def _run_asr_log_tab(port, token):
     with socket.create_connection((LOCAL_HOST, port), timeout=5) as connection:
         connection.sendall((token + "\n").encode("ascii"))
         connection.settimeout(None)
         with connection.makefile("rb") as stream:
             for line in stream:
-                try:
-                    message = json.loads(line)
-                    if isinstance(message, str):
-                        print(message, flush=True)
-                except (ValueError, UnicodeError):
-                    continue
+                _print_diagnostic(line)
     return 0
 
 
@@ -146,10 +150,8 @@ def _run_server_tab(port, token):
                     line, _, rest = diagnostics_buffer.partition(b"\n")
                     diagnostics_buffer = bytearray(rest)
                     try:
-                        message = json.loads(line)
-                        if isinstance(message, str):
-                            print(message, flush=True)
-                    except (ValueError, UnicodeError, OSError):
+                        _print_diagnostic(line)
+                    except OSError:
                         continue
             result = process.poll()
             if result is not None:

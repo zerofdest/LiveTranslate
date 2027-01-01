@@ -250,7 +250,12 @@ class LiveTranslateApp:
             close_translator(previous)
         mark("Translation client ready")
 
-    def _check_memory_threshold(self, rss_mb: float):
+    def log_memory(self, rss_mb: float):
+        delta_mb = rss_mb - self._mem_baseline_mb
+        log.info(
+            f"MEM[tick] RSS={rss_mb:.1f}MB ({delta_mb:+.1f} since start) "
+            f"asr_count={self._asr_count} tl_count={self._translate_count}"
+        )
         if self._mem_warned or rss_mb < self._mem_threshold_mb:
             return
         self._mem_warned = True
@@ -264,14 +269,6 @@ class LiveTranslateApp:
                 self._warning(t("mem_warning_msg").format(rss=int(rss_mb)))
             except Exception as e:
                 log.warning(f"Memory warning callback failed: {e}")
-
-    def log_memory(self, rss_mb):
-        delta_mb = rss_mb - self._mem_baseline_mb
-        log.info(
-            f"MEM[tick] RSS={rss_mb:.1f}MB ({delta_mb:+.1f} since start) "
-            f"asr_count={self._asr_count} tl_count={self._translate_count}"
-        )
-        self._check_memory_threshold(rss_mb)
 
     def _translate_request(self, translator, text, source_lang, *, remember=True, **timing):
         # The FIFO worker is the sole writer. Always charge the client that
@@ -321,14 +318,6 @@ class LiveTranslateApp:
                                        self._total_completion_tokens, float(self._total_cost))
 
     @staticmethod
-    def _passthrough(text, source, extra_langs):
-        values = {source: text}
-        for lang in extra_langs:
-            if same_translation_language(source, lang):
-                values[lang] = text
-        return values
-
-    @staticmethod
     def _translation_error(exc):
         if isinstance(exc, (APITranslationError, TimeoutError, ConnectionError)):
             log.warning("Translate error: %s", exc)
@@ -364,13 +353,18 @@ class LiveTranslateApp:
             return
 
         extra_langs = targets or frozenset()
-        values = self._passthrough(text, source_lang, extra_langs)
+        values = {source_lang: text}
+        for lang in extra_langs:
+            if same_translation_language(source_lang, lang):
+                values[lang] = text
         plamo = translator.uses_plamo_gateway
         source = normalize_source(text) if translator.uses_local_gateway else text
         diagnostics = []
 
         try:
-            self._wait_translation_ready()
+            # Launcher readiness is latched for the lifetime of this pipeline.
+            if self.translation_readiness is not None and not self.translation_readiness.wait():
+                raise RuntimeError("Local translation model did not become ready")
             translated, elapsed = self._timed_request(translator, source, source_lang, remember=remember)
             self._translate_count += 1
             log.info("Translate (%.0fms): %s", elapsed, translated)
@@ -393,7 +387,6 @@ class LiveTranslateApp:
         # Resolve every requested line before starting either caption timer.
         for lang in sorted(extra_langs - values.keys()):
             try:
-                self._wait_translation_ready()
                 extra = translator.with_target_language(lang)
                 translated, _ = self._timed_request(extra, source, source_lang)
                 warnings = extra.last_plamo_warnings if plamo else ()
@@ -445,11 +438,6 @@ class LiveTranslateApp:
                 retired = translator is not self._translator
             if retired:
                 translator.close()
-
-    def _wait_translation_ready(self):
-        readiness = self.translation_readiness
-        if readiness is not None and not readiness.wait():
-            raise RuntimeError("Local translation model did not become ready")
 
     def _translation_loop(self):
         # Triggers share the FIFO so the prefix decision follows all translations
@@ -571,11 +559,10 @@ class LiveTranslateApp:
         history_text: str | None = None, defer_generation: int | None = None,
     ) -> None:
         """Send an already transcribed result to the subtitle and translation pipeline."""
-        original_text = text.strip()
         # Ignore punctuation/whitespace only for matching; accepted text stays unchanged.
-        if not any(c.isalnum() for c in original_text):
+        if not any(c.isalnum() for c in text):
             return
-        content = language_content(original_text)
+        content = language_content(text)
         # One non-punctuation character or repetitions of that same character.
         if content in ASR_IGNORED_TEXTS or len(set(content)) == 1:
             return
@@ -591,15 +578,15 @@ class LiveTranslateApp:
         if history_text is None:
             if vad_ms is not None:
                 log.info("VAD segment: %.0f ms", vad_ms)
-            log.info("CrispASR [%s] (%.0fms): %s", source_lang, asr_ms, original_text,
+            log.info("CrispASR [%s] (%.0fms): %s", source_lang, asr_ms, text,
                      extra={"asr_result": True})
 
         if self._display:
-            self._display.add_message(msg_id, timestamp, original_text, source_lang, asr_ms)
+            self._display.add_message(msg_id, timestamp, text, source_lang, asr_ms)
 
         # Only the overlay streams recognition. The FIFO emits one complete
         # subtitle shared by the standalone window and the OBS browser source.
-        self._translation_queue.put_nowait((msg_id, original_text, source_lang, history_text, defer_generation))
+        self._translation_queue.put_nowait((msg_id, text, source_lang, history_text, defer_generation))
 
     def _capture_loop(self):
         while self._running:

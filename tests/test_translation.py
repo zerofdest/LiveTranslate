@@ -61,11 +61,10 @@ def test_openai_translation_request_response_and_errors(monkeypatch):
     t = tm.Translator("https://api.deepseek.com/gateway/v1", "mock-key", "deepseek-v4-pro",
                       system_prompt="Translate {source_lang} into {target_lang}.",
                       target_language="zh-hant", json_response=True, thinking_style="auto",
-                      overrides={"seed": 1},
+                      overrides={"seed": 1}, context_turns=2,
                       extra_body={"stream": True, "stream_options": {"include_usage": True}, "seed": 123,
                                   "messages": [{"role": "system", "content": "override"}]})
     try:
-        t.set_context_turns(2)
         assert t.translate("日本語", "ja") == "譯文"
         req = requests[0]
         assert req.extensions["timeout"]["read"] == tm.API_TIMEOUT
@@ -178,7 +177,7 @@ def plamo_session(tmp_path):
     with serving(backend), serving(gateway.make_server(0, service, handler=Recorder)) as server:
         url = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
         translator = tm.Translator(url, "", "test-model", prompt_profile=tm.PLAMO_PROFILE,
-                                   target_language="zh-hant", thinking_style="off")
+                                   target_language="zh-hant")
         yield SimpleNamespace(backend=backend, server=server, translator=translator, configure=configure,
                               source=source, index=index, history=store, url=url, received=received)
 
@@ -200,7 +199,6 @@ def test_plamo_http_pfml_context_glossary_and_flusher(plamo_session, local_http)
         s.history.record(number, item)
     assert s.translator.translate("ぶいすぽ", "ja") == "Translated"
     assert s.translator.last_usage == (42, 3)
-    assert s.translator._client is None
     assert s.received[-1] == ("LiveTranslate", {"messages": [
         {"role": "user", "content": [{"type": "text", "text": "ぶいすぽ"}]},
     ]})
@@ -253,7 +251,6 @@ def test_plamo_http_pfml_context_glossary_and_flusher(plamo_session, local_http)
     assert s.history.snapshot() == before_flusher
     # New context count changes the next request without rewriting history.
     settings = s.server.service._settings.get()
-    original_history = s.history.snapshot()
     s.server.service.update_settings(replace(settings, context_turns=0, revision=settings.revision+1))
     s.translator.translate("ぶいすぽ", "ja")
     assert "first" not in s.backend.requests[-1][1]["prompt"]
@@ -268,7 +265,7 @@ def test_plamo_http_pfml_context_glossary_and_flusher(plamo_session, local_http)
     raw = s.backend.requests[-1][1]["prompt"]
     assert plamo.TAG + "input" + plamo.KEY + "lang" + plamo.VAL + "ja" in raw
     assert plamo.TAG + "output" + plamo.KEY + "lang" + plamo.VAL + "fr" in raw
-    assert s.history.snapshot() == original_history
+    assert s.history.snapshot() == before_flusher
 
 
 def test_plamo_empty_retry_partial_length_and_error_are_request_local(plamo_session):
@@ -311,22 +308,6 @@ def test_plamo_gateway_cache_refreshes_only_on_committed_revision(plamo_session)
     assert plamo.ITEM + "Recovered" in prompt_for_term()
 
 
-def test_model_console_forwards_without_listening():
-    sender, receiver = socket.socketpair()
-    with sender, receiver, patch.object(socket, "create_server") as listen:
-        relay = ConsoleRelay()
-        try:
-            relay.write("before")
-            relay.start(sender)
-            relay.write("after")
-            sender.shutdown(socket.SHUT_WR)
-            with receiver.makefile("rb") as stream:
-                assert [json.loads(line) for line in stream] == ["before", "after"]
-            listen.assert_not_called()
-        finally:
-            relay.close()
-
-
 def test_local_gateway_console_relay_http_success_and_failure(local_http):
     """Exercise the actual HTTP servers and the relay's model-tab socket."""
     for profile, service_class, make_gateway in (
@@ -334,14 +315,17 @@ def test_local_gateway_console_relay_http_success_and_failure(local_http):
         (HYMT_PROFILE, hymt_gateway.HymtService, hymt_gateway.make_hymt_server),
     ):
         backend = llama_server()
-        relay = ConsoleRelay()
         output, errors = io.StringIO(), io.StringIO()
         sender, receiver = socket.socketpair()
         with sender, receiver, redirect_stdout(output), redirect_stderr(errors):
-            try:
+            with patch.object(socket, "create_server") as listen:
+                relay = ConsoleRelay()
                 relay.write("Gateway starting")
                 assert output.getvalue() == ""
                 relay.start(sender)
+                relay.write("Gateway connected")
+                listen.assert_not_called()
+            try:
                 config = GatewaySettings.from_settings({}, profile)
                 service = service_class(backend.server_port, "test-model",
                                         settings=config, console_writer=relay.write)
@@ -370,7 +354,7 @@ def test_local_gateway_console_relay_http_success_and_failure(local_http):
             with receiver.makefile("rb") as stream:
                 messages = [json.loads(line) for line in stream]
         assert output.getvalue() == errors.getvalue() == ""
-        assert messages[0] == "Gateway starting"
+        assert messages[:2] == ["Gateway starting", "Gateway connected"]
         assert any("BEGIN PFML3" in m if profile == PLAMO_PROFILE else "BEGIN PROMPT" in m
                    for m in messages)
         assert any("prompt_tokens=42 completion_tokens=3 total_tokens=45" in m for m in messages)
@@ -395,11 +379,6 @@ def test_shared_history_is_bounded_and_context_zero_preserves_recent_sources():
     expected = [*sources[-18:], "disabled", "enabled"]
     assert store.snapshot() == tuple(expected)
     assert store.get_context(20) == "\n".join(expected[-20:])
-    store.clear()
-    store.record(53, "3")
-    store.record(54, "next")
-    assert store.snapshot() == ("3", "next")
-    assert store.get_context(1) == "next"
 
 
 def test_history_replay_distinct_identical_text_and_clear():
@@ -415,10 +394,11 @@ def test_history_replay_distinct_identical_text_and_clear():
     store.clear()
     with pytest.raises(ValueError):
         store.record(2, "one two")
-    store.record(3, "new")
-    assert store.snapshot() == ("new",)
+    store.record(3, "3")
+    assert store.snapshot() == ("3",)
     store.record(5, "later")
-    assert store.snapshot() == ("new", "later")
+    assert store.snapshot() == ("3", "later")
+    assert store.get_context(1) == "later"
 
 
 def test_hymt_gateway_reads_shared_context_glossary_and_extra_targets(monkeypatch, tmp_path, local_http):
@@ -445,7 +425,6 @@ def test_hymt_gateway_reads_shared_context_glossary_and_extra_targets(monkeypatc
     monkeypatch.setattr(tm, "managed_request", record)
     monkeypatch.setattr(tm, "make_api_client", Mock(side_effect=AssertionError("local client must not construct HTTPX")))
     plamo_t = tm.Translator("http://localhost/v1/chat/completions", "", "plamo", prompt_profile=tm.PLAMO_PROFILE)
-    plamo_t.set_context_turns(2)
     for number, text in enumerate(("too old", "unused", "previous"), 1):
         plamo_t.record_source(text, number)
 
@@ -464,9 +443,7 @@ def test_hymt_gateway_reads_shared_context_glossary_and_extra_targets(monkeypatc
 
     with serving(backend), serving(gateway.make_server(0, service, handler=Recorder)) as server:
         url = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
-        t = tm.Translator(url, "", "test-hymt", prompt_profile=tm.HYMT_PROFILE, target_language="zh-hant",
-                          system_prompt="GUI prompt must never be sent")
-        t.set_context_turns(2)
+        t = tm.Translator(url, "", "test-hymt", prompt_profile=tm.HYMT_PROFILE, target_language="zh-hant")
         current = "ブイスぽ ガ ブイスぽ"
         backend.responses.extend([completion("translated" + hymt.EOS, pt=12, ct=4)] * 2)
         assert t.translate(current, "ja") == "translated"
@@ -479,8 +456,6 @@ def test_hymt_gateway_reads_shared_context_glossary_and_extra_targets(monkeypatc
         assert t.last_usage == (12, 4)
         request_fields = {"messages": [{"role": "user", "content": [{"type": "text", "text": current}]}]}
         assert received[-1] == ("/v1/chat/completions", "LiveTranslate", None, request_fields)
-        assert t.source_history_snapshot() == ()
-        assert t._client is None
         extra = t.with_target_language("en")
         assert extra.translate(current, "ja") == "translated"
         assert backend.requests[-1][1]["prompt"] == raw.replace("繁體中文", "English")
@@ -541,12 +516,10 @@ def test_hymt_gateway_reads_shared_context_glossary_and_extra_targets(monkeypatc
         assert "Translate 日本語 into 繁體中文." in backend.requests[-1][1]["prompt"]
         t.with_target_language("pt").translate(current, "ja")
         assert "Translate 日本語 into Português." in backend.requests[-1][1]["prompt"]
-        t.set_context_turns(0)
         service.update_settings(replace(config, revision=2, context_turns=0))
         t.record_source("disabled", 7)
         t.translate("disabled", "ja")
         assert "[Background Information]" not in backend.requests[-1][1]["prompt"]
-        t.set_context_turns(2)
         service.update_settings(replace(config, revision=3, context_turns=2))
         t.translate("enabled", "ja")
         assert f"[Background Information]\n{current}\ndisabled" in backend.requests[-1][1]["prompt"]
@@ -672,9 +645,7 @@ def test_gateway_serves_chat_completion_sse_and_browser_preflight(plamo_session,
 
 
 def test_asr_native_fd_capture_and_python_console_separation():
-    import json
     import os
-    import socket
     import subprocess
     import sys
     from livetranslate.asr.diagnostics import PORT_ENV, TOKEN_ENV

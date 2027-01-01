@@ -29,9 +29,6 @@ def detect_source_language(content: str) -> str | None:
     ambiguous; never pick a winner if several languages match.
     The original text is not normalized or changed.
     """
-    if not content:
-        return None
-
     matches = [lang for lang, pattern in _FULL_MATCHES if pattern.fullmatch(content)]
     if _JAPANESE.fullmatch(content) and any(
             _KANA_CHAR.fullmatch(c) and unicodedata.category(c).startswith("L")

@@ -34,7 +34,7 @@ def devices():
     try:
         from livetranslate.audio.capture import list_devices
         return list_devices()
-    except Exception as exc:
+    except (ImportError, OSError, RuntimeError, LookupError, ValueError) as exc:
         log.warning("Audio device discovery unavailable: %s", exc)
         return {"outputs": [], "inputs": []}
 
@@ -129,7 +129,7 @@ class _Display:
 
 class Runtime:
     def __init__(self, config, saved, preloaded, translation_readiness,
-                 publish_startup_trace, emit):
+                 publish_startup_trace, emit, *, glossary_error=None):
         mark("GUI initialization started")
         self._config = config
         self._preloaded = preloaded
@@ -152,14 +152,14 @@ class Runtime:
         self._calibration_failed = False
         self._ack_revision = 0
         self._running_revision = None
-        self.glossary_error = None
+        self.glossary_error = glossary_error
         self._source_generation = 0
         self._display = _Display(emit)
         self.service = SettingsService(config, saved)
         language = self.service.get("ui_lang")
         if language != get_lang():
             set_lang(language)
-        self._display.configure(self.service.snapshot())
+        self._display.configure(self.service.select("subtitle_mode"))
         self.service.synchronize = self._synchronize
         self.service.committed.connect(self._on_commit)
         gui_step("Effective settings initialized")
@@ -221,12 +221,12 @@ class Runtime:
         self._schedule_calibration()
 
     def _needs_calibration(self, force=False):
-        with self._lock:
-            settings = self.service.select("translation_backend", LOCAL_BACKEND)
-            return (not self._startup_failed and not self._closing()
-                    and self._pending is None and settings["translation_backend"] == LOCAL_BACKEND
-                    and settings[LOCAL_BACKEND]["max_translate_time_enabled"]
-                    and (force or translation_limit_ms(settings) is None))
+        # Check the saved budget once when scheduling, before waiting for startup.
+        settings = self.service.select("translation_backend", LOCAL_BACKEND)
+        return (not self._startup_failed and not self._closing()
+                and self._pending is None and settings["translation_backend"] == LOCAL_BACKEND
+                and (force or (settings[LOCAL_BACKEND]["max_translate_time_enabled"]
+                               and translation_limit_ms(settings) is None)))
 
     def _schedule_calibration(self, *, force=False):
         with self._lock:
@@ -236,14 +236,15 @@ class Runtime:
             token = self._calibration = object()
             self._calibration_failed = False
             self._publish_status()
-            threading.Thread(target=self._calibrate_translation, args=(token, force), daemon=True,
+            threading.Thread(target=self._calibrate_translation, args=(token,), daemon=True,
                              name="LiveTranslate-Calibration").start()
             return True
 
-    def _calibrate_translation(self, token=None, force=False):
+    def _calibrate_translation(self, token):
         def current():
+            # _on_commit invalidates the token if the model, switch or limit changes.
             with self._lock:
-                return self._calibration is token and self._needs_calibration(force)
+                return self._calibration is token and not self._closing() and self._pending is None
 
         failed = False
         try:
@@ -286,6 +287,11 @@ class Runtime:
             try:
                 if not current():
                     return
+                result = client.translate(SOURCE, "en", remember=False, calibration=True)
+                if not result or client.last_plamo_warnings:
+                    raise ValueError("No complete calibration translation")
+                if not current():
+                    return
                 result, elapsed = timed_translation(
                     client.translate, SOURCE, "en", remember=False, calibration=True)
                 if not result or client.last_plamo_warnings:
@@ -305,7 +311,7 @@ class Runtime:
             log.warning("Translation calibration skipped: %s", error)
         finally:
             with self._lock:
-                if token is not None and self._calibration is token:
+                if self._calibration is token:
                     self._calibration = None
                     self._calibration_failed = failed
                     self._publish_status()
@@ -314,16 +320,21 @@ class Runtime:
     def _calibration_target(settings):
         local = settings[LOCAL_BACKEND]
         return (settings["translation_backend"], local["model"], local["max_translate_time_enabled"],
-                translation_limit_ms(settings))
+                local["max_translate_time_by_model"].get(local["model"]))
 
     def _on_commit(self, previous, current, origin):
-        if any(previous.get(key) != current.get(key) for key in (
+        if any(previous[key] != current[key] for key in (
                 CRISPASR_SETTINGS, "asr_language", ASR_LANGUAGE_MODELS_KEY)):
             self._source_generation += 1
         self._display.configure(current)
         self._emit("settings", current)
-        if origin != "calibration" and self._calibration_target(previous) != self._calibration_target(current):
-            # Invalidate an in-flight sample even on a rapid disable / re-enable.
+        before = self._calibration_target(previous)
+        after = self._calibration_target(current)
+        if origin != "calibration" and before != after:
+            # Confirming the enabled draft must not repeat its in-flight measurement.
+            if (self._calibration is not None and not before[2] and after[2]
+                    and before[:2] == after[:2] and before[3] == after[3]):
+                return
             # Only hot edits need a new job here. A restart calibrates at startup.
             self._calibration = None
             self._calibration_failed = False
@@ -341,8 +352,6 @@ class Runtime:
 
     def _flush(self):
         payload = self._pending
-        if payload is None:
-            return True
         try:
             reply = managed_request("commit", **payload)
             if type(reply.get("revision")) is not int or reply["revision"] != payload["revision"]:
@@ -423,7 +432,7 @@ class Runtime:
         if self._stopped.is_set() or self._update_pending:
             raise RuntimeError("Desktop runtime is closing")
         if self._manual_restart:
-            return {"restart": self._restart}
+            return self._reply()
         self._manual_restart = True
         # Already persisted changes may still be awaiting the supervisor.
         # Keep the same immutable revision and let the maintenance loop retry.
@@ -432,7 +441,7 @@ class Runtime:
             self._emit("restart", {})
         else:
             self._warn(t("settings_sync_pending"))
-        return {"restart": self._restart}
+        return self._reply()
 
     def handle(self, method, params):
         if method == "source":
@@ -460,24 +469,27 @@ class Runtime:
                 baseline = params["baseline"]
                 if not isinstance(baseline, dict):
                     raise ValueError("Missing settings baseline")
-                before = self.service.select("audio_device", "mic_device")
                 update = method == "confirmRuntimeUpdate"
-                if update and self._prepared_update is None:
-                    raise ValueError("No verified runtime update")
-                self._update_to_commit = self._prepared_update if update else None
+                if update:
+                    if self._prepared_update is None:
+                        raise ValueError("No verified runtime update")
+                    self._update_to_commit = self._prepared_update
+                else:
+                    before = self.service.select("audio_device", "mic_device")
                 try:
                     result = self._commit(params["settings"], baseline=baseline, origin="panel",
                                           force_glossary=True, reset_positions=params.get("resetPositions"),
                                           force_restart=update, force_write=update)
                 finally:
                     self._update_to_commit = None
-                if update and not result.get("glossaryError"):
+                if "glossaryError" in result:
+                    return result
+                if update:
                     self._prepared_update = None
                     self._update_pending = True
-                    return result
                 # Confirming the same selection after reconnecting is an explicit retry.
-                if (self._pipeline is not None and not result["restart"] and self._pending is None
-                        and not result.get("glossaryError") and not self._startup_failed
+                elif (self._pipeline is not None and not result["restart"] and self._pending is None
+                        and not self._startup_failed
                         and before == self.service.select("audio_device", "mic_device")):
                     self._pipeline.retry_failed_devices()
                 return result

@@ -220,7 +220,7 @@ def get_glossary_index(path, revision):
     A failed load is not cached: a concurrent settings publication/rollback
     may briefly make the old revision unavailable on disk.
     """
-    if not path or not isinstance(revision, str) or not revision:
+    if not path or not revision:
         return None
     key = (Path(path), revision)
     with _cache_lock:

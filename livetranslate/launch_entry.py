@@ -2,7 +2,6 @@
 import time
 
 RESTART_EXIT_CODE = 75
-LAUNCHED_ENV = "LIVETRANSLATE_LAUNCHED"
 
 
 def launch_command(*args):

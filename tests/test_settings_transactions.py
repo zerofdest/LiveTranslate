@@ -57,6 +57,19 @@ def test_invalid_profile_rejected_even_if_inactive(profile, invalid):
     assert svc.snapshot() == old and svc.revision == 0 and path.read_bytes() == disk
 
 
+def test_selecting_an_unchecked_saved_profile_validates_before_construction(profile):
+    saved, path = profile
+    saved["models"].append({**API, "proxy": "file://bad"})
+    path.write_text(json.dumps(saved))
+    svc = _settings(profile)
+    build = Mock()
+    svc.bind_translator(build, Mock())
+    svc.publish_initial()
+    disk = path.read_bytes()
+    assert not svc.commit_changes({"active_model": 1})
+    assert build.call_count == 1 and svc.revision == 0 and path.read_bytes() == disk
+
+
 def test_missing_optional_transport_and_constructor_errors_are_pre_save(profile, monkeypatch, caplog):
     svc, path = _settings(profile), profile[1]
     before = path.read_bytes()
@@ -103,7 +116,7 @@ def test_single_candidate_on_success_and_save_failure_preserves_both_snapshots(p
     edit = {"models": [{**API, "proxy": "http://127.0.0.1:7890"}], "timeout": 12}
     try:
         with monkeypatch.context() as m:
-            m.setattr(store, "_save_settings", Mock(return_value=False))
+            m.setattr(store, "atomic_text", Mock(side_effect=OSError("Disk full")))
             assert not svc.commit_changes(edit)
         assert app._translator is actual[0] and not actual[0]._client.is_closed
         assert actual[1]._client.is_closed and svc.persisted_snapshot() == stored and svc.snapshot() == before
@@ -229,7 +242,7 @@ def test_launcher_glossary_repair_preserves_raw_settings_and_rolls_back(profile,
     path.write_text(json.dumps(saved))
     before = path.read_bytes()
     with monkeypatch.context() as m:
-        m.setattr(store, "_save_settings", Mock(return_value=False))
+        m.setattr(store, "atomic_text", Mock(side_effect=OSError("Disk full")))
         with pytest.raises(OSError, match="persist"):
             launcher._prepare_committed_local(saved)
     assert path.read_bytes() == before and index.read_bytes() == b"previous index"

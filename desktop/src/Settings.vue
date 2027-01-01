@@ -291,7 +291,7 @@ async function confirm() {
 }
 provide('editor', {
   t, meta, draft, status, check, invalidate, chooseDownload, openPath, report, resetPositions,
-  devices, scanning, refreshDevices, fonts, loadingFonts, ensureFonts,
+  devices, scanning, refreshDevices, fonts, loadingFonts, ensureFonts, confirm,
   committed: computed(() => props.settings),
 })
 

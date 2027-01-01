@@ -42,10 +42,11 @@ class Setup:
             changes, baseline = plan.settings_patch(), None
             if not downloads.quick_install(plan, changes, parallel):
                 return {"restart": False, "cancelled": True}
+            # Another instance may have created settings during the download.
+            if SETTINGS_FILE.exists():
+                raise ValueError("Settings already exist")
         else:
             changes, baseline = params["settings"], params["baseline"]
-        if not self.repair and SETTINGS_FILE.exists():
-            raise ValueError("Settings already exist")
         result = self.service.commit_changes(
             changes, baseline=baseline, origin="setup", force_write=True, force_glossary=method == "commit",
             reset_positions=method == "commit" and params.get("resetPositions"),

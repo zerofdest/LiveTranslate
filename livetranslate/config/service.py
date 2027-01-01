@@ -45,13 +45,10 @@ def _apply_changes(result, changes, baseline=None):
 
 
 def active_model_for(settings):
-    if settings.get("translation_backend", USER_DEFAULTS["translation_backend"]) == LOCAL_BACKEND:
+    """Read a normalized service snapshot after checking backend and model index."""
+    if settings["translation_backend"] == LOCAL_BACKEND:
         return local_model_config(settings)
-    models = settings.get("models", [])
-    index = settings.get("active_model", USER_DEFAULTS["active_model"])
-    if isinstance(index, int) and 0 <= index < len(models):
-        return deepcopy(models[index])
-    return None
+    return settings["models"][settings["active_model"]]
 
 
 @dataclass(frozen=True)
@@ -76,9 +73,8 @@ def persist_settings(previous, proposed, path, *, glossary_path=None, force=Fals
         if not force and proposed == previous:
             return None
     try:
-        if not store._save_settings(proposed, path):
-            raise OSError("Settings save failed")
-    except (OSError, ValueError, TypeError) as error:
+        store._save_settings(proposed, path)
+    except (OSError, ValueError, TypeError, OverflowError, RecursionError) as error:
         log.warning("Settings transaction failed: %s", error)
         if undo is not None:
             try:
@@ -172,18 +168,20 @@ class SettingsService:
             raise ValueError("Invalid UI language")
         model = active_model_for(proposed)
         proposed["target_language"] = target_language_selection(proposed.get("target_language"), model)
+        proposed.setdefault("timeout", USER_DEFAULTS["timeout"])
         proposed.setdefault("asr_language", self._config["asr"]["language"])
         proposed["translation_prompts"] = translation_prompts(proposed)
         proposed.setdefault("hide_same_language_subtitles", USER_DEFAULTS["hide_same_language_subtitles"])
         return model
 
     def _validate(self, proposed, previous, changes):
-        if "models" in changes or proposed.get("models") != previous.get("models"):
-            for model in proposed["models"]:
-                validate_api(model)
+        """Validate the draft and return the API profiles checked in this transaction."""
+        submitted = proposed["models"] if "models" in changes or proposed["models"] != previous["models"] else ()
+        for model in submitted:
+            validate_api(model)
         if LOCAL_BACKEND in changes or proposed.get(LOCAL_BACKEND) != previous.get(LOCAL_BACKEND):
             validate_local(proposed[LOCAL_BACKEND])
-        if "timeout" in proposed and (type(proposed["timeout"]) is not int or not 1 <= proposed["timeout"] <= 60):
+        if type(proposed["timeout"]) is not int or not 1 <= proposed["timeout"] <= 60:
             raise ValueError("Invalid timeout")
         asr = proposed[CRISPASR_SETTINGS]
         if asr != previous[CRISPASR_SETTINGS]:
@@ -192,7 +190,7 @@ class SettingsService:
                 raise ValueError("Unexpected ASR settings")
             from livetranslate.asr.crispasr import ASRSettings
             ASRSettings.from_settings(asr, proposed["asr_language"])
-        if type(proposed.get("hide_same_language_subtitles")) is not bool:
+        if type(proposed["hide_same_language_subtitles"]) is not bool:
             raise ValueError("Invalid hide_same_language_subtitles")
         for key in ("overlay_w", "overlay_h", "panel_h"):
             if key in proposed and (type(proposed[key]) is not int or proposed[key] <= 0):
@@ -211,6 +209,7 @@ class SettingsService:
         for key in ("overlay_x", "overlay_y", "panel_x", "panel_y"):
             if proposed.get(key) is not None and type(proposed[key]) is not int:
                 raise ValueError(f"Invalid {key}")
+        return submitted
 
     def _restart_key(self, settings):
         return (server_command(settings), asr_restart_key(settings), settings["ui_lang"])
@@ -218,25 +217,35 @@ class SettingsService:
     def bind_translator(self, factory, install):
         self._factory, self._install = factory, install
 
-    def _prepare(self, proposed, model, *, restart, force_write):
+    def _prepare(self, proposed, model, submitted, *, restart, force_write):
         # Exercise edited inactive transports as well. No network requests.
-        for item in proposed["models"]:
+        for item in submitted:
             if item != model and item not in self._settings["models"]:
                 close_translator(prepare_translator(self._config, proposed, item, self._factory))
-        profile = model.get("prompt_profile", OPENAI_PROFILE)
+        # Local engine changes restart the process. The supervisor applies
+        # prompt and context edits directly to the running gateway.
+        if proposed["translation_backend"] == LOCAL_BACKEND:
+            return None
         changed = (model != active_model_for(self._active)
-                   or self._active["translation_prompts"].get(profile) != proposed["translation_prompts"].get(profile))
+                   or self._active["translation_prompts"][OPENAI_PROFILE]
+                   != proposed["translation_prompts"][OPENAI_PROFILE])
+        if not (changed or restart or force_write):
+            return None
+        if not submitted:
+            # A switch can select a saved API that has not been checked yet.
+            validate_api(model)
+        candidate = prepare_translator(self._config, proposed, model, self._factory)
         if changed and not restart:
-            return prepare_translator(self._config, proposed, model, self._factory)
-        if restart or force_write:
-            # Validate before saving. A restart cannot adopt this client.
-            close_translator(prepare_translator(self._config, proposed, model, self._factory))
+            return candidate
+        close_translator(candidate)
         return None
 
     def publish_initial(self):
         """Construct once, after the UI and pipeline have been connected."""
         if not self._initial_published:
             model = active_model_for(self._settings)
+            if self._settings["translation_backend"] == OPENAI_PROFILE:
+                validate_api(model)
             candidate = prepare_translator(self._config, self._settings, model, self._factory)
             self._publish({}, self._settings, "startup", False, candidate, initial=True)
             self._initial_published = True
@@ -276,16 +285,24 @@ class SettingsService:
                     and proposed.get("translation_backend") == LOCAL_BACKEND):
                 raise ValueError("Cannot select an API model while the local backend is active")
             model = self._normalize(proposed)
-            self._validate(proposed, previous, changes)
-            restart = force_restart or self._restart_key(proposed) != self._startup_key
+            submitted = self._validate(proposed, previous, changes)
             local = proposed[LOCAL_BACKEND]
             previous_local = previous[LOCAL_BACKEND]
+            # The editor applies this on toggle so subsequent draft edits win.
+            # A direct patch has no editor and must apply the transition here.
+            if (baseline is None and not previous_local["max_translate_time_enabled"]
+                    and local["max_translate_time_enabled"] and local["parallel"] == 1):
+                if local["ctx_size"] > (2**31 - 1) // 2:
+                    raise ValueError("Invalid ctx_size")
+                local["parallel"] = 2
+                local["ctx_size"] *= 2
+            restart = force_restart or self._restart_key(proposed) != self._startup_key
             source = local.get("glossary_path", "")
             refresh_glossary = (source != previous_local.get("glossary_path", "")
                                 or (force_glossary and (source or previous_local.get("glossary_enabled"))))
             if proposed == previous and not force_write and not refresh_glossary:
                 return CommitResult(True, restart)
-            candidate = self._prepare(proposed, model, restart=restart, force_write=force_write)
+            candidate = self._prepare(proposed, model, submitted, restart=restart, force_write=force_write)
         except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as error:
             log.warning("Invalid settings transaction: %s", error)
             return CommitResult(False, error=str(error) if isinstance(error, ValueError) else None)

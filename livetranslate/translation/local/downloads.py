@@ -19,10 +19,6 @@ class DownloadCancelled(Exception):
     pass
 
 
-class _RollbackError(OSError):
-    pass
-
-
 def _check_cancelled(cancelled):
     if cancelled.is_set():
         raise DownloadCancelled
@@ -48,27 +44,23 @@ def verify_model(asset, path, cancelled=None):
     with _guard:
         lock = _model_locks.setdefault(asset.filename, threading.Lock())
     with lock:
-        return _verify_file(asset, path, cancelled)
-
-
-def _verify_file(asset, path, cancelled):
-    try:
-        identity = _identity(path)
-        stamp = (path, asset.sha256, identity)
-        if _verified.get(asset.filename) == stamp:
-            return True
-        digest = hashlib.sha256()
-        with path.open("rb") as stream:
-            while chunk := stream.read(1024 * 1024):
-                if cancelled and cancelled():
-                    return False
-                digest.update(chunk)
-        if digest.hexdigest() != asset.sha256 or _identity(path) != identity:
+        try:
+            identity = _identity(path)
+            stamp = (path, asset.sha256, identity)
+            if _verified.get(asset.filename) == stamp:
+                return True
+            digest = hashlib.sha256()
+            with path.open("rb") as stream:
+                while chunk := stream.read(1024 * 1024):
+                    if cancelled and cancelled():
+                        return False
+                    digest.update(chunk)
+            if digest.hexdigest() != asset.sha256 or _identity(path) != identity:
+                return False
+        except OSError:
             return False
-    except OSError:
-        return False
-    _verified[asset.filename] = stamp
-    return True
+        _verified[asset.filename] = stamp
+        return True
 
 
 RECEIPT = ".livetranslate-crispasr-version"
@@ -83,7 +75,7 @@ def library_receipt(directory):
         with (directory / "crispasr.dll").open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() == expected:
                 return tuple(map(int, tag[1:].split("."))), variant
-    except (OSError, UnicodeError, ValueError):
+    except (OSError, ValueError):
         pass
     return None
 
@@ -106,7 +98,7 @@ def _copy(source, target, cancelled):
 
 
 @contextmanager
-def _replace_files(destination, backup_dir, cancelled):
+def _replace_files(destination, cancelled):
     """Write directly to the engine directory, retaining only original files for rollback."""
     replaced = []
 
@@ -138,11 +130,12 @@ def _replace_files(destination, backup_dir, cancelled):
                 backup = stale.with_name(stale.name + "." + backup_dir.name + ".disabled")
                 preserve(stale, backup)
 
+    backup_dir = Path(tempfile.mkdtemp(prefix=".livetranslate-backup-", dir=destination))
+    rollback_error = None
     try:
         yield write, disable_stale_cuda
         _check_cancelled(cancelled)
     except BaseException:
-        rollback_error = None
         for target, backup in reversed(replaced):
             try:
                 if backup is None:
@@ -151,9 +144,12 @@ def _replace_files(destination, backup_dir, cancelled):
                     backup.replace(target)
             except OSError as error:
                 rollback_error = error
-        if rollback_error:
-            raise _RollbackError(f"Could not restore all files. Backups: {backup_dir}") from rollback_error
+        if rollback_error is not None:
+            raise OSError(f"Could not restore all files. Backups: {backup_dir}") from rollback_error
         raise
+    finally:
+        if rollback_error is None:
+            shutil.rmtree(backup_dir, ignore_errors=True)
 
 
 def _unique_paths(paths):
@@ -188,9 +184,9 @@ def _zip_entries(archive, executable_name):
     return entries
 
 
-def _install_runtime(archive_path, backup_dir, destination, cancelled, executable_name):
+def _install_runtime(archive_path, destination, cancelled, executable_name):
     """Flatten the published runtime layout while streaming each entry directly to its destination."""
-    with _replace_files(destination, backup_dir, cancelled) as (write, disable_stale_cuda):
+    with _replace_files(destination, cancelled) as (write, disable_stale_cuda):
         if executable_name == "crispasr.dll":
             # Scan just the main bin/ DLLs, ignoring the SDK's duplicate ggml/bin/.
             with tarfile.open(archive_path, "r:gz") as archive:
@@ -231,19 +227,6 @@ def _install_runtime(archive_path, backup_dir, destination, cancelled, executabl
                 for path, member in entries:
                     with archive.open(member) as source:
                         write(path, source)
-
-
-def _with_backups(directory, install):
-    backup_dir = Path(tempfile.mkdtemp(prefix=".livetranslate-backup-", dir=directory))
-    keep = False
-    try:
-        install(backup_dir)
-    except _RollbackError:
-        keep = True
-        raise
-    finally:
-        if not keep:
-            shutil.rmtree(backup_dir, ignore_errors=True)
 
 
 def partial_path(asset, directory):
@@ -400,17 +383,14 @@ def install_prepared(assets, directory, cancelled, installing, *, keep_archive=F
         staged = partial_path(asset, directory)
         if not (retry and not asset.filename.endswith(".tar.gz") and
                 _already_installed(staged, directory, asset.runtime_executable, cancelled)):
-            _with_backups(directory, lambda backups: _install_runtime(
-                staged, backups, directory, cancelled, asset.runtime_executable))
+            _install_runtime(staged, directory, cancelled, asset.runtime_executable)
     else:
         if not all(asset.filename.lower().endswith(".dll") and not asset.runtime_executable for asset in assets):
             raise ValueError("Select a single archive or compatible CUDA DLLs")
-        def publish(backups):
-            with _replace_files(directory, backups, cancelled) as (write, _):
-                for asset in assets:
-                    with partial_path(asset, directory).open("rb") as source:
-                        write(PurePosixPath(asset.filename), source)
-        _with_backups(directory, publish)
+        with _replace_files(directory, cancelled) as (write, _):
+            for asset in assets:
+                with partial_path(asset, directory).open("rb") as source:
+                    write(PurePosixPath(asset.filename), source)
     if not keep_archive:
         for asset in assets:
             partial_path(asset, directory).unlink(missing_ok=True)

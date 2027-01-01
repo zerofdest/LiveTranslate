@@ -165,9 +165,9 @@ def test_local_backends_launch_and_route_requests_from_any_working_directory(tmp
         assert Path(command[2]) == root / "models" / model
         assert command[command.index("--host") + 1] == "127.0.0.1"
         assert command[command.index("--temp") + 1] == str(expected)
-        assert active["context_turns"] == 7
+        assert command[command.index("--n-predict") + 1] == "512"
         assert active["prompt_profile"] == ("plamo3" if is_plamo else "hymt3")
-        assert active["overrides"] == {"temperature": expected, "max_tokens": 512}
+        assert GatewaySettings.from_settings(settings, active["prompt_profile"]).context_turns == 7
         assert active["api_base"] == f"http://127.0.0.1:{8765 if is_plamo else 8766}/v1/chat/completions"
         assert ("--jinja" in command) == is_plamo
         if not is_plamo:
@@ -221,15 +221,14 @@ def test_launcher_recovers_missing_glossary_index(tmp_path, monkeypatch):
     assert recovered[LOCAL_BACKEND] == new
     assert new["glossary_revision"] != local["glossary_revision"]
     assert glossary.GlossaryIndex.load(index, new["glossary_revision"]).match("a") == [{"source": "a", "target": "b"}]
-    with patch.object(glossary.GlossaryIndex, "compile", side_effect=AssertionError("unexpected recompile")):
-        launcher._prepare_committed_local(recovered)
-    assert json.loads(settings.read_text(encoding="utf-8"))[LOCAL_BACKEND] == new
 
-    # Hy-MT3 uses the same glossary recovery logic.
+    # Switching models with the same valid index must not trigger a refresh.
     from livetranslate.assets import HYMT_18B_MODELS
     new.update(model=HYMT_18B_MODELS[0], context_turns=6)
     settings.write_text(json.dumps({LOCAL_BACKEND: new}), encoding="utf-8")
-    launcher._prepare_committed_local({LOCAL_BACKEND: new})
+    with patch.object(glossary.GlossaryIndex, "compile", side_effect=AssertionError("unexpected recompile")):
+        launcher._prepare_committed_local({LOCAL_BACKEND: new})
+    assert json.loads(settings.read_text(encoding="utf-8"))[LOCAL_BACKEND] == new
 
     # A changed source path requires a refresh even if the previous index is valid.
     other = tmp_path / "other.txt"
@@ -291,7 +290,7 @@ def test_hymt_gateway_lifecycle_is_managed_across_restart(monkeypatch, tmp_path)
             monkeypatch.setenv(PORT_ENV, env[PORT_ENV])
             monkeypatch.setenv(TOKEN_ENV, env[TOKEN_ENV])
             translator = Translator("http://localhost/v1/chat/completions", "", "test", prompt_profile=HYMT_PROFILE)
-            assert translator.record_source("one", 1) == "one"
+            translator.record_source("one", 1)
             # Simulate losing the acknowledgement after the real IPC server records.
             from livetranslate.translation import translator as translator_module
             original_request = translator_module.managed_request
@@ -303,14 +302,14 @@ def test_hymt_gateway_lifecycle_is_managed_across_restart(monkeypatch, tmp_path)
                     raise OSError("lost ACK")
                 return reply
             with patch.object(translator_module, "managed_request", lose_first_ack):
-                assert translator.record_source("two", 2) == "two"
+                translator.record_source("two", 2)
             assert tries == [{"segment_id": 2, "text": "two"}] * 2
             assert call("history_record", segment_id=2, text="two")["segment_id"] == 2
             assert store.get_context(2) == "one\ntwo"
-            assert translator.record_source("final", 3) == "final"
+            translator.record_source("last\r\nline", 3)
             with pytest.raises(OSError):
                 request(env[PORT_ENV], "wrong-token", "history_record", segment_id=4, text="bad")
-            assert store.snapshot() == ("one", "two", "final")
+            assert store.snapshot() == ("one", "two", "last line")
             translator.clear_shared_history()
             assert store.snapshot() == ()
             translator.record_source("three", 4)

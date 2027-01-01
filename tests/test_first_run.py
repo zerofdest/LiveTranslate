@@ -38,20 +38,17 @@ def test_old_driver_is_detected_before_memory_query(monkeypatch):
     probe.assert_called_once_with()
 
 
-# Driver compatibility and memory thresholds are independent in build_plan.
-@pytest.mark.parametrize("version,choice,memory,crisp,llama,asr,plamo", [
-    ((13, 10), None, 8192, "cuda13", "cuda-13.5", "cohere-transcribe-2", "2b"),
-    ((13, 5), None, 8191, "cuda13", "cuda-13.5", "cohere-transcribe-2-nano", "2b"),
-    ((13, 4), "13.5", 4096, "cuda13", "cuda-13.5", "cohere-transcribe-2-nano", "2b"),
-    ((13, 0), "13.5", 4095, "cuda13", "cuda-13.5", "cohere-transcribe-2-nano", "0.8b"),
-    ((12, 9), None, 8192, "cuda", "cuda-12.4", "cohere-transcribe-2", "2b"),
-    ((12, 4), None, 4095, "cuda126", "cuda-12.4", "cohere-transcribe-2-nano", "0.8b"),
-    (None, None, 2049, "vulkan", "vulkan", "cohere-transcribe-2-nano", "0.8b"),
-    (None, None, 8192, "vulkan", "vulkan", "cohere-transcribe-2", "2b"),
+# Package selection depends on the driver, not the model memory tier.
+@pytest.mark.parametrize("version,crisp,llama,warning", [
+    (None, "vulkan", "vulkan", False),
+    *[((12, minor), "cuda126", "cuda-12.4", False) for minor in range(4, 8)],
+    *[((12, minor), "cuda", "cuda-12.4", False) for minor in (8, 9)],
+    *[((13, minor), "cuda13", "cuda-13.5", True) for minor in range(5)],
+    *[((13, minor), "cuda13", "cuda-13.5", False) for minor in (5, 10)],
 ])
-def test_plan_matrix(version, choice, memory, crisp, llama, asr, plamo):
-    hardware = Hardware(version, memory)
-    assert hardware.needs_cuda_warning == (choice is not None)
+def test_driver_packages(version, crisp, llama, warning):
+    hardware = Hardware(version, 8192)
+    assert hardware.needs_cuda_warning is warning
     plan = build_plan(hardware, "multilingual")
     filenames = [item.asset.filename for item in plan.targets]
     assert filenames[0] == (f"crispasr-windows-x86_64-{crisp}.zip" if crisp == "cuda13" else f"libcrispasr-windows-x86_64-{crisp}.tar.gz")
@@ -61,15 +58,37 @@ def test_plan_matrix(version, choice, memory, crisp, llama, asr, plamo):
         assert plan.llama[1].directory == plan.llama[0].directory
     else:
         assert len(plan.llama) == 1
+    assert all(item.asset.sha256 for item in plan.targets)
+
+
+@pytest.mark.parametrize("cuda,memory,asr,plamo", [
+    (None, 2049, "cohere-transcribe-2-nano", "0.8b"),
+    ((12, 7), 3072, "cohere-transcribe-2-nano", "0.8b"),
+    ((13, 0), 4095, "cohere-transcribe-2-nano", "0.8b"),
+    ((13, 4), 4096, "cohere-transcribe-2-nano", "2b"),
+    ((13, 5), 8191, "cohere-transcribe-2-nano", "2b"),
+    (None, 8192, "cohere-transcribe-2", "2b"),
+    ((13, 3), 16384, "cohere-transcribe-2", "2b"),
+])
+def test_language_modes_and_memory_tiers(cuda, memory, asr, plamo):
+    from livetranslate.assets import HAAS_ASR_MODEL
+
+    hardware = Hardware(cuda, memory)
+    plan = build_plan(hardware, "multilingual")
+    ja = build_plan(hardware, "japanese")
+    assert ja.asr_model == HAAS_ASR_MODEL
+    assert ja.settings_patch()["asr_language"] == "ja"
+    assert ja.models[0].asset.filename.startswith(HAAS_ASR_MODEL)
+    assert ja.translation_model == plan.translation_model
     assert [item.asset.filename for item in plan.models] == [
         f"{asr}-q8_0.gguf", f"plamo-3-translate-{plamo}-Q4_K_M.gguf",
         "ggml-silero-v6.3.0.bin", "euphon-vad-r-q8_0.gguf",
     ]
-    assert all(item.asset.sha256 for item in plan.targets)
     assert all(target.directory == MODEL_DIR for target in plan.models)
     patch = plan.settings_patch()
     assert patch["translation_backend"] == "llama_cpp_local"
-    assert patch["crispasr_local"]["asr_model"] == asr
+    assert patch["crispasr_local"]["asr_model"] == plan.asr_model == asr
+    assert patch["asr_language_models"] == {"ja": HAAS_ASR_MODEL, "other": asr}
     assert patch["crispasr_local"]["model_path"] == ""
     assert "vad_model_path" not in patch["crispasr_local"]
     assert patch["llama_cpp_local"]["model"] == plan.models[1].asset.filename
@@ -77,11 +96,11 @@ def test_plan_matrix(version, choice, memory, crisp, llama, asr, plamo):
 
 def test_invalid_hardware_or_missing_mode():
     with pytest.raises(ValueError):
-        build_plan(Hardware((12, 3), 8192))
+        build_plan(Hardware((12, 3), 8192), "multilingual")
     with pytest.raises(ValueError):
         build_plan(Hardware((13, 4), 8192), None)
     with pytest.raises(ValueError):
-        build_plan(Hardware((13, 5), 0))
+        build_plan(Hardware((13, 5), 0), "multilingual")
 
 
 def test_no_settings_cancel_bypasses_normal_startup(tmp_path, monkeypatch):
@@ -121,7 +140,7 @@ def test_successful_setup_reloads_then_normalizes(tmp_path, monkeypatch):
 @pytest.mark.parametrize("memory", [0, 2048])
 def test_vulkan_threshold(memory):
     with pytest.raises(ValueError):
-        build_plan(Hardware(None, memory))
+        build_plan(Hardware(None, memory), "multilingual")
 
 
 def test_non_nvidia_detection_verifies_discrete_and_compute(monkeypatch):
@@ -167,64 +186,6 @@ def test_mixed_gpu_keeps_nvidia_cuda_branch(monkeypatch):
     monkeypatch.setattr(first_run, "_detect_nvidia", lambda: Hardware((13, 5), 8192))
     monkeypatch.setattr(first_run, "vulkan_discrete_devices", Mock(side_effect=AssertionError("NVIDIA preferred")))
     assert detect_hardware() == Hardware((13, 5), 8192)
-
-
-@pytest.mark.parametrize("version", [(12, 4), (12, 5), (12, 6), (12, 7), (12, 8), (12, 9)])
-def test_cuda12_package_boundary(version):
-    plan = build_plan(Hardware(version, 4096))
-    assert plan.targets[0].asset.filename.endswith("-cuda126.tar.gz" if version < (12, 8) else "-cuda.tar.gz")
-
-
-@pytest.mark.parametrize("minor", range(6))
-def test_cuda13_auto_selection(minor):
-    hw = Hardware((13, minor), 8192)
-    assert hw.needs_cuda_warning == (minor < 5)
-    crisp, llama = build_plan(hw).targets[:2]
-    assert crisp.asset.filename.endswith("-cuda13.zip")
-    assert llama.asset.filename.endswith("-cuda-13.5-x64.zip")
-
-
-@pytest.mark.parametrize("cuda", [None, (12, 7), (13, 3)])
-@pytest.mark.parametrize("memory", [3072, 8191, 8192, 16384])
-def test_language_modes(cuda, memory):
-    from livetranslate.assets import HAAS_ASR_MODEL, ASR_DEFAULT, NANO_ASR_MODEL
-    hw = Hardware(cuda, memory)
-    ja = build_plan(hw, "japanese")
-    multi = build_plan(hw, "multilingual")
-    assert ja.asr_model == HAAS_ASR_MODEL
-    assert ja.settings_patch()["asr_language"] == "ja"
-    assert ja.models[0].asset.filename.startswith(HAAS_ASR_MODEL)
-    assert ja.translation_model == multi.translation_model
-    expected = ASR_DEFAULT if memory >= 8192 else NANO_ASR_MODEL
-    assert multi.asr_model == expected
-    assert multi.settings_patch()["asr_language_models"] == {"ja": HAAS_ASR_MODEL, "other": expected}
-
-
-@pytest.mark.parametrize("mode,model,language", [
-    ("japanese", "haas-ja-v1.5", "ja"),
-    ("multilingual", "cohere-transcribe-2-nano", "auto"),
-])
-def test_committed_setup_defaults(tmp_path, monkeypatch, mode, model, language):
-    from livetranslate.config import settings as store, first_run
-    from livetranslate.desktop import setup
-    path = tmp_path / "settings.json"
-    for module in (store, setup):
-        monkeypatch.setattr(module, "SETTINGS_FILE", path)
-    for key in ("CRISPASR_DIR", "LLAMA_DIR", "MODEL_DIR"):
-        monkeypatch.setattr(first_run, key, tmp_path)
-    wizard = setup.Setup()
-    wizard.hardware = Hardware((13, 2), 4096)
-    downloads = Mock()
-    with pytest.raises(ValueError):
-        wizard.handle("install", {}, downloads)
-    downloads.quick_install.assert_not_called()
-    assert wizard.handle("install", {"mode": mode}, downloads)["restart"]
-    assert downloads.quick_install.call_args.args[-1] == 4
-    saved = json.loads(path.read_text("utf-8"))
-    assert saved["crispasr_local"]["asr_model"] == model
-    assert saved["asr_language"] == language
-    if mode == "multilingual":
-        assert saved["asr_language_models"]["other"] == model
 
 
 def test_setup_detect_returns_hardware_only(monkeypatch):

@@ -16,7 +16,7 @@ from threading import BoundedSemaphore, Condition, Lock, Thread
 import time
 
 from livetranslate import i18n
-from livetranslate.config.defaults import OBS_DEFAULT_PORT, OVERLAY_DEFAULTS
+from livetranslate.config.defaults import OVERLAY_DEFAULTS
 from livetranslate.desktop import editor
 from livetranslate.desktop.metadata import metadata
 from livetranslate.desktop.obs import OBSOutput
@@ -176,9 +176,9 @@ class Desktop:
         try:
             self.obs.configure(settings, retry=retry)
         except (OSError, RuntimeError) as error:
-            port = settings["subtitle_mode"].get("obs_port", OBS_DEFAULT_PORT)
+            status = self.obs.status()
+            port, url = status["requestedPort"], status["url"]
             log.warning("Could not start OBS Browser Source on port %s: %s", port, error)
-            url = self.obs.status()["url"]
             message = i18n.t("obs_bind_failed_active" if url else "obs_bind_failed")
             self.emit("warning", {"text": message.format(port=port, url=url)})
 
@@ -187,9 +187,10 @@ class Desktop:
             raise ValueError("Unknown window")
         if view == "subtitle" and method not in {"subtitleState", "background"}:
             raise ValueError("Unsupported subtitle request")
+        # First-run Custom hosts the settings editor in the main window.
+        editing = view == "settings" or (view == "main" and self.setup)
         if method == "bootstrap":
             settings = self.runtime.settings()
-            editing = view == "settings" or self.setup
             meta = metadata(editing=editing)
             if editing:
                 settings["subtitle_mode"] = editor.subtitle_config(settings["subtitle_mode"])
@@ -226,8 +227,7 @@ class Desktop:
             self.emit("clear", {})
             return True
         if method == "fonts":
-            # First-run Custom hosts the settings editor in the main window.
-            if view != "settings" and not (self.setup and view == "main"):
+            if not editing:
                 raise ValueError("Only the settings editor can request fonts")
             return editor.fonts()
         if method == "devices":
@@ -240,7 +240,7 @@ class Desktop:
         if method == "download":
             return self.downloads.asset(**params)
         if method == "runtimeInstall":
-            if view != "settings" and not (self.setup and view == "main"):
+            if not editing:
                 raise ValueError("Only Settings can install engine packages")
             handoff = None if self.setup else self.runtime.prepare_runtime_update
             return self.downloads.runtime(params["group"], params.get("key"), params.get("directory", ""),
@@ -320,7 +320,6 @@ class Desktop:
             with client, stream:
                 self._serve(client, stream)
         finally:
-            self.downloads.cancel()
             self.obs.close()
             if child is not None:
                 try:
@@ -330,11 +329,3 @@ class Desktop:
                     child.wait()
             code = runtime.close()
         return code or child.returncode
-
-
-def run_gui(config, saved, preloaded, translation_readiness, publish_startup_trace, *, glossary_error=None):
-    from livetranslate.desktop.runtime import Runtime
-    host = Desktop()
-    runtime = Runtime(config, saved, preloaded, translation_readiness, publish_startup_trace, host.emit)
-    runtime.glossary_error = glossary_error
-    return host.run(runtime)
